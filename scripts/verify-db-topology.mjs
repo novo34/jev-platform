@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 20,
+  assert(expected.size === 32,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -322,7 +322,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -509,7 +509,41 @@ async function validateCheckConstraintSurface(pool) {
     "acceptance_contracts:acceptance_contracts_version_check",
     "acceptance_contracts:acceptance_contracts_document_check",
     "acceptance_contracts:acceptance_contracts_specification_depth_check",
-    "acceptance_contracts:acceptance_contracts_columns_match_document_check"
+    "acceptance_contracts:acceptance_contracts_columns_match_document_check",
+    // PLT-041 migration 0033 (execution blueprint and context storage).
+    "execution_blueprints:execution_blueprints_revision_check",
+    "execution_blueprints:execution_blueprints_created_by_check",
+    "execution_blueprints:execution_blueprints_document_check",
+    "execution_blueprints:execution_blueprints_columns_match_document_check",
+    "plan_revisions:plan_revisions_sequence_check",
+    "plan_revisions:plan_revisions_actor_check",
+    "plan_revisions:plan_revisions_reason_check",
+    "plan_revisions:plan_revisions_document_check",
+    "plan_revisions:plan_revisions_columns_match_document_check",
+    "adaptive_workflows:adaptive_workflows_version_check",
+    "adaptive_workflows:adaptive_workflows_risk_check",
+    "adaptive_workflows:adaptive_workflows_change_radius_check",
+    "adaptive_workflows:adaptive_workflows_intent_depth_check",
+    "adaptive_workflows:adaptive_workflows_budget_class_check",
+    "adaptive_workflows:adaptive_workflows_document_check",
+    "adaptive_workflows:adaptive_workflows_columns_match_document_check",
+    "context_retrieval_runs:context_retrieval_runs_usage_check",
+    "context_retrieval_runs:context_retrieval_runs_status_check",
+    "context_retrieval_runs:context_retrieval_runs_block_reason_check",
+    "context_retrieval_runs:context_retrieval_runs_rounds_check",
+    "context_retrieval_runs:context_retrieval_runs_columns_match_document_check",
+    "context_packs:context_packs_version_check",
+    "context_packs:context_packs_tokens_check",
+    "context_packs:context_packs_measurement_method_check",
+    "context_packs:context_packs_status_check",
+    "context_packs:context_packs_block_reason_check",
+    "context_packs:context_packs_document_check",
+    "context_packs:context_packs_columns_match_document_check",
+    "context_packs:context_packs_ready_check",
+    "execution_step_handoffs:execution_step_handoffs_step_id_check",
+    "execution_step_handoffs:execution_step_handoffs_authorized_resources_check",
+    "execution_step_handoffs:execution_step_handoffs_document_check",
+    "execution_step_handoffs:execution_step_handoffs_columns_match_document_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,
