@@ -220,4 +220,57 @@ describe("ensureIntakeTask", () => {
     await expect(svc.ensureIntakeTask(second)).resolves.toBeDefined();
     expect(await count("SELECT count(*)::int AS n FROM orders WHERE project_id=$1", [second])).toBe(1);
   });
+
+  async function newProject(...repositories: [name: string, primary: boolean][]): Promise<{ id: string; repositoryIds: string[] }> {
+    const id = randomUUID();
+    await pool.query("INSERT INTO projects (id, organization_id, name) VALUES ($1, $2, 'Intake')", [id, organizationId]);
+    const repositoryIds: string[] = [];
+    for (const [name, primary] of repositories) {
+      repositoryIds.push(randomUUID());
+      await pool.query(
+        `INSERT INTO repositories (id, project_id, full_name, role, primary_repository, default_branch, staging_branch)
+         VALUES ($1, $2, $3, 'backend', $4, 'main', 'staging')`,
+        [repositoryIds.at(-1), id, `novo34/${name}-${id}`, primary]);
+    }
+    return { id, repositoryIds };
+  }
+  const advisoryLocks = () => count(
+    "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", []);
+
+  // A deadlock here shows up as a connection timeout instead of hanging the run.
+  async function onSmallPool(max: number, run: (svc: WorkOrderService) => Promise<void>): Promise<void> {
+    const small = createDatabasePool({ max, connectionTimeoutMillis: 3_000 });
+    try {
+      await run(new WorkOrderService(small, undefined, { intentService: new IntentAcceptanceService(small) }));
+      expect(await advisoryLocks()).toBe(0);
+    } finally {
+      await small.end();
+    }
+  }
+
+  it("completes on a pool with a single connection", async () => {
+    const project = await newProject(["one", true]);
+    await onSmallPool(1, async (svc) => {
+      const intake = await svc.ensureIntakeTask(project.id);
+      expect(await svc.ensureIntakeTask(project.id)).toEqual(intake);
+    });
+  });
+
+  it("completes with more projects at once than pool connections", async () => {
+    const projects = await Promise.all(Array.from({ length: 8 }, (_, i) => newProject([`many${i}`, true])));
+    await onSmallPool(3, async (svc) => {
+      const results = await Promise.all(projects.map((p) => svc.ensureIntakeTask(p.id)));
+      expect(new Set(results.map((r) => r.taskId)).size).toBe(8);
+    });
+  });
+
+  it("anchors a multi-repository project on its primary repository", async () => {
+    const project = await newProject(["a-secondary", false], ["z-primary", true]);
+    const { svc } = setup([]);
+    const intake = await svc.ensureIntakeTask(project.id);
+    expect(await svc.ensureIntakeTask(project.id)).toEqual(intake);
+    const task = await pool.query("SELECT repository_id FROM tasks WHERE id=$1", [intake.taskId]);
+    expect(task.rows[0].repository_id).toBe(project.repositoryIds[1]);
+    expect(await advisoryLocks()).toBe(0);
+  });
 });

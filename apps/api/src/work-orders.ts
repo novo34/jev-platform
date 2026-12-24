@@ -159,6 +159,9 @@ export function registerWorkOrderRoutes(
   // Without generator: enough for tasks and re-evaluation (no gateway, no spend).
   const plain = new WorkOrderService(pool, undefined, { intentService: intents });
   const text = { type: "string", minLength: 1, maxLength: 20000 } as const;
+  // One per app: the gateway's circuit breaker lives in memory. A configuration
+  // error throws before assignment, so it is retried on the next request.
+  let generator: IntentBriefGenerator | undefined;
 
   app.post<{ Params: { projectId: string }; Body: Record<string, any> }>(
     "/projects/:projectId/work-orders",
@@ -198,7 +201,7 @@ export function registerWorkOrderRoutes(
           return reply.code(400).send({ error: "INVALID_ORDER", message: "workType is reserved" });
         }
         // Configuration is checked BEFORE the intake task exists or any call is made.
-        const generator = resolveGenerator(pool, options);
+        generator ??= resolveGenerator(pool, options);
         const service = new WorkOrderService(pool, undefined, { intentService: intents, intentGenerator: generator });
         const intake = await service.ensureIntakeTask(request.params.projectId);
         const order = await service.createOrderWithGeneratedIntent(

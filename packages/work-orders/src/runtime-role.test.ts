@@ -179,7 +179,7 @@ describe("PLT-040 PR 6 flow as the restricted runtime role", () => {
     expect(await count("SELECT count(*) AS n FROM orders WHERE project_id=$1 AND work_type=$2", [raceProjectId, INTAKE_WORK_TYPE])).toBe(1);
     expect(await count("SELECT count(*) AS n FROM tasks t JOIN orders o ON o.id=t.order_id WHERE o.project_id=$1", [raceProjectId])).toBe(1);
     // No session advisory lock is left behind by the pool.
-    expect(await count("SELECT count(*) AS n FROM pg_locks WHERE locktype='advisory' AND granted AND pid <> pg_backend_pid()", [])).toBe(0);
+    expect(await count("SELECT count(*) AS n FROM pg_locks WHERE locktype='advisory' AND granted AND pid <> pg_backend_pid() AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", [])).toBe(0);
   });
 
   it("ensureIntakeTask without repository fails and creates no task", async () => {

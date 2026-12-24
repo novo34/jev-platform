@@ -4,8 +4,8 @@ import {
   ProjectRegistryService
 } from "@jev/projects";
 import {
-  lockOrderIntentVersions,
-  type IntentAcceptanceService
+  IntentAcceptanceService,
+  lockOrderIntentVersions
 } from "./intent-service.js";
 import type { IntentBriefGenerator } from "./intent-generator.js";
 import {
@@ -199,6 +199,23 @@ export interface ReevaluateBlockedTasksResult {
   unblockedTaskIds: string[];
 }
 
+/**
+ * Pool view over one already checked-out client, so code that expects a Pool can
+ * run while that client is held. Queries are queued because some reads use
+ * Promise.all and a single connection must not receive concurrent queries.
+ * Transactions must not overlap: callers run sequentially.
+ */
+function singleClientPool(client: PoolClient): Pool {
+  let tail: Promise<unknown> = Promise.resolve();
+  const query = (text: string, values?: unknown[]) => {
+    const result = tail.then(() => client.query(text, values));
+    tail = result.catch(() => undefined);
+    return result;
+  };
+  const borrowed = { query, release: () => undefined };
+  return { query, connect: async () => borrowed } as unknown as Pool;
+}
+
 export class WorkOrderService {
   private readonly projects: ProjectRegistryService;
   private readonly intentService?: IntentAcceptanceService;
@@ -346,14 +363,16 @@ export class WorkOrderService {
    * task of the project, and before the first order there is none, so each
    * project gets ONE system order (work_type SYSTEM_INTAKE) with a non-ambiguous
    * system IntentBrief and ONE task that is only a billing anchor: it never
-   * executes anything and spends nothing by itself. Needs a project repository
-   * (createTask resolves it as for any task). Concurrent callers are serialized
-   * with a session advisory lock taken by polling (no connection is held while
-   * waiting, so a small pool cannot deadlock).
+   * executes anything and spends nothing by itself. Needs a project repository;
+   * with several, the anchor takes the first one (primary first). Concurrent
+   * callers are serialized with a session advisory lock taken by polling (no
+   * connection is held while waiting). The lock holder does all its work on the
+   * locking connection: asking the pool for a second one would deadlock a small
+   * or saturated pool.
    */
   async ensureIntakeTask(projectId: string): Promise<{ orderId: string; taskId: string }> {
-    const lookup = async () => {
-      const found = await this.pool.query(
+    const lookup = async (db: Pool) => {
+      const found = await db.query(
         `SELECT o.id AS order_id,
                 (SELECT t.id FROM tasks t WHERE t.order_id = o.id ORDER BY t.created_at, t.id LIMIT 1) AS task_id
            FROM orders o
@@ -363,7 +382,7 @@ export class WorkOrderService {
       );
       return found.rows[0] as { order_id: string; task_id: string | null } | undefined;
     };
-    const existing = await lookup();
+    const existing = await lookup(this.pool);
     if (existing?.task_id) return { orderId: existing.order_id, taskId: existing.task_id };
 
     const lockKey = `jev:intake:${projectId.toLowerCase()}`;
@@ -371,6 +390,7 @@ export class WorkOrderService {
     for (;;) {
       const client = await this.pool.connect();
       let locked = false;
+      let unlockError: Error | undefined;
       try {
         const got = await client.query(
           "SELECT pg_try_advisory_lock(hashtextextended($1::text, 0)) AS ok",
@@ -378,12 +398,19 @@ export class WorkOrderService {
         );
         locked = got.rows[0].ok === true;
         if (locked) {
-          const again = await lookup();
+          const db = singleClientPool(client);
+          const projects = new ProjectRegistryService(db);
+          const scoped = new WorkOrderService(db, projects, {
+            intentService: this.intentService && new IntentAcceptanceService(db),
+            ambiguityThreshold: this.ambiguityThreshold,
+            intentClarifyRounds: this.clarifyRounds
+          });
+          const again = await lookup(db);
           let orderId = again?.order_id;
           let taskId = again?.task_id ?? undefined;
           if (!orderId) {
             orderId = (
-              await this.createOrder({
+              await scoped.createOrder({
                 projectId,
                 objective: INTAKE_OBJECTIVE,
                 workType: INTAKE_WORK_TYPE,
@@ -392,8 +419,10 @@ export class WorkOrderService {
             ).id;
           }
           if (!taskId) {
+            // tasks.repository_id is NOT NULL; this task never runs, so any stable choice works.
+            const repositoryId = (await projects.get(projectId)).repositories[0]?.id;
             taskId = (
-              await this.createTask({ projectId, orderId, title: INTAKE_TASK_TITLE, risk: "R0" })
+              await scoped.createTask({ projectId, orderId, repositoryId, title: INTAKE_TASK_TITLE, risk: "R0" })
             ).id;
           }
           return { orderId, taskId };
@@ -402,9 +431,10 @@ export class WorkOrderService {
         if (locked) {
           await client
             .query("SELECT pg_advisory_unlock(hashtextextended($1::text, 0))", [lockKey])
-            .catch(() => undefined);
+            .catch((error: Error) => { unlockError = error; });
         }
-        client.release();
+        // A session lock survives release(): destroy the connection if unlock failed.
+        client.release(unlockError);
       }
       if (Date.now() > deadline) {
         throw new WorkOrderError("INVALID_ORDER", "intake task creation is busy, retry");
