@@ -12,6 +12,7 @@
 - Do not submit keys over plaintext HTTP. Access Dokploy admin over trusted TLS (or a protected private tunnel), and enable HTTPS for `jev.iare.io` before submitting provider keys.
 - Route domain `jev.iare.io` to Compose service `web`, internal container port **8080**; do not publish host ports. Dokploy's existing Traefik must use `dokploy-network`.
 - TLS terminates at Cloudflare (tunnel). Force the HTTP to HTTPS redirect there before entering keys or passwords. Status on 2026-12-24: no redirect, `http://jev.iare.io` answers 200.
+- Generic service names collide between applications on the shared `dokploy-network`, so the web proxy reaches the API through the alias `jev-staging-api`, never `api`.
 - Postgres is private on isolated network, persistent volume `jev_staging_pgdata`. Migrator runs controlled schema migrations, provisions restricted role and initial admin before API/worker; website waits for API and Worker readiness.
 - Admin login: organization `00000000-0000-4000-8000-000000000001`, email `admin@jev.local`, initial password supplied above.
 - Do not change database role passwords on a running persistent volume without an explicit rotation procedure; Postgres bootstrap env variables do not reset existing database passwords.
