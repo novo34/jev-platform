@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import { hashPassword } from "@jev/auth";
 import type { ModelGatewayRequest, ModelGatewayResult } from "@jev/model-gateway";
-import { ModelGatewayError, ProviderCredentialStore } from "@jev/model-gateway";
+import { BudgetStore, ModelGatewayError, ProviderCredentialStore } from "@jev/model-gateway";
 import { IntentAcceptanceService, type IntentModelGateway } from "@jev/work-orders";
 import { buildApi } from "./app.js";
 
@@ -204,6 +204,14 @@ describe("POST /projects/:id/work-orders", () => {
     expect(response.statusCode).toBe(503);
     expect(response.json()).toEqual({ error: "PRICING_REQUIRED" });
     await blocked.close();
+    for (const code of ["BUDGET_POLICY_REQUIRED", "BUDGET_EXCEEDED", "BUDGET_CURRENCY_UNSUPPORTED"] as const) {
+      const stopped = apiWith(fakeGateway([new ModelGatewayError(code, "internal detail")]));
+      const refused = await stopped.inject({ method: "POST", url, payload: { objective }, headers });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ error: code, message: expect.stringMatching(/budget/i) });
+      expect(refused.body).not.toContain("internal detail");
+      await stopped.close();
+    }
     expect((await pool.query("SELECT count(*)::int AS n FROM orders WHERE objective=$1", [objective])).rows[0].n).toBe(0);
   });
 
@@ -211,6 +219,9 @@ describe("POST /projects/:id/work-orders", () => {
     const encryptionKey = Buffer.alloc(32, 7).toString("base64");
     await new ProviderCredentialStore(pool, encryptionKey)
       .configure(orgA, "anthropic", "test-only-provider-secret", ids.admin);
+    await new BudgetStore(pool).setPolicy(orgA, projectA, ids.admin, {
+      monthlyLimitChf: 1000, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 80
+    });
     const env: NodeJS.ProcessEnv = {
       JEV_INTENT_MODEL: "anthropic:some-model",
       JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:some-model": { inputPerMillionChf: 1, outputPerMillionChf: 1, cacheReadPerMillionChf: 1 } }),

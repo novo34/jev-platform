@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import {
   AnthropicAdapter,
+  BudgetStore,
   MODEL_PROVIDERS,
   ModelGateway,
   CachePolicy,
@@ -54,21 +55,13 @@ beforeAll(async () => {
      VALUES ($1, $2, $3, $4, 'Gateway task')`,
     [taskId, projectId, orderId, repositoryId]
   );
+  await new BudgetStore(pool).setPolicy(organizationId, projectId, userId, {
+    monthlyLimitChf: 99_999_999, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 100
+  });
 });
 
 afterAll(async () => {
-  // Owner-only disposable teardown: canonical Task history rejects row deletion.
-  await pool.query("TRUNCATE task_state_history");
-  await pool.query("DELETE FROM model_provider_calls WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM cost_events WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM audit_events WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM provider_credentials WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM tasks WHERE project_id = $1", [projectId]);
-  await pool.query("DELETE FROM orders WHERE project_id = $1", [projectId]);
-  await pool.query("DELETE FROM repositories WHERE id = $1", [repositoryId]);
-  await pool.query("DELETE FROM projects WHERE id = $1", [projectId]);
-  await pool.query("DELETE FROM users WHERE id = $1", [userId]);
-  await pool.query("DELETE FROM organizations WHERE id = $1", [organizationId]);
+  // Budget records are append-only (PLT-017): the disposable database keeps its rows.
   await pool.end();
 });
 
@@ -568,7 +561,7 @@ describe("ModelGateway", () => {
       agentRole: "DEVELOPER",
       prompt: "No unpriced calls",
       targets: [{ provider: "openai", model: "unpriced-model" }]
-    })).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+    })).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
   });
 });
 
@@ -602,7 +595,7 @@ describe("PLT-052 gateway cache accounting", () => {
         new PricingCatalog({ [`${provider}:*`]: { inputPerMillionChf: 1, outputPerMillionChf: 1 } })
       );
       const request = { ...baseRequest(), targets: [{ provider, model: "m" }] };
-      await expect(gateway.execute(request)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+      await expect(gateway.execute(request)).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
       expect(counter.calls).toBe(0);
       expect(await callRow(request.requestId)).toMatchObject({
         outcome: "BLOCKED", error_code: "PRICING_REQUIRED", attempt_count: 0
@@ -940,7 +933,7 @@ describe("PLT-052 cache switch and safe failure", () => {
       // Cache read rate missing (openai needs it even with the cache off).
       await expect(gatewayFor(adapter, policy, {
         "openai:*": { inputPerMillionChf: 1, outputPerMillionChf: 1 }
-      }).execute(req)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+      }).execute(req)).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
       expect(seen).toEqual([]);
       expect((await rows(req.requestId))[0]).toMatchObject({
         outcome: "BLOCKED", error_code: "PRICING_REQUIRED"
@@ -951,7 +944,7 @@ describe("PLT-052 cache switch and safe failure", () => {
     const req = request();
     await expect(gatewayFor(adapter, on(), {
       "openai:*": { inputPerMillionChf: 1, outputPerMillionChf: 1 }
-    }).execute(req)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+    }).execute(req)).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
     expect(seen).toEqual([]);
   });
 });
@@ -1114,7 +1107,7 @@ describe("PLT-052 Anthropic adapter through the gateway (simulated fetch, no net
         pricing: { "anthropic:*": rate as unknown as PriceRate }
       });
       const req = segmented();
-      await expect(gateway.execute(req)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+      await expect(gateway.execute(req)).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
       expect(bodies).toHaveLength(0);
       expect((await rows(req.requestId))[0]).toMatchObject({ outcome: "BLOCKED", error_code: "PRICING_REQUIRED" });
     }
@@ -1137,7 +1130,7 @@ describe("PLT-052 Anthropic adapter through the gateway (simulated fetch, no net
       pricing: { "anthropic:*": rate }
     });
     const req = segmented();
-    await expect(gateway.execute(req)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" });
+    await expect(gateway.execute(req)).rejects.toMatchObject({ code: "PRICING_REQUIRED" });
     expect(bodies).toHaveLength(0);
     expect((await rows(req.requestId))[0]).toMatchObject({ outcome: "BLOCKED", error_code: "PRICING_REQUIRED" });
   });

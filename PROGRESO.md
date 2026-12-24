@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-041-4-fuentes-repo`, desde `main` (`f2e4b1e`); el head vigente se consulta en su PR. PLT-052, PLT-040 y las PR 1 a 3 de PLT-041 (#62, #61 y #63) están fusionadas.
+- Rama de trabajo: `feat/plt-017-1-presupuestos`, desde `main` (`5b378de`); el head vigente se consulta en su PR. PLT-052, PLT-040 y las PR de PLT-041 (#62, #61, #63 y #65) están fusionadas.
 - Última actualización: 2026-12-24. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "ea7b11b77c58b38e8824533441c7c294471cec05",
-  "platform_sha": "f2e4b1eb80f46a55f5108564d4d311310105c6ce",
+  "foundation_sha": "0211695dc524ae60f17d4382e5ef61336a1c6c8f",
+  "platform_sha": "5b378de496eca8519105515a16f049c6a3568a98",
   "last_completed": {
-    "task": "PLT-040",
+    "task": "PLT-041",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/59",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/51596827735",
-    "review": "https://github.com/novo34/jev-platform/pull/59#pullrequestreview-6496880999"
+    "pr": "https://github.com/novo34/jev-platform/pull/65",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/51606638908",
+    "review": "https://github.com/novo34/jev-platform/pull/65#issuecomment-8036530458"
   },
   "next_task": {
-    "task": "PLT-041",
+    "task": "PLT-017",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-040 está DONE en Foundation (ea7b11b) y NEXT_TASK da PLT-041, autorizada por el operador. Las PR 1 a 3 de PLT-041 están fusionadas (#62, #61 y #63, esta en f2e4b1e). Siguiente: publicar la PR 4 (fuentes de contexto del repositorio, rama feat/plt-041-4-fuentes-repo), comprobar el CI y la revisión de su SHA y fusionarla si procede; después decidir la aceptación de PLT-041 con sus límites (sin ejecutor que envíe el ContextPack, sin presupuesto hasta PLT-017, GitHub real sin probar). Siguen abiertos: generadores de PLT-040 sin probar con proveedor real (gasto que requiere autorización), worker sin ejecutar tareas, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-041 está DONE en Foundation (0211695, PR #33 de Foundation) con las excepciones anotadas allí; su última PR de Platform, #65, está fusionada en 5b378de. NEXT_TASK da PLT-017, implementada en la rama feat/plt-017-1-presupuestos. Siguiente: publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real (gasto que requiere autorización), worker sin ejecutar tareas, ningún ejecutor envía handoffs, lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -93,6 +93,8 @@ sin conectar no bloquean. Un fallo de lectura de un repositorio conectado tambi�
   Requirement Graph, Decision Ledger, Reuse Engine y Workspace Engine siguen sin fuente. PLT-041 sigue TODO.
 - Siguiente acción: publicar la PR 4, comprobar CI y revisión de su SHA; la aceptación de PLT-041
   corresponde al operador.
+- Cierre: la [PR #65](https://github.com/novo34/jev-platform/pull/65) se fusionó en `5b378de` y PLT-041
+  está DONE en Foundation ([PR #33](https://github.com/novo34/base-skills_klever/pull/33), `0211695`).
 
 Sesión de PLT-041 PR 3 (2026-12-24, rama `feat/plt-041-3-servicio`): `ExecutionPlanService` en
 `packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones, workflow,
@@ -121,6 +123,39 @@ y reglas puras. Decisiones de proyecto ajustables: presupuestos `GENERAL` 12000 
 4000, estimación `utf8-bytes-div-2.v1` y declaración `drop:<texto>` en `details`. Un paso conservado
 solo cambia `dependencies` o grupo paralelo con REORDER. El ejemplo `context-pack.json` de Foundation
 cumple el esquema, pero no REQ-CTX-003 (un elemento sin provenance).
+
+Sesión de PLT-017 (guard de presupuesto, 2026-12-24; rama `feat/plt-017-1-presupuestos`, sobre
+`origin/main` `5b378de`). Migración `0034_project_budgets.sql`, `packages/model-gateway/src/budget.ts`,
+guardia en el gateway antes de cada intento y rutas `budget` y `notifications` del API. Diseño y
+decisiones en [MODEL_GATEWAY.md](docs/MODEL_GATEWAY.md#project-budgets-plt-017). Tras la revisión, los
+avisos y paradas se deduplican también por versión de la política, y la prueba de uso del handoff de
+PLT-041 fija un presupuesto.
+
+- Cambio de comportamiento: sin política de presupuesto no se llama a ningún proveedor. El `migrator`
+  aplica `0034` y los permisos en cada despliegue; solo hay que fijar un presupuesto por proyecto
+  ([staging](deploy/staging/README.md)).
+- Validaciones: en local, en serie, con PostgreSQL real y proveedores simulados: `npm run typecheck` y
+  `npm run build` con salida 0; db 37, auth 5, projects 9, model-gateway 236, work-orders 158,
+  execution-plan 88, control 133 y 25, queue 6, workspace 56 (2 omitidas), staging 121 (1 omitida),
+  api 102 y worker 55, todas correctas; `smoke:restricted-runtime` en PostgreSQL 16 en Docker (PASS,
+  34 migraciones); `git diff --check` y `check-progress.py --base 5b378de --foundation` (checkout de
+  `0211695`) sin errores.
+- Revisión de la PR #66 (Codex, `6ddd6f2`): dos grafías del mismo UUID de proyecto tomaban bloqueos
+  distintos y podían superar el límite a la vez. El bloqueo y la clave de aviso usan ahora el UUID
+  canónico; la prueba nueva falla con el bloqueo anterior.
+- Control: `validate_development_control.py` y `next_task.py --check` sobre Foundation `0211695` dan
+  PLT-017 como NEXT_TASK. En la implementación el gate se ejecutó al terminar, no antes de empezar.
+- No comprobado: CI, revisión de la PR, imágenes Docker, `npm ci` limpio, `npm run dev`, navegador (no
+  hay panel web), staging, proveedor real y los harnesses `accept:gateway` y `accept:cache` contra una
+  base real (ahora necesitan política).
+- Límites: no hay forma por API de liberar una reserva huérfana; las notificaciones son las 100 más
+  recientes, sin paginación ni estado por usuario; un límite por tarea se acumula en la tarea de
+  admisión a la que se carga la generación; sin `maxOutputTokens` se envían 4096 a todos los
+  proveedores.
+- Higiene: sin dependencias nuevas, secretos ni llamadas a proveedores; el contenedor PostgreSQL del
+  smoke se borró. Las pruebas que fijan presupuestos ya no borran sus filas (registros de solo añadir).
+- Bloqueos: ninguno para publicar; desplegar exige decidir los límites CHF.
+- Siguiente acción: publicar la PR, comprobar el CI y la revisión de su SHA y fusionarla si procede.
 
 ## Funcionalidades completadas
 
@@ -415,7 +450,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-040 está DONE en Foundation (`ea7b11b`). En PLT-041: publicar la PR 4, comprobar el CI y la revisión de su SHA y, tras fusionarla, decidir la aceptación de PLT-041. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
+PLT-041 está DONE en Foundation (`0211695`). En PLT-017: publicar la PR de `feat/plt-017-1-presupuestos`, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-052 (caché de prompts del Model Gateway con un adaptador Anthropic con caché desde el primer día), diseño aprobado el 2026-11-18; PR 1/6 fusionada en `25b2add` ([PR #41](https://github.com/novo34/jev-platform/pull/41)); PR 2/6 fusionada en `5e8caef` ([PR #42](https://github.com/novo34/jev-platform/pull/42)); PR 3/6 fusionada en `7c867df` ([PR #43](https://github.com/novo34/jev-platform/pull/43)); PR 4/6 en `a7acf1c` ([PR #44](https://github.com/novo34/jev-platform/pull/44)); PR 5/6 en `7133ea4` ([PR #45](https://github.com/novo34/jev-platform/pull/45)); PR 6/6 fusionada en `d115789` ([PR #46](https://github.com/novo34/jev-platform/pull/46)); las 6 PR están fusionadas:
 

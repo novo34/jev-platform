@@ -4,6 +4,7 @@ export * from "./adapters.js";
 export * from "./pricing.js";
 export * from "./cache-policy.js";
 export * from "./gateway.js";
+export * from "./budget.js";
 export * from "./prompt-builder.js";
 export * from "./usage.js";
 export * from "./cache-metrics.js";

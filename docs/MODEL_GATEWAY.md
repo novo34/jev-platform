@@ -79,6 +79,32 @@ Principios del diseño (REQ-CACHE-001..007 en la [SPEC](product-specs/SPEC.md)):
 - Se expone la tasa de acierto de caché para medir el ahorro real.
 - Un fallo de caché no bloquea la llamada: se ejecuta sin caché y se registra el motivo. Ese intento sin caché es el último contra el destino (no hay más reintentos si falla) y cuenta en el tope compartido de 8 intentos.
 
+## Project budgets (PLT-017)
+
+Every provider attempt (first call, retry, cache failover and fallback) is guarded. **A project without a budget policy cannot call a provider** (`BUDGET_POLICY_REQUIRED`), as in Foundation.
+
+**Policy.** One per project, append-only versions (`budget_policies`): `monthlyLimitChf`, `dailyLimitChf`, `taskLimitChf` (`null` = no limit for that period, at least one set), `warningThresholdPct` (1..100, default 80). The hard stop is always on. `tasks.max_cost`, when set, is read as CHF and the task limit is the lower of the two. CHF only; calendar day and month in `Europe/Zurich`, computed by PostgreSQL (`BUDGET_TIME_ZONE`, not configurable).
+
+**API.** `PUT /projects/:projectId/budget` (organization ADMIN; the three limits are required keys; audited `BUDGET_POLICY_SET` with previous and new values). `GET /projects/:projectId/budget[?taskId=]` returns limit, spent, reserved and remaining per period. `GET /projects/:projectId/notifications` (newest 100) and `POST .../notifications/:notificationId/read`. Reads are open to anyone with project access except CLIENT.
+
+**Sequence per attempt.**
+
+1. Short transaction with `pg_advisory_xact_lock(hashtextextended('jev:budget:' || projectId, 0))`: latest policy; spent (`cost_events`) + pending reservations + upper bound of this attempt, per period. Above a limit (equal is allowed): no call, `BUDGET_EXCEEDED`. Otherwise insert `budget_reservations`. Notifications and audit commit with it, also when blocking.
+2. Provider call, outside any transaction.
+3. Success: in the same transaction as the call row, the `cost_events` row carries `budget_reservation_id` (the reservation stops counting) and the reservation's `created_at`, so the spend stays in the day and month in which it was reserved.
+
+**Upper bound.** Output cap × output rate + input tokens × the highest of the input, cache write and cache read rates. Input tokens = UTF-8 bytes of everything sent + 256 for message framing. Without `maxOutputTokens` the gateway sets 4096 and sends it to the provider.
+
+**What releases a reservation** (`budget_releases`): `NOT_SENT` (`INVALID_REQUEST` raised by the adapter before sending) and `PROVIDER_REJECTED` (HTTP 400, 401, 403, 404, 413, 422). Credential missing, open circuit, missing pricing and unregistered provider block before reserving. Everything else keeps counting in full, in its day, month and task: timeout, network error, 408, 409, 429, 5xx, invalid response, `NOT_ESTIMABLE`, a failed write of the result, or a crashed process. There is no API to release an orphan reservation.
+
+**Stop.** `BUDGET_EXCEEDED` ends the whole execution (no other provider is tried) and is thrown as is, like `BUDGET_POLICY_REQUIRED`, `BUDGET_CURRENCY_UNSUPPORTED` and now `PRICING_REQUIRED` when it is the last failure. Each blocked call is a `BLOCKED` row of `model_provider_calls`.
+
+**Notices.** `BUDGET_WARNING` (projected spend reaches the threshold), `BUDGET_HARD_STOP` and `BUDGET_COST_ABOVE_BOUND` (the real cost, which is recorded, exceeded the reservation). One notification and one audit event per project, kind, period, period start and task; warnings and stops also per policy version, so after a limit change they are raised again within the same period. A missing policy is configuration, not a stop: it only leaves the `BLOCKED` call row.
+
+**Other currencies.** A `cost_events` row with a positive amount in another currency inside a limited period blocks (`BUDGET_CURRENCY_UNSUPPORTED`): it is never added or ignored. The gateway only writes CHF.
+
+**Limits of the guarantee.** It covers calls made through the Model Gateway. The bound depends on the configured pricing being correct and on the provider honouring the output cap. The development harnesses (`accept:gateway`, `accept:cache`) also need a policy for their project.
+
 ## Live verification
 
 CI uses deterministic fake adapters and real PostgreSQL. Final PLT-009 acceptance still requires live DeepSeek and OpenAI/Codex calls after credentials are configured through the secure credential path. (Actualizado 2026-11-17: completada, ver evidencia en el estado de la aceptación más abajo.)

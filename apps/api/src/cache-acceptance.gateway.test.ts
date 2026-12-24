@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import {
   AnthropicAdapter,
+  BudgetStore,
   CachePolicy,
   DeepSeekAdapter,
   ModelGateway,
@@ -62,6 +63,9 @@ beforeAll(async () => {
       [repo, project, `novo34/test-cache-acceptance-${repo}`]
     );
     await pool.query("INSERT INTO tasks (id, project_id, repository_id, title) VALUES ($1, $2, $3, 'Cache acceptance')", [task, project, repo]);
+    await new BudgetStore(pool).setPolicy(organizationId, project, userId, {
+      monthlyLimitChf: 99_999_999, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 100
+    });
   }
   for (const provider of ["anthropic", "openai", "deepseek"] as const) {
     await store.configure(organizationId, provider, `fixture-secret-${provider}`, userId);
@@ -69,16 +73,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await pool.query("TRUNCATE task_state_history");
-  await pool.query("DELETE FROM model_provider_calls WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM cost_events WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM audit_events WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM provider_credentials WHERE organization_id = $1", [organizationId]);
-  await pool.query("DELETE FROM tasks WHERE project_id = ANY($1)", [[projectA, projectB]]);
-  await pool.query("DELETE FROM repositories WHERE id = ANY($1)", [[repoA, repoB]]);
-  await pool.query("DELETE FROM projects WHERE id = ANY($1)", [[projectA, projectB]]);
-  await pool.query("DELETE FROM users WHERE id = $1", [userId]);
-  await pool.query("DELETE FROM organizations WHERE id = $1", [organizationId]);
+  // Budget records are append-only (PLT-017): the disposable database keeps its rows.
   await pool.end();
 });
 
