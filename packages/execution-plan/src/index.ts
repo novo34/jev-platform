@@ -5,3 +5,5 @@ export { normalizeResource, resourceContains, resourcesOverlap } from "./resourc
 export * from "./blueprint.js";
 export * from "./workflow.js";
 export * from "./context.js";
+export * from "./context-sources.js";
+export * from "./service.js";
