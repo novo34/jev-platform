@@ -115,9 +115,10 @@ administer settings or modify workflow files requiring the Workflows permission.
 Building a ContextPack reads `AGENTS.md` and `docs/product-specs/SPEC.md` of every
 repository registered to the project, read-only, with a single-repository `contents: read`
 token, all at the commit of the registered default branch (provenance
-`github:<full_name>@<sha>:<path>`). Missing files, unlinked repositories, symlinks,
-submodules, oversize files and files carrying a known credential shape are listed in
-`excluded`. A failed read of a linked repository blocks the pack. Without a configured
+`github:<full_name>@<sha>:<path>`). An existing `AGENTS.md` is required: if it does not fit
+the budget, or is a symlink, submodule, oversize, not UTF-8 or carries a known credential
+shape, the pack is blocked. Missing files, unlinked repositories and an unusable
+specification are listed in `excluded`. A failed read of a linked repository blocks the pack. Without a configured
 GitHub App nothing is read.
 
 ### Idempotency and uncertain outcomes

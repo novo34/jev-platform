@@ -25,7 +25,8 @@ import {
   estimateTokens,
   evaluateContext,
   TOKEN_ESTIMATE_METHOD,
-  validateRetrievalPlan
+  validateRetrievalPlan,
+  type ContextClass
 } from "./context.js";
 import type {
   AdaptiveWorkflowDocument,
@@ -290,7 +291,10 @@ export class ExecutionPlanService {
       stop_when: ["every query answered", "token budget used up", "max_iterations reached"]
     });
 
-    const items: ContextItem[] = [CONTEXT_PREAMBLE];
+    const items: Array<ContextItem & { classification: ContextClass }> = [
+      { ...CONTEXT_PREAMBLE, classification: "REQUIRED" }
+    ];
+    const unusableItems: string[] = [];
     const names = new Set([CONTEXT_PREAMBLE.item]);
     let rejected = 0;
     let rejectedRequired = 0;
@@ -318,13 +322,18 @@ export class ExecutionPlanService {
           if (index >= MAX_ITEMS_PER_QUERY || !isSafeContextItem(entry)) {
             // Over the limit or unsafe. The name is untrusted too: only counted (audit), never stored.
             rejected += 1;
-            if (entry.classification === "REQUIRED") rejectedRequired += 1;
+            if (entry.classification === "REQUIRED" || entry.classification === "MISSING") rejectedRequired += 1;
           } else {
             usable = true;
             if (names.has(entry.item)) continue;
             names.add(entry.item);
-            items.push(entry);
-            if (entry.classification !== "EXCLUDED") used += estimateTokens(renderItem(entry));
+            const { classification } = entry;
+            if (classification === "MISSING") {
+              unusableItems.push(entry.item);
+              continue;
+            }
+            items.push({ ...entry, classification });
+            if (classification !== "EXCLUDED") used += estimateTokens(renderItem(entry));
           }
         }
         // It answered, but nothing could be kept: not retried, and missing if required.
@@ -340,6 +349,7 @@ export class ExecutionPlanService {
 
     const missing = [
       ...[...pending, ...unusable].filter((source) => source.required).map((source) => source.query),
+      ...unusableItems,
       ...Array.from({ length: rejectedRequired }, (_, i) => `rejected-required-item-${i + 1}`)
     ];
     const brief = task.orderId

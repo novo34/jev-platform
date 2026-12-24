@@ -21,8 +21,11 @@ export interface ContextScope {
 
 export interface ContextItem {
   item: string;
-  /** EXCLUDED only records the name: nothing of its content is sent or stored. */
-  classification: "REQUIRED" | "USEFUL" | "OPTIONAL" | "EXCLUDED";
+  /**
+   * EXCLUDED and MISSING only record the name: nothing of the content is sent or stored.
+   * MISSING is required information that exists but cannot be used: it blocks the pack.
+   */
+  classification: "REQUIRED" | "USEFUL" | "OPTIONAL" | "EXCLUDED" | "MISSING";
   content: string;
   /** Where it comes from (REQ-CTX-003). */
   provenance: string;
@@ -154,12 +157,14 @@ export function markdownSections(text: string): Array<{ from: number; to: number
 }
 
 /**
- * AGENTS.md and the specification of every repository registered to the project. Required: a
- * failed read blocks the pack. What is legitimately not there (no repository, not connected,
- * no file, unusable file) is recorded as EXCLUDED and does not block.
+ * AGENTS.md and the specification of every repository registered to the project. A failed read
+ * blocks the pack. An existing AGENTS.md is REQUIRED: unusable (or over budget) also blocks. What
+ * is legitimately not there (not connected, no file) and an unusable specification are recorded
+ * as EXCLUDED and do not block.
  */
 export function repositoryContextSource(pool: Pool, reader: RepositoryReader): ContextSource {
-  const note = (item: string): ContextItem => ({ item, classification: "EXCLUDED", content: "", provenance: "" });
+  const note = (item: string, classification: "EXCLUDED" | "MISSING" = "EXCLUDED"): ContextItem =>
+    ({ item, classification, content: "", provenance: "" });
   return {
     query: "repository_rules",
     required: true,
@@ -186,13 +191,19 @@ export function repositoryContextSource(pool: Pool, reader: RepositoryReader): C
           const path = paths[index]!;
           const item = `${path === REPOSITORY_RULES_PATH ? "rules" : "spec"}:${name}:${path}`;
           const provenance = `github:${name}@${read.sha}:${path}`;
-          if (file.status !== "file") {
-            notes.push(note(`${item}#${file.status}`));
-          } else if (!isSafeContextItem({ item, classification: "USEFUL", content: file.content, provenance })) {
-            // The whole file, so that no half of a credential survives the split below.
-            notes.push(note(`${item}#rejected`));
-          } else if (path === REPOSITORY_RULES_PATH) {
-            rules.push({ item, classification: "USEFUL", content: file.content, provenance });
+          const isRules = path === REPOSITORY_RULES_PATH;
+          // The whole file is checked, so that no half of a credential survives the split below.
+          const problem = file.status !== "file" ? file.status
+            : isSafeContextItem({ item, classification: "USEFUL", content: file.content, provenance }) ? null
+            : "rejected";
+          if (problem) {
+            // Rules that exist never go missing silently.
+            if (isRules && problem !== "absent") rules.push(note(`${item}#${problem}`, "MISSING"));
+            else notes.push(note(`${item}#${problem}`));
+          } else if (file.status !== "file") {
+            continue;
+          } else if (isRules) {
+            rules.push({ item, classification: "REQUIRED", content: file.content, provenance });
           } else {
             for (const { from, to, content } of markdownSections(file.content)) {
               const hit = cited.some((pattern) => pattern.test(content));
@@ -210,7 +221,8 @@ export function repositoryContextSource(pool: Pool, reader: RepositoryReader): C
       const items = [...rules, ...relevant, ...notes, ...rest];
       if (!items.length) return [note("repository:none")];
       if (items.length <= MAX_ITEMS_PER_QUERY) return items;
-      const kept = items.slice(0, MAX_ITEMS_PER_QUERY - 1);
+      // Rules are never cut here: over the limit, the service rejects them and blocks.
+      const kept = items.slice(0, Math.max(MAX_ITEMS_PER_QUERY - 1, rules.length));
       return [...kept, note(`repository:${items.length - kept.length}-items-over-the-query-limit`)];
     }
   };

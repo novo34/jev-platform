@@ -1,9 +1,11 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashPassword } from "@jev/auth";
 import { GitHubAppClient, GitHubOperations } from "@jev/control";
-import { createDatabasePool, migrate } from "@jev/db";
-import { markdownSections, repositoryContextSource } from "@jev/execution-plan";
+import { createDatabasePool, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
+import { ExecutionPlanService, markdownSections, repositoryContextSource } from "@jev/execution-plan";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildApi } from "./app.js";
 
@@ -17,7 +19,7 @@ const password = "repository-context-password-1";
 const sha = "a".repeat(40);
 const gitSha = (text: string) => createHash("sha1").update(text).digest("hex");
 
-interface Repo { files?: Record<string, string>; symlinks?: string[]; status?: number; huge?: string[] }
+interface Repo { files?: Record<string, string>; symlinks?: string[]; status?: number; huge?: string[]; binary?: string[] }
 const repos = new Map<string, Repo & { id: number }>();
 let calls: Array<{ url: URL; init: RequestInit; body?: Record<string, unknown> }> = [];
 let issued = 0;
@@ -43,7 +45,7 @@ const fakeGitHub = (async (input: string | URL | Request, init: RequestInit = {}
     if (!(path in files)) return new Response("{}", { status: 404 });
     return Response.json({ type: "file", encoding: "base64", sha: gitSha(files[path]!),
       size: repo.huge?.includes(path) ? 5_000_000 : Buffer.byteLength(files[path]!),
-      content: Buffer.from(files[path]!).toString("base64"), download_url: "https://evil.test/raw" });
+      content: (repo.binary?.includes(path) ? Buffer.from([0xff, 0xfe]) : Buffer.from(files[path]!)).toString("base64"), download_url: "https://evil.test/raw" });
   }
   // git/trees/{commit or directory}: rest = ["trees", sha]
   const directory = rest[1] === sha ? "" : [...new Set(Object.keys(files).flatMap((file) =>
@@ -159,7 +161,8 @@ describe("repository context", () => {
     const at = `github:${first}@${sha}:`;
     expect(pack.document.provenance.map((entry: { source: string }) => entry.source)).toEqual(expect.arrayContaining(
       [`${at}AGENTS.md`, `${at}docs/product-specs/SPEC.md#L3-L7`]));
-    expect(pack.document.useful).toEqual([`rules:${first}:AGENTS.md`, `spec:${first}:docs/product-specs/SPEC.md#L000003`]);
+    expect(pack.document.required).toContain(`rules:${first}:AGENTS.md`);
+    expect(pack.document.useful).toEqual([`spec:${first}:docs/product-specs/SPEC.md#L000003`]);
     expect(pack.document.optional).toEqual(
       [1, 8].map((line) => `spec:${first}:docs/product-specs/SPEC.md#L00000${line}`));
     expect(pack.document.truncation_decisions).toEqual(
@@ -200,17 +203,65 @@ describe("repository context", () => {
     expect(calls.every((call) => call.url.origin === "https://api.github.com")).toBe(true);
   });
 
-  it("excludes symlinks, huge files and files carrying a credential, by name only", async () => {
+  it.each([
+    ["a symlink", "unsupported", { symlinks: ["AGENTS.md"] }, "../elsewhere"],
+    ["not UTF-8", "unsupported", { binary: ["AGENTS.md"] }, "xx"],
+    ["too large", "too-large", { huge: ["AGENTS.md"] }, "big rules"],
+    ["carrying a credential", "rejected", {}, `token ghp_${"a".repeat(36)}`]
+  ] as const)("blocks on an AGENTS.md that is %s, naming only the file, without retries", async (_case, problem, repo, content) => {
+    const project = await setup([{ ...repo, files: { "AGENTS.md": content } } as Repo]);
+    const pack = await build(project);
+    const missing = `rules:${project.names[0]}:AGENTS.md#${problem}`;
+    expect(pack).toMatchObject({ status: "BLOCKED", blockReason: `REQUIRED_MISSING: ${missing}`,
+      document: { missing_required: [missing] } });
+    expect(calls.filter((call) => call.url.pathname.endsWith("/access_tokens"))).toHaveLength(1);
+    expect(pack.stored).not.toContain(content);
+  });
+
+  it("blocks when AGENTS.md does not fit the budget", async () => {
+    const project = await setup([{ files: { "AGENTS.md": "rule ".repeat(8_000) } }]);
+    const pack = await build(project);
+    const item = `rules:${project.names[0]}:AGENTS.md`;
+    expect(pack).toMatchObject({ status: "BLOCKED", blockReason: `REQUIRED_OVER_BUDGET: ${item}`,
+      document: { missing_required: [item] } });
+    expect(pack.rendered).not.toContain("rule rule");
+  });
+
+  it("records an unusable specification without blocking", async () => {
     const secret = `token ghp_${"a".repeat(36)}`;
-    const linked = await setup([{ files: { "AGENTS.md": "../secret", "docs/product-specs/SPEC.md": `# S\n## K\n${secret}` },
-      symlinks: ["AGENTS.md"] }]);
-    const huge = await setup([{ files: { "AGENTS.md": "big" }, huge: ["AGENTS.md"] }]);
+    const linked = await setup([{ files: { "docs/product-specs/SPEC.md": `# S\n## K\n${secret}` } }]);
     const pack = await build(linked);
-    expect(pack.document.excluded).toEqual([
-      `rules:${linked.names[0]}:AGENTS.md#unsupported`, `spec:${linked.names[0]}:docs/product-specs/SPEC.md#rejected`]);
+    expect(pack).toMatchObject({ status: "READY", document: { excluded: [
+      `rules:${linked.names[0]}:AGENTS.md#absent`, `spec:${linked.names[0]}:docs/product-specs/SPEC.md#rejected`] } });
     expect(pack.stored).not.toContain("ghp_");
-    expect(pack.stored).not.toContain("../secret");
-    expect((await build(huge)).document.excluded).toContain(`rules:${huge.names[0]}:AGENTS.md#too-large`);
+  });
+
+  // The reader and the pack builder as a disposable copy of jev_runtime, provisioned by the real script.
+  it("reads the installation link and builds the pack as the restricted runtime role", async () => {
+    const role = `jev_rt_repo_${randomBytes(5).toString("hex")}`;
+    const secret = randomBytes(24).toString("hex");
+    const script = path.join(DEFAULT_MIGRATIONS_DIR, "..", "security", "provision-runtime-role.sql");
+    await pool.query(`CREATE ROLE "${role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`);
+    await pool.query((await readFile(script, "utf8")).replaceAll("jev_runtime", role));
+    await pool.query(`ALTER ROLE "${role}" PASSWORD '${secret}'`);
+    const url = new URL(process.env.DATABASE_URL!);
+    url.username = role;
+    url.password = secret;
+    const runtime = createDatabasePool({ connectionString: url.toString() });
+    try {
+      const project = await setup([{ files: { "AGENTS.md": "runtime rules" } }], "REQ-RT-1");
+      const restricted = new GitHubOperations(runtime, new GitHubAppClient({ appId: "1", privateKey }, { fetch: fakeGitHub }));
+      const service = new ExecutionPlanService(runtime, { contextSources: [repositoryContextSource(runtime, restricted)] });
+      const actor = { id: userA, organizationId: orgA, role: "ADMIN" as const, email: "rt@test.local",
+        displayName: "U", sessionId: randomUUID() };
+      const pack = await service.buildContextPack(actor, project.projectId, project.taskId);
+      expect(pack.status).toBe("READY");
+      expect(pack.document.required).toContain(`rules:${project.names[0]}:AGENTS.md`);
+    } finally {
+      await runtime.end();
+      await pool.query(`DROP OWNED BY "${role}"`);
+      await pool.query(`DROP ROLE "${role}"`);
+    }
   });
 
   it("splits Markdown by level 1 and 2 headings with line ranges", () => {
