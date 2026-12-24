@@ -294,6 +294,7 @@ export class ExecutionPlanService {
     const names = new Set([CONTEXT_PREAMBLE.item]);
     let rejected = 0;
     let rejectedRequired = 0;
+    const unusable: ContextSource[] = [];
     const rounds: object[] = [];
     let pending = [...this.sources];
     let used = estimateTokens(renderItem(CONTEXT_PREAMBLE));
@@ -312,17 +313,22 @@ export class ExecutionPlanService {
           // The error text is not recorded: it may carry secrets.
         }
         if (!found.length) unanswered.push(source);
+        let usable = false;
         for (const [index, entry] of found.entries()) {
           if (index >= MAX_ITEMS_PER_QUERY || !isSafeContextItem(entry)) {
             // Over the limit or unsafe. The name is untrusted too: only counted (audit), never stored.
             rejected += 1;
             if (entry.classification === "REQUIRED") rejectedRequired += 1;
-          } else if (!names.has(entry.item)) {
+          } else {
+            usable = true;
+            if (names.has(entry.item)) continue;
             names.add(entry.item);
             items.push(entry);
             used += estimateTokens(renderItem(entry));
           }
         }
+        // It answered, but nothing could be kept: not retried, and missing if required.
+        if (found.length && !usable) unusable.push(source);
       }
       rounds.push({
         iteration,
@@ -333,7 +339,7 @@ export class ExecutionPlanService {
     }
 
     const missing = [
-      ...pending.filter((source) => source.required).map((source) => source.query),
+      ...[...pending, ...unusable].filter((source) => source.required).map((source) => source.query),
       ...Array.from({ length: rejectedRequired }, (_, i) => `rejected-required-item-${i + 1}`)
     ];
     const brief = task.orderId
