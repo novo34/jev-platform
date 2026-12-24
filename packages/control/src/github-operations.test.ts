@@ -434,6 +434,15 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     expect(calls.some((call) => call.url.endsWith("/merge"))).toBe(false);
   });
 
+  it("accepts a commit recorded by GITHUB_COMMIT_FILES as controlled in the merge policy", async () => {
+    await approve(); serverPolicy = "single"; reviewsEmpty = true; unrecordedCommit = true;
+    const commandId = randomUUID();
+    await pool.query(`INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
+      VALUES($1,$2,$3,$4,$5,$6,'GITHUB_COMMIT_FILES',repeat('a',64),'PENDING')`, [organizationId, projectId, repositoryId, taskId, userId, commandId]);
+    await pool.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [commandId, JSON.stringify({ commit: { sha: "d".repeat(40) } })]);
+    await expect(execute("GITHUB_MERGE_PR", { taskId, number: 9, approvedSha: headSha }, randomUUID(), service(pool, true, true))).resolves.toMatchObject({ ok: true });
+  });
+
   it("rejects a trusted reviewer who directly contributed an unrecorded PR commit", async () => {
     await approve(); unrecordedCommit = true;
     await expect(execute("GITHUB_MERGE_PR", { taskId, number: 9, approvedSha: headSha })).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });
