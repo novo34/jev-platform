@@ -30,7 +30,7 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-042 está DONE en Foundation (0cca18a, PR #35 de Foundation) y su PR de Platform, #67, fusionada en 2d68992, con CI y revisión de Codex sin hallazgos en 093f54a. NEXT_TASK da PLT-014. Su pieza 1 (plan de edición validado y su aplicación en el workspace) está en la rama feat/plt-014-1-plan-edicion: revisión independiente, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. Después, las piezas que conectan proveedor y publicación en GitHub. Antes de desplegar PLT-017 hay que fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, worker sin ejecutar tareas, ningún ejecutor envía handoffs ni ejecuta un harness, lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-042 está DONE en Foundation (0cca18a, PR #35 de Foundation) y su PR de Platform, #67, fusionada en 2d68992, con CI y revisión de Codex sin hallazgos en 093f54a. NEXT_TASK da PLT-014. Su pieza 1 (plan de edición validado y su aplicación en el workspace) está en la PR #69 (rama feat/plt-014-1-plan-edicion), con el hallazgo de Codex sobre la verificación del diff corregido: publicar la corrección, comprobar el CI y la revisión de su SHA y fusionarla si procede. Después, las piezas que conectan proveedor y publicación en GitHub. Antes de desplegar PLT-017 hay que fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, worker sin ejecutar tareas, ningún ejecutor envía handoffs ni ejecuta un harness, lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -66,12 +66,26 @@ PLT-014 pieza 1, plan de edición validado y su aplicación en el workspace (ram
 - No comprobado: CI, Linux como anfitrión, `npm run test` global, revisión independiente, ningún proveedor,
   GitHub real ni staging. `server.ts` no cambia y `WORKSPACE_RUN` sigue sin registrar.
 - Límites: los archivos que invocan los scripts de instalación o de CI (además de los manifiestos) se pueden
-  editar; aquí se ejecutan sin red, pero no en una CI posterior. Una dependencia maliciosa puede alterar
-  `.git` durante `npm ci`; la publicación debe tomar el contenido del plan, no del volumen. El diff se sanea y
-  su límite es 1 000 000 bytes.
+  editar; aquí se ejecutan sin red, pero no en una CI posterior. El diff se sanea y su límite es
+  1 000 000 bytes. La publicación debe tomar el contenido del plan, no del volumen. Los repositorios con
+  submódulos se rechazan, igual que un directorio sin seguimiento que las reglas base no ignoran aunque sí
+  ignoren todo su contenido. `git status|diff|log` siguen leyendo el `.git` del workspace: son informativos y
+  ninguna decisión depende de ellos.
 - Higiene: sin dependencias externas nuevas, secretos ni llamadas a proveedores; no quedan contenedores ni
   volúmenes `jev.workspace` y el PostgreSQL de pruebas se borró.
-- Siguiente acción: revisión independiente, PR, CI y revisión de su SHA.
+- Hallazgo de Codex en la [PR #69](https://github.com/novo34/jev-platform/pull/69#discussion_r5048444519)
+  (sobre `9ab9a6b`, válido): la verificación confiaba en `/workspace/.git`, que los scripts de instalación
+  pueden reescribir (filtro `clean` en la configuración e `info/attributes`, `info/exclude`, `.gitignore`
+  añadido u objetos alterados), y un cambio fuera del plan pasaba inadvertido. Corregido: los objetos del clon
+  se copian a un volumen `jev-base-<id>` que el contenedor de la tarea nunca monta (más simple que
+  verificarlos con `git fsck`); el diff usa un git dir nuevo, sin configuración global ni de sistema, con los
+  atributos y los `.gitignore` del commit base.
+- Validaciones de la corrección, sobre `af6aca8` más estos cambios (Docker 29.1.2): workspace 87/87 con
+  `JEV_DOCKER_TESTS=1`, worker 55/55, `npm run typecheck`, `npm run build`, `git diff --check` y
+  `check-progress.py --base 88e4ec7` correctos. Los cinco ataques de la prueba con Docker real dan
+  `diff_mismatch`; con la versión anterior del código los cinco se aplicaban sin error. No comprobado: CI ni
+  revisión del nuevo SHA.
+- Siguiente acción: publicar la corrección en la PR #69 y comprobar su CI y la revisión de su SHA.
 
 PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2-commit-atomico`, sobre
 `2d68992`), 2026-12-24.
@@ -518,7 +532,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014: revisar el cambio de `feat/plt-014-1-plan-edicion`, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
+PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014: publicar en la [PR #69](https://github.com/novo34/jev-platform/pull/69) la corrección del hallazgo de Codex, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-052 (caché de prompts del Model Gateway con un adaptador Anthropic con caché desde el primer día), diseño aprobado el 2026-11-18; PR 1/6 fusionada en `25b2add` ([PR #41](https://github.com/novo34/jev-platform/pull/41)); PR 2/6 fusionada en `5e8caef` ([PR #42](https://github.com/novo34/jev-platform/pull/42)); PR 3/6 fusionada en `7c867df` ([PR #43](https://github.com/novo34/jev-platform/pull/43)); PR 4/6 en `a7acf1c` ([PR #44](https://github.com/novo34/jev-platform/pull/44)); PR 5/6 en `7133ea4` ([PR #45](https://github.com/novo34/jev-platform/pull/45)); PR 6/6 fusionada en `d115789` ([PR #46](https://github.com/novo34/jev-platform/pull/46)); las 6 PR están fusionadas:
 
