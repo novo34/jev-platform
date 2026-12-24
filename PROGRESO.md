@@ -48,6 +48,18 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+Corrección de una prueba intermitente (rama `fix/control-flaky`, [PR #64](https://github.com/novo34/jev-platform/pull/64), sobre `4e3b8fb`):
+`github-operations.test.ts` firmaba el informe de verificación con el reloj de Node justo después de que
+PostgreSQL fechara el ciclo. En Windows local Node llega a ir 1 ms por detrás, `issuedAt` quedaba antes del
+ciclo y el producto lo rechazaba (`GITHUB_FORBIDDEN`), como exige su contrato. La prueba firma ahora cuando su
+reloj ya alcanzó el inicio del ciclo. El código del producto y sus controles no cambian. El smoke restringido usa ahora puertos desde 24341: los anteriores (34341)
+estaban en el rango efímero de Linux y una conexión saliente podía ocuparlos (`EADDRINUSE` en la CI de la #63).
+
+- Validaciones: 20 ejecuciones seguidas del archivo (104/104), 3 de `@jev/control` (133 en vitest en cada una),
+  `npm run typecheck`, `git diff --check` y `check-progress.py --base` con `origin/main`, todos correctos.
+- No comprobado: CI, Linux, `npm run test` global y un verificador real con su reloj atrasado respecto a la base.
+- Siguiente acción: fusionar la PR #64 cuando la CI y la revisión de su SHA estén en verde.
+
 Sesión de PLT-052 del 2026-11-18. El diseño de la caché de prompts se aprobó y
 fusionó en la [PR #40](https://github.com/novo34/jev-platform/pull/40) (`7705b78`).
 La corrección del criterio 7 está en la [PR #30 de Foundation](https://github.com/novo34/base-skills_klever/pull/30)

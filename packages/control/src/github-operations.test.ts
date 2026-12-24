@@ -113,9 +113,11 @@ async function verifyTask(verificationCase = "valid") {
   await execute("GITHUB_WRITE_FILE", { taskId, path: "acceptance.txt", content: "test", message: "feat: acceptance" });
   await execute("GITHUB_CREATE_PR", { taskId, title: "feat: controlled task", body: "test evidence" });
   await transition("VERIFYING");
-  const cycleId = (await pool.query("SELECT id FROM task_state_history WHERE task_id=$1 AND to_status='VERIFYING' ORDER BY created_at DESC LIMIT 1", [taskId])).rows[0].id;
+  const cycle = (await pool.query("SELECT id,created_at FROM task_state_history WHERE task_id=$1 AND to_status='VERIFYING' ORDER BY created_at DESC LIMIT 1", [taskId])).rows[0];
+  // The cycle is stamped by PostgreSQL and the report by Node, whose clock can lag by ~1 ms: sign only once it is past.
+  while (Date.now() < cycle.created_at.getTime()) await new Promise(resolve => setTimeout(resolve, 1));
   const report: Record<string, unknown> = { version: 1, keyId: "qa-v1", issuer: "independent-qa-process",
-    organizationId, projectId, repositoryId, taskId, verificationCycleId: cycleId, repositoryFullName: "owner/op-repo", pullRequestNumber: 9,
+    organizationId, projectId, repositoryId, taskId, verificationCycleId: cycle.id, repositoryFullName: "owner/op-repo", pullRequestNumber: 9,
     commitSha: headSha, result: "PASS", reportSha256: "e".repeat(64),
     issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
   if (["organizationId", "projectId", "repositoryId", "taskId"].includes(verificationCase)) report[verificationCase] = randomUUID();
