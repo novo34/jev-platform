@@ -43,8 +43,9 @@ export interface BudgetScope {
 
 type Queryable = Pick<PoolClient, "query">;
 
+// uuid::text: every spelling of the same id must share the lock (and the notice key).
 const lock = (client: Queryable, projectId: string) =>
-  client.query("SELECT pg_advisory_xact_lock(hashtextextended('jev:budget:' || $1, 0))", [projectId]);
+  client.query("SELECT pg_advisory_xact_lock(hashtextextended('jev:budget:' || $1::uuid::text, 0))", [projectId]);
 
 async function latestPolicy(
   client: Queryable, organizationId: string, projectId: string
@@ -138,10 +139,11 @@ async function notify(
   const metadata = JSON.stringify({ period, periodStart, ...evidence });
   const created = await client.query(
     `INSERT INTO notifications (organization_id, project_id, task_id, kind, title, body, metadata, dedup_key)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+     VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7::jsonb,
+             concat_ws(':', 'budget', $2::uuid, COALESCE($3::uuid::text, '-'), $8::text))
      ON CONFLICT (dedup_key) DO NOTHING RETURNING id`,
     [scope.organizationId, scope.projectId, taskId, kind, NOTICE_TITLES[kind], body, metadata,
-      ["budget", scope.projectId, kind, period, periodStart ?? "-", taskId ?? "-", policyVersion ?? "-"].join(":")]
+      [kind, period, periodStart ?? "-", policyVersion ?? "-"].join(":")]
   );
   if (!created.rows[0]) return;
   await client.query(

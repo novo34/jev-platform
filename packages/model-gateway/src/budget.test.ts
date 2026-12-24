@@ -125,6 +125,30 @@ describe("PLT-017 budget guard", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("shares the project lock and the notice between spellings of the same UUID", async () => {
+    const p = await project({ dailyLimitChf: BOUND - 1 });
+    const upper = { ...request(p), projectId: request(p).projectId.toUpperCase(), taskId: request(p).taskId.toUpperCase() };
+    const { gateway, calls } = setup(ok());
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jev:budget:' || $1, 0))",
+        [request(p).projectId.toLowerCase()]);
+      let settled = false;
+      const call = gateway.execute(upper).catch(e => e.code as string).finally(() => { settled = true; });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(settled).toBe(false);
+      await holder.query("COMMIT");
+      expect(await call).toBe("BUDGET_EXCEEDED");
+    } finally {
+      holder.release();
+    }
+    await expect(gateway.execute(request(p))).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect(calls).toHaveLength(0);
+    const notices = await pool.query("SELECT 1 FROM notifications WHERE project_id = $1", [request(p).projectId]);
+    expect(notices.rowCount).toBe(1);
+  });
+
   it("counts Zurich calendar days and months, including the daylight-saving changes", async () => {
     const p = await project({ dailyLimitChf: 1000, monthlyLimitChf: 1000 });
     // 2027-03-28 has 23 h (CET -> CEST); 2027-10-31 has 25 h.

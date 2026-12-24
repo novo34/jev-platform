@@ -135,11 +135,14 @@ PLT-041 fija un presupuesto.
   aplica `0034` y los permisos en cada despliegue; solo hay que fijar un presupuesto por proyecto
   ([staging](deploy/staging/README.md)).
 - Validaciones: en local, en serie, con PostgreSQL real y proveedores simulados: `npm run typecheck` y
-  `npm run build` con salida 0; db 37, auth 5, projects 9, model-gateway 235, work-orders 158,
+  `npm run build` con salida 0; db 37, auth 5, projects 9, model-gateway 236, work-orders 158,
   execution-plan 88, control 133 y 25, queue 6, workspace 56 (2 omitidas), staging 121 (1 omitida),
   api 102 y worker 55, todas correctas; `smoke:restricted-runtime` en PostgreSQL 16 en Docker (PASS,
   34 migraciones); `git diff --check` y `check-progress.py --base 5b378de --foundation` (checkout de
   `0211695`) sin errores.
+- Revisión de la PR #66 (Codex, `6ddd6f2`): dos grafías del mismo UUID de proyecto tomaban bloqueos
+  distintos y podían superar el límite a la vez. El bloqueo y la clave de aviso usan ahora el UUID
+  canónico; la prueba nueva falla con el bloqueo anterior.
 - Control: `validate_development_control.py` y `next_task.py --check` sobre Foundation `0211695` dan
   PLT-017 como NEXT_TASK. En la implementación el gate se ejecutó al terminar, no antes de empezar.
 - No comprobado: CI, revisión de la PR, imágenes Docker, `npm ci` limpio, `npm run dev`, navegador (no
