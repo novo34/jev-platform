@@ -1,4 +1,5 @@
 import { checkDatabase, createDatabasePool } from "@jev/db";
+import { repositoryContextSource } from "@jev/execution-plan";
 import { parseKey } from "@jev/model-gateway";
 import { buildApi } from "./app.js";
 import { resendPasswordRecovery } from "./password-recovery.js";
@@ -38,7 +39,11 @@ if (githubVariables.some((name) => process.env[name] !== undefined)) {
   }
   githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys);
 }
-const app = buildApi({ pool, githubInstallation, githubOperations, passwordRecovery: resendPasswordRecovery(process.env) });
+const app = buildApi({
+  pool, githubInstallation, githubOperations, passwordRecovery: resendPasswordRecovery(process.env),
+  // Without a GitHub App the context is built from product records only.
+  executionPlan: githubOperations && { contextSources: [repositoryContextSource(pool, githubOperations)] }
+});
 
 app.addHook("onClose", async () => {
   await pool.end();

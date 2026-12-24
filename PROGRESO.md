@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `docs/staging-servidor-domestico`, desde `main` (`740cdb5`); el head vigente se consulta en su PR. PLT-052 (6 PR, #41 a #47) y las 6 PR de PLT-040 (#48 a #52 y #54) están fusionadas.
+- Rama de trabajo: `feat/plt-041-4-fuentes-repo`, desde `main` (`f2e4b1e`); el head vigente se consulta en su PR. PLT-052, PLT-040 y las PR 1 a 3 de PLT-041 (#62, #61 y #63) están fusionadas.
 - Última actualización: 2026-12-24. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "73f6618d04c7db908c9b20db5b140adb410b2235",
-  "platform_sha": "bd4a2d664eff881e82af6092ad8c8c825f3d263e",
+  "foundation_sha": "ea7b11b77c58b38e8824533441c7c294471cec05",
+  "platform_sha": "f2e4b1eb80f46a55f5108564d4d311310105c6ce",
   "last_completed": {
-    "task": "PLT-052",
+    "task": "PLT-040",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/47",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/44393260409",
-    "review": "https://github.com/novo34/jev-platform/pull/47#issuecomment-6989982809"
+    "pr": "https://github.com/novo34/jev-platform/pull/59",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/51596827735",
+    "review": "https://github.com/novo34/jev-platform/pull/59#pullrequestreview-6496880999"
   },
   "next_task": {
-    "task": "PLT-040",
+    "task": "PLT-041",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-052 tiene las 6 PR fusionadas (la 6/6 en PR #46, d115789). La caché está verificada con tráfico real en OpenAI gpt-6.1-terra (2026-11-18, PASS 7/7, CHF 0,002949 según el harness) y en Anthropic claude-sonnet-5-5 (2026-11-18, 20:50 hora local del operador, PASS con 7 comprobaciones y anthropic_error_format NOT_RUN; CHF 0,017632 según el harness, no factura) y en DeepSeek deepseek-flash (2026-11-18, PASS: read_second_call, tenant_isolation, usage_mapping, read_saves_cost y no_paid_retry; CHF 0,000937 según el harness). Las tres con tope CHF 0,10 y sin reintentos de pago; sus autorizaciones están consumidas. La caché está verificada con tráfico real en los TRES proveedores. Sigue SIN verificar: el formato real de los errores de caché de Anthropic y la heurística isCacheAttributableError (anthropic_error_format NOT_RUN); el coste real en los paneles de OpenAI y DeepSeek (el de Anthropic sí coincidió: US$ 0,02 frente a CHF 0,0176, unos US$ 0,021, del harness); el caso null/ausente en input_tokens_details de OpenAI. PLT-052 no se marcaba DONE por decisión del operador; el 2026-11-18 la aceptó como terminada y ya está DONE en Foundation. Pendientes: STAGING_DEPLOY y WORKSPACE_RUN sin registrar, dependencias rotas PLT-035/PLT-038 en Foundation y preguntas abiertas de PLT-052. Las migraciones 0029 y 0030 de staging están confirmadas por el operador. PLT-052 se aceptó como terminada por el operador el 2026-11-18 con excepciones aceptadas; su marca DONE en el backlog de Foundation está fusionada (PR novo34/base-skills_klever#31, commit 73f6618, 2026-11-19) y el control de desarrollo de Foundation da PLT-040 como siguiente tarea (NEXT_TASK), por eso last_completed es PLT-052 y next_task es PLT-040. PLT-040 tiene 6 PR fusionadas en main (740cdb5): PR 1 almacenamiento #48 (e8c1532), PR 2 bloqueo por ambigüedad #49 (18ed379), PR 3 pedidos nuevos exigen IntentBrief #50 (a7f4c30), PR 4 generación automática #51 (8b4d532) y PR 5 aclaración automática y desbloqueo #52 (38ad42f, con la migración 0032 task_history_commit_order y la corrección de la carrera de migraciones con pg_advisory_lock en migrate) y PR 6 #54 (740cdb5: contrato generado, rutas de la API, riesgo mínimo R2, tarea de admisión y sus tres correcciones). Las dependencias vulnerables se corrigieron en #55 (06d9579). Staging (jev.iare.io) se desplegó el 2026-12-24 tras #57 (bd4a2d6; SHA inferido, no leído en el servidor); el migrador terminó con código 0, por lo que la migración 0032 se infiere aplicada (la base no se consultó). En código PLT-040 cubre sus 3 criterios de aceptación de Foundation, pero sigue TODO en el backlog de Foundation: está pendiente de que el operador la declare terminada, por eso last_completed sigue en PLT-052 y next_task en PLT-040; no se marca DONE. PLT-041 depende de PLT-040 y no puede empezar hasta esa aceptación. Excepciones a anotar en la aceptación: worker sin conectar, contrato no generable tras aclarar un brief, prueba real del generador con proveedor sin hacer (requiere autorización del operador por el gasto), JSON pedido solo en el prompt, y vitest.config.ts con fileParallelism false en work-orders por el TRUNCATE de task_state_history. Siguiente: el operador decide si acepta PLT-040 (con esas excepciones) y, en ese caso, se marca DONE en Foundation y se actualiza este bloque; después PLT-041."
+  "next_action": "PLT-040 está DONE en Foundation (ea7b11b) y NEXT_TASK da PLT-041, autorizada por el operador. Las PR 1 a 3 de PLT-041 están fusionadas (#62, #61 y #63, esta en f2e4b1e). Siguiente: publicar la PR 4 (fuentes de contexto del repositorio, rama feat/plt-041-4-fuentes-repo), comprobar el CI y la revisión de su SHA y fusionarla si procede; después decidir la aceptación de PLT-041 con sus límites (sin ejecutor que envíe el ContextPack, sin presupuesto hasta PLT-017, GitHub real sin probar). Siguen abiertos: generadores de PLT-040 sin probar con proveedor real (gasto que requiere autorización), worker sin ejecutar tareas, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -75,6 +75,25 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
+Sesión de PLT-041 PR 4, última (2026-12-24, rama `feat/plt-041-4-fuentes-repo`, sobre `f2e4b1e`):
+fuente `repository_rules` de solo lectura (`AGENTS.md` y `docs/product-specs/SPEC.md` por secciones,
+fijadas al SHA de la rama por defecto registrada), conectada en la API solo con la GitHub App
+configurada, y `GET /projects/:projectId/handoffs/:handoffId/usage`. Un `AGENTS.md` existente es
+REQUIRED: si no cabe o no es utilizable, el ContextPack queda BLOCKED; ausente (404) o repositorio
+sin conectar no bloquean. Un fallo de lectura de un repositorio conectado también bloquea.
+
+- Validaciones en local con PostgreSQL real y GitHub y proveedor simulados: `npm run typecheck` y
+  `npm run build` con salida 0; `execution-plan` 88/88 (con el checkout de Foundation), `api` 98/98 y
+  `control` 133/133. En una ejecución de `api` en paralelo, `seed-dev.test.ts` agotó su límite de 5 s;
+  pasó al repetir.
+- No comprobado: GitHub real (tampoco la respuesta real de Contents/Trees ante symlinks), proveedor
+  real, imágenes Docker, smoke de runtime restringido, CI y revisión de la PR.
+- Límites: el criterio 6 queda probado a través del Model Gateway, pero sin ejecutor que use
+  `requestId = handoff_id`; la detección de credenciales solo reconoce formas conocidas; presupuesto,
+  Requirement Graph, Decision Ledger, Reuse Engine y Workspace Engine siguen sin fuente. PLT-041 sigue TODO.
+- Siguiente acción: publicar la PR 4, comprobar CI y revisión de su SHA; la aceptación de PLT-041
+  corresponde al operador.
+
 Sesión de PLT-041 PR 3 (2026-12-24, rama `feat/plt-041-3-servicio`): `ExecutionPlanService` en
 `packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones, workflow,
 ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). El handoff exige que el
@@ -91,12 +110,9 @@ ContextPack sea la última versión de la tarea (`STALE_CONTEXT`, 409), que su I
   PLT-041 sigue TODO.
 - Higiene: sin dependencias externas nuevas, sin llamadas a proveedores ni secretos; las filas de
   prueba de `execution-plan` se truncan al terminar.
-- Bloqueos: [Foundation#32](https://github.com/novo34/base-skills_klever/pull/32) (cierre de PLT-040)
-  espera a que el operador permita el check `independent-review`. El fallo intermitente de
-  `github-operations.test.ts` (`control`) se reproduce también en `origin/main` `4e3b8fb` y se
-  investiga aparte.
-- Siguiente acción: publicar la PR de la PR 3, comprobar el CI y la revisión de su SHA y resolver
-  los hallazgos antes de fusionar.
+- Cierre: fusionada como [PR #63](https://github.com/novo34/jev-platform/pull/63) en `f2e4b1e`. PLT-040
+  quedó DONE en Foundation ([PR #32](https://github.com/novo34/base-skills_klever/pull/32), `ea7b11b`),
+  así que ese bloqueo ya no existe.
 
 Sesión de PLT-041 PR 2: fusionada como [PR #61](https://github.com/novo34/jev-platform/pull/61) en
 `4e3b8fb` (la PR 1, persistencia, como [PR #62](https://github.com/novo34/jev-platform/pull/62) en
@@ -399,7 +415,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-040 (Adaptive intent and acceptance runtime), autorizada el 2026-11-19: las 6 PR están fusionadas (#48 a #52 y #54) y staging está desplegado en jev.iare.io tras #57 (`bd4a2d6`). 1. El operador debe decidir la aceptación de PLT-040 (sigue TODO en Foundation) con las excepciones anotadas en `next_action`; sin ella no se marca DONE ni cambian `last_completed` y `next_task`. 2. Confirmar de forma directa la migración 0032 en staging (el migrador terminó con código 0; la base no se consultó). 3. La prueba real del generador con proveedor requiere autorización del operador por el gasto. 4. PLT-041 depende de PLT-040. Lo siguiente sobre PLT-052 se conserva a continuación.
+PLT-040 está DONE en Foundation (`ea7b11b`). En PLT-041: publicar la PR 4, comprobar el CI y la revisión de su SHA y, tras fusionarla, decidir la aceptación de PLT-041. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-052 (caché de prompts del Model Gateway con un adaptador Anthropic con caché desde el primer día), diseño aprobado el 2026-11-18; PR 1/6 fusionada en `25b2add` ([PR #41](https://github.com/novo34/jev-platform/pull/41)); PR 2/6 fusionada en `5e8caef` ([PR #42](https://github.com/novo34/jev-platform/pull/42)); PR 3/6 fusionada en `7c867df` ([PR #43](https://github.com/novo34/jev-platform/pull/43)); PR 4/6 en `a7acf1c` ([PR #44](https://github.com/novo34/jev-platform/pull/44)); PR 5/6 en `7133ea4` ([PR #45](https://github.com/novo34/jev-platform/pull/45)); PR 6/6 fusionada en `d115789` ([PR #46](https://github.com/novo34/jev-platform/pull/46)); las 6 PR están fusionadas:
 
@@ -458,7 +474,7 @@ Historial de PLT-011 (cerrada):
    queda fuera de ese control automático. CI valida el archivo sin escribirlo.
 
 [gate]: https://github.com/novo34/base-skills_klever/blob/main/docs/JEV_MASTER_BACKLOG.md
-[backlog]: https://github.com/novo34/base-skills_klever/blob/5509b2c41c8e2447cb11137bcf8630acb75a9fec/backlog/jev-master-tasks.yaml
+[backlog]: https://github.com/novo34/base-skills_klever/blob/ea7b11b77c58b38e8824533441c7c294471cec05/backlog/jev-master-tasks.yaml
 [pr]: https://github.com/novo34/jev-platform/pull/23
 [ci]: https://github.com/novo34/jev-platform/actions/runs/40024024437
 [main-ci]: https://github.com/novo34/jev-platform/actions/runs/40024566808
