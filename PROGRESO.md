@@ -48,6 +48,23 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2-commit-atomico`, sobre
+`2d68992`), 2026-12-24.
+
+- Cambio: acción `GITHUB_COMMIT_FILES` (Git Data API, ref sin force, head esperado obligatorio) y migración
+  `0036_github_commit_files_action.sql`. La política de merge admite sus commits y cuenta a su autor como
+  escritor. Detalle en `docs/GITHUB_APP.md`.
+- Decisiones: solo la actualización de la ref puede quedar `UNKNOWN`; el reintento del mismo comando solo
+  adopta su propio commit (padre, tree y marca) y no vuelve a publicar. `UNKNOWN` a `SUCCESS` se permite
+  únicamente para esta acción. Se rechazan `.github/workflows` y `.github/actions`.
+- Validaciones (local, GitHub simulado): control 181/181 y 25/25, api 102/102, db 41/41; typecheck, build,
+  `smoke:restricted-runtime` (36 migraciones) y `git diff --check` correctos.
+- No comprobado: GitHub real, CI, Linux, `npm run test` global, revisión independiente ni staging. Ningún
+  ejecutor usa todavía la acción.
+- Higiene: sin dependencias nuevas, secretos ni llamadas externas; contenedor del smoke detenido.
+- Bloqueos: ninguno para publicar. Un `UNKNOWN` cuya rama ya avanzó exige reconciliación manual.
+- Siguiente acción: revisión de la PR, CI de su SHA y fusión; la `0036` se aplica antes que el código nuevo.
+
 PLT-042, composición de capacidades y contratos de harness (rama `feat/plt-042-1-capacidades`, sobre
 `b01a043`), 2026-12-24.
 
