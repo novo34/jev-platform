@@ -261,11 +261,11 @@ export function registerWorkOrderRoutes(
     async (request, reply) => {
       reply.header("Cache-Control", "no-store");
       try {
-        await authorize(pool, request, request.params.projectId);
+        const actor = await authorize(pool, request, request.params.projectId);
         await assertUserOrder(pool, request.params.projectId, request.params.orderId);
         generator ??= resolveGenerator(pool, options);
         const service = new WorkOrderService(pool, undefined, { intentService: intents, intentGenerator: generator });
-        const contract = await service.generateAcceptanceContractForOrder(request.params.projectId, request.params.orderId);
+        const contract = await service.generateAcceptanceContractForOrder(request.params.projectId, request.params.orderId, actor.id);
         return reply.code(200).send({ contract });
       } catch (error) {
         return fail(reply, error);

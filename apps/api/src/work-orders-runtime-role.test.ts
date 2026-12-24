@@ -120,6 +120,8 @@ describe("work-order routes with the restricted runtime role", () => {
     const later = await app.inject({ method: "POST", url: `/projects/${project}/orders/${ambiguous}/acceptance-contract`, headers });
     expect(later.statusCode, later.body).toBe(200);
     expect(later.json().contract).toMatchObject({ orderId: ambiguous, version: 1 });
+    const audit = await admin.query("SELECT action FROM audit_events WHERE project_id=$1 AND actor_id=$2 ORDER BY created_at", [project, adminUser]);
+    expect(audit.rows.map((r) => r.action)).toEqual(["ORDER_CREATED", "INTENT_CLARIFIED", "ACCEPTANCE_CONTRACT_CREATED"]);
     await app.close();
   });
 });

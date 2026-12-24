@@ -175,6 +175,8 @@ describe("POST /projects/:id/work-orders", () => {
     expect(response.statusCode).toBe(201);
     const order = response.json().order;
     expect(order).toMatchObject({ objective: payload.objective, authorUserId: ids.dev, status: "PLANNED" });
+    const created = await pool.query("SELECT actor_id, action, evidence FROM audit_events WHERE target_id=$1", [order.id]);
+    expect(created.rows).toEqual([{ actor_id: ids.dev, action: "ORDER_CREATED", evidence: { intentId: order.intent.id, contractId: order.acceptanceContract.id } }]);
     expect(order.acceptanceContract.intentId).toBe(order.intent.id);
     expect(gateway.requests.map((r) => r.agentRole)).toEqual(["intent-brief-generator", "acceptance-contract-generator"]);
     const intake = (await pool.query(
@@ -362,6 +364,8 @@ describe("POST /projects/:id/orders/:orderId/acceptance-contract", () => {
     const again = await app.inject({ method: "POST", url: url(order), headers });
     expect(again.json().contract.id).toBe(done.json().contract.id);
     expect(gateway.requests).toHaveLength(1);
+    const audit = await pool.query("SELECT actor_id, project_id, action FROM audit_events WHERE target_id=$1", [done.json().contract.id]);
+    expect(audit.rows).toEqual([{ actor_id: ids.dev, project_id: projectA, action: "ACCEPTANCE_CONTRACT_CREATED" }]);
     await app.close();
   });
 

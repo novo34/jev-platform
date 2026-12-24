@@ -222,6 +222,36 @@ const contractsInFlight = new Map<string, Promise<AcceptanceContractRecord>>();
 const clarificationsInFlight = new Set<string>();
 export const MAX_CLARIFICATION_ANSWERS_LENGTH = 10_000;
 
+/** SUCCESS audit event of a user's mutation, written in the mutation's own transaction. */
+async function auditUser(
+  client: PoolClient,
+  event: {
+    organizationId: string;
+    projectId: string;
+    actorUserId: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    evidence: Record<string, unknown>;
+  }
+): Promise<void> {
+  await client.query(
+    `INSERT INTO audit_events (
+       organization_id, project_id, actor_type, actor_id, action,
+       target_type, target_id, result, evidence
+     ) VALUES ($1, $2, 'USER', $3, $4, $5, $6, 'SUCCESS', $7::jsonb)`,
+    [
+      event.organizationId,
+      event.projectId,
+      event.actorUserId,
+      event.action,
+      event.targetType,
+      event.targetId,
+      JSON.stringify(event.evidence)
+    ]
+  );
+}
+
 export class WorkOrderService {
   private readonly projects: ProjectRegistryService;
   private readonly intentService?: IntentAcceptanceService;
@@ -454,19 +484,15 @@ export class WorkOrderService {
           );
         }
         const intent = await intentService.saveIntentBrief(organizationId, { orderId, document }, client);
-        await client.query(
-          `INSERT INTO audit_events (
-             organization_id, project_id, actor_type, actor_id, action,
-             target_type, target_id, result, evidence
-           ) VALUES ($1, $2, 'USER', $3, 'INTENT_CLARIFIED', 'INTENT_BRIEF', $4, 'SUCCESS', $5::jsonb)`,
-          [
-            organizationId,
-            projectId,
-            actorUserId,
-            intent.id,
-            JSON.stringify({ orderId, version: intent.version, previousIntentId: brief.id })
-          ]
-        );
+        await auditUser(client, {
+          organizationId,
+          projectId,
+          actorUserId,
+          action: "INTENT_CLARIFIED",
+          targetType: "INTENT_BRIEF",
+          targetId: intent.id,
+          evidence: { orderId, version: intent.version, previousIntentId: brief.id }
+        });
         await client.query("COMMIT");
         return { intent, stillBlocked: isImplementationBlocked(intent.document, this.ambiguityThreshold) };
       } catch (error) {
@@ -488,7 +514,8 @@ export class WorkOrderService {
    */
   async generateAcceptanceContractForOrder(
     projectId: string,
-    orderId: string
+    orderId: string,
+    actorUserId: string
   ): Promise<AcceptanceContractRecord> {
     const intentService = this.intentService;
     const generator = this.intentGenerator;
@@ -534,13 +561,24 @@ export class WorkOrderService {
               "a newer IntentBrief was saved while the contract was generated; retry"
             );
           }
-          const record =
-            (await intentService.getLatestAcceptanceContractForIntent(organizationId, brief.id, client)) ??
-            (await intentService.saveAcceptanceContract(
+          let record = await intentService.getLatestAcceptanceContractForIntent(organizationId, brief.id, client);
+          if (!record) {
+            record = await intentService.saveAcceptanceContract(
               organizationId,
               { document: { ...document, intent_id: brief.id } },
               client
-            ));
+            );
+            // A shared in-flight generation is audited to the user who started it.
+            await auditUser(client, {
+              organizationId,
+              projectId,
+              actorUserId,
+              action: "ACCEPTANCE_CONTRACT_CREATED",
+              targetType: "ACCEPTANCE_CONTRACT",
+              targetId: record.id,
+              evidence: { orderId, intentId: brief.id, version: record.version }
+            });
+          }
           await client.query("COMMIT");
           return record;
         } catch (error) {
@@ -952,6 +990,20 @@ export class WorkOrderService {
           }
           throw error;
         }
+      }
+
+      // Only with a user author and a known organization: system orders (intake)
+      // and services without intentService write no event.
+      if (input.authorUserId && organizationId) {
+        await auditUser(client, {
+          organizationId,
+          projectId: input.projectId,
+          actorUserId: input.authorUserId,
+          action: "ORDER_CREATED",
+          targetType: "ORDER",
+          targetId: orderId,
+          evidence: { intentId: intentBrief?.id, contractId: contractRecord?.id }
+        });
       }
 
       await client.query("COMMIT");
