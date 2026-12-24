@@ -389,3 +389,15 @@ describe("reevaluateBlockedTasks", () => {
     expect(after.status).toBe("BLOCKED");
   });
 });
+
+describe("buildClarifySegments with user answers", () => {
+  it("changes only the volatile input segment, and nothing without answers", () => {
+    const input = { objective: "A", projectName: "P", brief: doc({ open_questions: ["Which page?"] }) as never };
+    const without = buildClarifySegments(input);
+    const withAnswers = buildClarifySegments({ ...input, answers: 'The "home" page' });
+    expect(buildClarifySegments({ ...input, answers: "" })).toEqual(without);
+    expect(withAnswers.slice(0, -1)).toEqual(without.slice(0, -1));
+    expect(without.at(-1)!.content).not.toContain("Answers from the user");
+    expect(withAnswers.at(-1)!.content).toContain(JSON.stringify('The "home" page'));
+  });
+});
