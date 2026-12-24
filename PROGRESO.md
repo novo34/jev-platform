@@ -329,6 +329,12 @@ contenedor ajeno (podía además enviarle credenciales de login). El servicio
 `api` añade en `app` el alias `jev-staging-api`, que usa nginx, y el smoke de CI
 comprueba `/api/ready` a través del proxy. Pendiente: CI y redespliegue.
 
+2026-12-24, configuración de staging: el Compose pasa a la API
+`JEV_INTENT_MODEL`, `JEV_MODEL_PRICING_JSON` y `JEV_TENANT_NAMESPACE_SECRET`,
+vacías por defecto (generación desactivada, sin gasto); un callback de GitHub
+que no es URL ahora da `GITHUB_INVALID_CONFIGURATION` en vez de `TypeError`, y el
+valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedores.
+
 ## Siguiente paso exacto
 
 PLT-040 (Adaptive intent and acceptance runtime), autorizada el 2026-11-19: las 5 PR están fusionadas (#48 a #52, main en `38ad42f`) y staging está desplegado con esa revisión. 1. El operador debe decidir la aceptación de PLT-040 (sigue TODO en Foundation) con las excepciones anotadas en `next_action`; sin ella no se marca DONE ni cambian `last_completed` y `next_task`. 2. Confirmar de forma directa la migración 0032 en staging. 3. La prueba real del generador con proveedor requiere autorización del operador por el gasto. 4. PLT-041 depende de PLT-040. Lo siguiente sobre PLT-052 se conserva a continuación.

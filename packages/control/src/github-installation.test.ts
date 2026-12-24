@@ -306,6 +306,7 @@ describe("GitHub installation control boundary (real PostgreSQL, simulated GitHu
     await expect(start(control)).rejects.toMatchObject({ code: "GITHUB_INVALID_CONFIGURATION" });
     const app = new GitHubAppClient({ appId: "123", privateKey: key });
     expect(() => new GitHubInstallationFlow({ ...configuration, callbackUrl: "http://unsafe.test/integrations/github/callback" }, app)).toThrow("GITHUB_INVALID_CONFIGURATION");
+    expect(() => new GitHubInstallationFlow({ ...configuration, callbackUrl: "not a url" }, app)).toThrow("GITHUB_INVALID_CONFIGURATION");
   });
 
   it("allows a scoped developer to verify their own identity without installing or binding repositories", async () => {

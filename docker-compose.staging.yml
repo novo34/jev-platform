@@ -37,6 +37,10 @@ services:
       JEV_ENTRYPOINT: api
       JEV_SECRET_ENCRYPTION_KEY: ${JEV_STAGING_ENCRYPTION_KEY:?encryption key required}
       JEV_REQUIRE_SECRET_KEY: "1"
+      # Optional IntentBrief generation; empty keeps it off (deploy/staging/README.md).
+      JEV_INTENT_MODEL: ${JEV_STAGING_INTENT_MODEL:-}
+      JEV_MODEL_PRICING_JSON: ${JEV_STAGING_MODEL_PRICING_JSON:-}
+      JEV_TENANT_NAMESPACE_SECRET: ${JEV_STAGING_TENANT_NAMESPACE_SECRET:-}
     expose: ["3001"]
     networks:
       # dokploy-network es compartida y otra app publica "api": nginx usa este alias propio.
