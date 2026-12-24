@@ -72,14 +72,33 @@ uso de `requestId = handoff_id` por un ejecutor futuro. Sin fuente de política 
 producto. `github-operations.test.ts` de `control` (sin cambios aquí) falla de forma intermitente
 en local, también a solas con una base nueva. PLT-041 sigue TODO.
 
-Sesión de PLT-041 PR 2 (rama `feat/plt-041-2-reglas`, sin commit): paquete nuevo
+Sesión de PLT-041 PR 2 (rama `feat/plt-041-2-reglas`, [PR #61](https://github.com/novo34/jev-platform/pull/61),
+abierta; commit `fc6f77b` más correcciones locales pendientes de commit): paquete nuevo
 `packages/execution-plan` (`@jev/execution-plan`) con la copia de 6 esquemas de Foundation
-(commit `73f6618`) y reglas puras, sin base de datos ni conexión al producto: blueprint,
-revisiones de plan, workflow, ContextPack con presupuesto por tipo de tarea, estimación de
-tokens y handoff. Decisiones de proyecto ajustables: presupuestos `GENERAL` 12000 y
-`SYSTEM_INTAKE` 4000, estimación `utf8-bytes-div-2.v1` y declaración `drop:<texto>` en
-`details` para retirar evidencias o criterios. El ejemplo `context-pack.json` de Foundation
-incluye un elemento sin provenance: cumple el esquema, pero no REQ-CTX-003.
+(commit `73f6618`) y reglas puras, sin base de datos ni conexión al producto. Decisiones de
+proyecto ajustables: presupuestos `GENERAL` 12000 y `SYSTEM_INTAKE` 4000, estimación
+`utf8-bytes-div-2.v1` y declaración `drop:<texto>` en `details`. El ejemplo `context-pack.json`
+de Foundation cumple el esquema, pero no REQ-CTX-003 (un elemento sin provenance).
+
+- Revisión: Codex sobre `fc6f77b` ([comentario](https://github.com/novo34/jev-platform/pull/61#issuecomment-8034891100)),
+  tres hallazgos (cambios sin declarar en pasos conservados, evidencia movida contada como
+  retirada y esta entrada incompleta), corregidos en local y pendientes de revisión. Un paso
+  conservado solo cambia `dependencies` o grupo paralelo con REORDER, y el resto de campos con
+  SPLIT que conserve el id; los campos superiores del blueprint retirados o sustituidos
+  exigen `drop:`.
+- Validaciones: CI de `fc6f77b` en verde (5 checks). Con las correcciones, en local:
+  `npm run test -w @jev/execution-plan` (77 pruebas en 4 archivos, con `JEV_FOUNDATION_DIR`),
+  `npm run typecheck`, `npm run build`, `git diff --check` y `check-progress.py --base` con
+  `origin/main`, todos correctos.
+- No comprobado: CI con las correcciones, `npm run test` global y pruebas con base de datos,
+  `docker build` en local y `npm ci` en local con el lock nuevo.
+- Higiene: sin dependencias externas nuevas ni consumidores del paquete en el producto; la
+  estimación de `apps/api/src/cache-acceptance.ts` no se reutiliza (crearía dependencia cruzada).
+- Bloqueos: el `next_action` del estado canónico dice que PLT-041 no empieza hasta que el
+  operador acepte PLT-040, que sigue TODO en Foundation (`73f6618`); en esta sesión no se ejecutó
+  el Development Control Gate ni se verificó la autorización del operador.
+- Siguiente acción: confirmar la aceptación de PLT-040 y la autorización, hacer commit y push de
+  las correcciones en la PR #61, comprobar el CI y la revisión del nuevo SHA antes de fusionar.
 
 ## Funcionalidades completadas
 
