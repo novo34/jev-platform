@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-042-1-capacidades`, desde `main` (`b01a043`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041 y PLT-017 (#66) están fusionadas.
+- Rama de trabajo: `feat/plt-014-1-plan-edicion`, desde `main` (`2d68992`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041, PLT-017 y PLT-042 (#67) están fusionadas.
 - Última actualización: 2026-12-24. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "7bdaed74a09e57b75e307c18c308d3ccbe17dec0",
-  "platform_sha": "b01a0431cfd771b5f634bb9d6b1970a480c0bbad",
+  "foundation_sha": "0cca18a25c166f9c55b6d71582c9c670e81742d1",
+  "platform_sha": "2d68992ca909c57c652dd1ef6de10ee23b9f9a9c",
   "last_completed": {
-    "task": "PLT-017",
+    "task": "PLT-042",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/66",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/51613032700",
-    "review": "https://github.com/novo34/jev-platform/pull/66#issuecomment-8037110056"
+    "pr": "https://github.com/novo34/jev-platform/pull/67",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/51624523860",
+    "review": "https://github.com/novo34/jev-platform/pull/67#issuecomment-8039426714"
   },
   "next_task": {
-    "task": "PLT-042",
+    "task": "PLT-014",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-017 está DONE en Foundation (7bdaed7, PR #34 de Foundation) con las excepciones anotadas allí; su PR de Platform, #66, está fusionada en b01a043. NEXT_TASK da PLT-042, implementada en la rama feat/plt-042-1-capacidades. Siguiente: revisión independiente del cambio, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; después, marcar PLT-042 en Foundation. Antes de desplegar PLT-017 hay que fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, worker sin ejecutar tareas, ningún ejecutor envía handoffs ni ejecuta un harness (PLT-014), lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-042 está DONE en Foundation (0cca18a, PR #35 de Foundation) y su PR de Platform, #67, fusionada en 2d68992, con CI y revisión de Codex sin hallazgos en 093f54a. NEXT_TASK da PLT-014. Su pieza 1 (plan de edición validado y su aplicación en el workspace) está en la PR #69 (rama feat/plt-014-1-plan-edicion), con el hallazgo de Codex sobre la verificación del diff corregido: publicar la corrección, comprobar el CI y la revisión de su SHA y fusionarla si procede. Después, las piezas que conectan proveedor y publicación en GitHub. Antes de desplegar PLT-017 hay que fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, worker sin ejecutar tareas, ningún ejecutor envía handoffs ni ejecuta un harness, lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -47,6 +47,45 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-014 pieza 1, plan de edición validado y su aplicación en el workspace (rama
+`feat/plt-014-1-plan-edicion`, sobre `2d68992`), 2026-12-24.
+
+- Cambio: `packages/execution-plan/src/edit-plan.ts` (`parseEditPlan`: JSON exacto `{version:1,edits}` con
+  `create`, `replace` y `delete`; rutas, recursos autorizados, límites de 20 archivos, 100 000 bytes por
+  archivo y 400 000 en total, credenciales reconocibles, manifiestos e instaladores rechazados, solo R0/R1) y
+  `Workspace.applyEdits` en `packages/workspace` (solo tras `install()`; reinicia el contenedor, escribe con
+  `node` en un auxiliar sin red y sin privilegios con los datos por stdin, no sigue enlaces simbólicos, y
+  compara el diff contra el commit clonado con el plan; cualquier fallo destruye el workspace). El ejecutor
+  decodifica ahora la salida de Docker sin partir caracteres multibyte. `@jev/workspace` depende de
+  `@jev/execution-plan`; el job `workspace-docker` compila esos paquetes antes de la prueba.
+- Validaciones (local, Windows, Docker 29.1.2): `vitest run src` en execution-plan 164/164 y worker 55/55
+  (PostgreSQL 16 desechable), workspace 79/79 con `JEV_DOCKER_TESTS=1` (incluye enlace simbólico hostil,
+  nombre con `$(id)` y comillas, y borrado); `npm run typecheck`, `npm run build`, `git diff --check` y
+  `check-progress.py --base` correctos.
+- No comprobado: CI, Linux como anfitrión, `npm run test` global, revisión independiente, ningún proveedor,
+  GitHub real ni staging. `server.ts` no cambia y `WORKSPACE_RUN` sigue sin registrar.
+- Límites: los archivos que invocan los scripts de instalación o de CI (además de los manifiestos) se pueden
+  editar; aquí se ejecutan sin red, pero no en una CI posterior. El diff se sanea y su límite es
+  1 000 000 bytes. La publicación debe tomar el contenido del plan, no del volumen. Los repositorios con
+  submódulos se rechazan, igual que un directorio sin seguimiento que las reglas base no ignoran aunque sí
+  ignoren todo su contenido. `git status|diff|log` siguen leyendo el `.git` del workspace: son informativos y
+  ninguna decisión depende de ellos.
+- Higiene: sin dependencias externas nuevas, secretos ni llamadas a proveedores; no quedan contenedores ni
+  volúmenes `jev.workspace` y el PostgreSQL de pruebas se borró.
+- Hallazgo de Codex en la [PR #69](https://github.com/novo34/jev-platform/pull/69#discussion_r5048444519)
+  (sobre `9ab9a6b`, válido): la verificación confiaba en `/workspace/.git`, que los scripts de instalación
+  pueden reescribir (filtro `clean` en la configuración e `info/attributes`, `info/exclude`, `.gitignore`
+  añadido u objetos alterados), y un cambio fuera del plan pasaba inadvertido. Corregido: los objetos del clon
+  se copian a un volumen `jev-base-<id>` que el contenedor de la tarea nunca monta (más simple que
+  verificarlos con `git fsck`); el diff usa un git dir nuevo, sin configuración global ni de sistema, con los
+  atributos y los `.gitignore` del commit base.
+- Validaciones de la corrección, sobre `af6aca8` más estos cambios (Docker 29.1.2): workspace 87/87 con
+  `JEV_DOCKER_TESTS=1`, worker 55/55, `npm run typecheck`, `npm run build`, `git diff --check` y
+  `check-progress.py --base 88e4ec7` correctos. Los cinco ataques de la prueba con Docker real dan
+  `diff_mismatch`; con la versión anterior del código los cinco se aplicaban sin error. No comprobado: CI ni
+  revisión del nuevo SHA.
+- Siguiente acción: publicar la corrección en la PR #69 y comprobar su CI y la revisión de su SHA.
 
 PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2-commit-atomico`, sobre
 `2d68992`), 2026-12-24.
@@ -65,7 +104,7 @@ PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2
 - Bloqueos: ninguno para publicar. Un `UNKNOWN` cuya rama ya avanzó exige reconciliación manual.
 - Siguiente acción: revisión de la PR, CI de su SHA y fusión; la `0036` se aplica antes que el código nuevo.
 
-PLT-042, composición de capacidades y contratos de harness (rama `feat/plt-042-1-capacidades`, sobre
+Sesión de PLT-042, composición de capacidades y contratos de harness (rama `feat/plt-042-1-capacidades`, sobre
 `b01a043`), 2026-12-24.
 
 - Cambio: migración `0035_capability_composition.sql` (`agent_roles` y `harness_contracts` sembrados desde
@@ -116,7 +155,6 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 `origin/main`, con la PR 5/6 fusionada en la [PR #45](https://github.com/novo34/jev-platform/pull/45), `7133ea4`): harness de aceptación de la caché `npm run accept:cache -w @jev/api`
 (`apps/api/src/acceptance-cache.ts` y `cache-acceptance.ts`), dry-run por defecto, guardas de gasto y no reintento, con pruebas sin red ni claves y la guía
 [PLT-052-CACHE-ACCEPTANCE.md](docs/PLT-052-CACHE-ACCEPTANCE.md). La PR 6/6 no hizo llamadas reales; las pruebas pagadas posteriores se registran en Pruebas y evidencias (OpenAI y Anthropic, PASS). PLT-052 sigue sin marcarse DONE por decisión del operador.
-
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
@@ -437,7 +475,6 @@ El 17 de noviembre de 2026 el operador decidió para PLT-012 (ver [diseño](docs
 
 El 17 de noviembre de 2026 el operador autorizó cerrar PLT-012 en Platform y decidió que el job `STAGING_DEPLOY` quede sin registrar en el worker hasta una tarea posterior (opción 1). El 18 de noviembre de 2026 el operador aprobó el diseño de PLT-052 ([documento](docs/architecture/PLT-052-PROMPT-CACHING.md)); la implementación se autoriza PR a PR (R3). La PR 1/6 está fusionada en la PR #41 (`25b2add`) y la PR 2/6 (usage, precios y migración 0029) está fusionada en la PR #42 (`5e8caef`); la PR 3/6 (interruptor y fallo seguro) la autorizó el operador el 2026-11-18; la PR 4/6 está pendiente de autorización (R3). Siguen abiertas la frecuencia real de llamadas, el impacto en PLT-017, el secreto del `tenant_namespace` y la tarifa punta de DeepSeek. El criterio 7 se corrigió en Foundation (rama `claude/wonderful-franklin-jo4edb`, commit `2849c5f`); su [PR #30](https://github.com/novo34/base-skills_klever/pull/30) está abierta, pendiente de CI y fusión.
 
-
 El 19 de noviembre de 2026 el operador autorizó iniciar PLT-040 (Adaptive intent and acceptance runtime, P0) con una primera PR solo de almacenamiento (migración, tipos, validación contra los esquemas de Foundation y servicio de persistencia y lectura), sin bloqueo por ambigüedad (PR 2), sin integración con el flujo de órdenes (PR 3) y sin rutas HTTP, con las cuatro decisiones recomendadas registradas en Pruebas y evidencias. El operador aceptó PLT-052 como terminada el 18 de noviembre de 2026; su marca DONE en el backlog de Foundation quedó fusionada en la PR novo34/base-skills_klever#31 (commit `73f6618`, 2026-11-19), tras lo cual el control de desarrollo de Foundation da PLT-040 como siguiente tarea y PLT-040 puede avanzar.
 
 El 19 de noviembre de 2026 el operador decidió: «a partir de ahora, si todo está correcto (CI en verde, sin hilos abiertos de Greptile ni hallazgos de seguridad pendientes, sin conflictos), el agente fusiona los PR directamente; pasos R4, gastos de pago y hallazgos de seguridad siguen requiriendo decisión del operador». Además pidió que JEV sea lo más autónomo posible y que no se le pregunte: ante una duda de diseño el agente decide con la opción conservadora y la documenta aquí (PLT-040 PR 4: generación automática del IntentBrief, sin llamadas reales).
@@ -495,7 +532,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-017 está DONE en Foundation (`7bdaed7`). En PLT-042: revisar el cambio de `feat/plt-042-1-capacidades`, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
+PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014: publicar en la [PR #69](https://github.com/novo34/jev-platform/pull/69) la corrección del hallazgo de Codex, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-052 (caché de prompts del Model Gateway con un adaptador Anthropic con caché desde el primer día), diseño aprobado el 2026-11-18; PR 1/6 fusionada en `25b2add` ([PR #41](https://github.com/novo34/jev-platform/pull/41)); PR 2/6 fusionada en `5e8caef` ([PR #42](https://github.com/novo34/jev-platform/pull/42)); PR 3/6 fusionada en `7c867df` ([PR #43](https://github.com/novo34/jev-platform/pull/43)); PR 4/6 en `a7acf1c` ([PR #44](https://github.com/novo34/jev-platform/pull/44)); PR 5/6 en `7133ea4` ([PR #45](https://github.com/novo34/jev-platform/pull/45)); PR 6/6 fusionada en `d115789` ([PR #46](https://github.com/novo34/jev-platform/pull/46)); las 6 PR están fusionadas:
 

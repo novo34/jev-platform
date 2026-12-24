@@ -179,8 +179,11 @@ jobs:
       - name: Install
         run: npm ci
 
-      # The integration test runs the TypeScript sources through Vitest and imports
-      # only ./index.js, so no package build is needed.
+      # The workspace sources import @jev/execution-plan through its build output.
+      - name: Build the packages the workspace depends on
+        run: npm run build -w @jev/shared -w @jev/db -w @jev/auth -w @jev/projects -w @jev/model-gateway -w @jev/work-orders -w @jev/execution-plan
+
+      # The integration test runs the TypeScript sources through Vitest.
       # Images are pinned by digest in packages/workspace/src/policy.ts (single source).
       - name: Pull pinned workspace images and print digests
         run: |

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { validateEditPlan, type EditPlan, type EditPolicy, type FileEdit } from "@jev/execution-plan";
 import type { DockerCli, DockerRunResult } from "./docker-cli.js";
+import { APPLY_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, parseDiffOutput } from "./edits.js";
 import {
-  COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
+  BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
   isRepoFullName, isTaskBranch, isTaskId, type WorkspaceLimits
 } from "./policy.js";
@@ -10,7 +12,8 @@ import { sanitizeOutput } from "./sanitize.js";
 export type WorkspaceErrorCode =
   | "invalid_spec" | "invalid_branch" | "command_not_allowed" | "use_install" | "install_required"
   | "already_installed" | "clone_failed" | "docker_failed" | "network_disconnect_failed"
-  | "task_deadline_exceeded" | "aborted" | "workspace_destroyed" | "cleanup_failed";
+  | "task_deadline_exceeded" | "aborted" | "workspace_destroyed" | "cleanup_failed"
+  | "already_applied" | "apply_failed" | "diff_mismatch" | "diff_too_large";
 
 export class WorkspaceError extends Error {
   constructor(readonly code: WorkspaceErrorCode, message: string) {
@@ -37,6 +40,14 @@ export interface CommandRecord {
   timedOut: boolean;
   /** Sanitized tail (last 16 KB) of stdout + stderr. */
   output: string;
+}
+
+export interface AppliedEdits {
+  /** Commit the branch was cloned at; the diff is against it. */
+  baseSha: string;
+  files: { path: string; op: FileEdit["op"] }[];
+  /** Complete diff, sanitized like every other text that leaves the executor. The plan is the authoritative content. */
+  diff: string;
 }
 
 export interface WorkspaceLogEvent { level: "info" | "warn"; message: string; workspaceId?: string }
@@ -76,6 +87,10 @@ export const CLONE_SCRIPT = [
   "IFS= read -r JEV_GIT_TOKEN",
   "export JEV_GIT_TOKEN GIT_TERMINAL_PROMPT=0",
   "git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo \"password=$JEV_GIT_TOKEN\"; }; f' \"$@\"",
+  // Printed before any repository code runs: later diffs are pinned to this commit.
+  `git -C ${WORKSPACE_DIR} rev-parse HEAD`,
+  // Trusted copy for the diff: nothing that runs later can reach this volume.
+  `cp -r ${WORKSPACE_DIR}/.git/objects ${BASE_DIR}/objects`,
   `chown -R ${CONTAINER_USER} ${WORKSPACE_DIR}`
 ].join("\n");
 
@@ -122,7 +137,7 @@ export class WorkspaceExecutor {
     if (!SAFE_NAME.test(id)) throw new WorkspaceError("invalid_spec", "invalid workspace id");
     // The task deadline starts here: it covers clone, container creation and every later command.
     const ws = new Workspace({
-      id, taskId: spec.taskId, token: spec.token, signal: spec.signal, docker: this.docker, limits: this.limits, gitImage: this.gitImage,
+      id, taskId: spec.taskId, token: spec.token, signal: spec.signal, docker: this.docker, limits: this.limits, image: this.image, gitImage: this.gitImage,
       now: this.now, log: this.log, deadline: this.now() + this.limits.taskTimeoutMs
     });
     ws.armDeadlineTimer();
@@ -192,6 +207,7 @@ export class WorkspaceExecutor {
       "--pids-limit", String(this.limits.pidsLimit)
     ];
     await ws.docker(["volume", "create", ...labels, ws.volumeName]);
+    await ws.docker(["volume", "create", ...labels, ws.baseName]);
 
     const local = this.options.unsafeLocalCloneSourceForTests;
     const cloneUrl = local ? "file:///src" : `${this.baseUrl}/${spec.repoFullName}.git`;
@@ -200,7 +216,7 @@ export class WorkspaceExecutor {
       "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
       "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", TMPFS_SPEC,
       ...limitFlags, "-e", "HOME=/tmp",
-      "-v", `${ws.volumeName}:${WORKSPACE_DIR}`,
+      "-v", `${ws.volumeName}:${WORKSPACE_DIR}`, "-v", `${ws.baseName}:${BASE_DIR}`,
       ...(local ? ["-v", `${local.hostDir}:/src:ro`] : []),
       "--entrypoint", "sh", this.gitImage, "-c", local ? LOCAL_CLONE_SCRIPT : CLONE_SCRIPT, "sh",
       "clone", "--depth", "1", "--branch", spec.branch, "--", cloneUrl, WORKSPACE_DIR
@@ -210,6 +226,7 @@ export class WorkspaceExecutor {
     if (clone.exitCode !== 0 || clone.timedOut) {
       throw new WorkspaceError("clone_failed", `clone failed (exit ${clone.exitCode}${clone.timedOut ? ", timeout" : ""}): ${ws.clean(clone.stderr).slice(-500)}`);
     }
+    ws.baseSha = /^[0-9a-f]{40}$/.exec(clone.stdout.trim())?.[0];
 
     await ws.docker([
       "create", "--name", ws.containerName, ...labels, ...HARDENING_FLAGS, ...limitFlags,
@@ -223,7 +240,7 @@ export class WorkspaceExecutor {
 
 interface WorkspaceInit {
   id: string; taskId: string; token: string; signal?: AbortSignal; docker: DockerCli;
-  limits: WorkspaceLimits; gitImage: string; now: () => number; log: (event: WorkspaceLogEvent) => void; deadline: number;
+  limits: WorkspaceLimits; image: string; gitImage: string; now: () => number; log: (event: WorkspaceLogEvent) => void; deadline: number;
 }
 
 type State = "created" | "installed" | "dead";
@@ -232,9 +249,14 @@ export class Workspace {
   readonly id: string;
   readonly taskId: string;
   readonly volumeName: string;
+  readonly baseName: string;
   readonly containerName: string;
   readonly cloneName: string;
   readonly gitName: string;
+  readonly editName: string;
+  /** @internal */
+  baseSha: string | undefined;
+  private applied = false;
   readonly records: CommandRecord[] = [];
   private state: State = "created";
   private cleaned = false;
@@ -249,9 +271,11 @@ export class Workspace {
     this.id = init.id;
     this.taskId = init.taskId;
     this.volumeName = `jev-ws-${init.id}`;
+    this.baseName = `jev-base-${init.id}`;
     this.containerName = `jev-ws-${init.id}`;
     this.cloneName = `jev-clone-${init.id}`;
     this.gitName = `jev-git-${init.id}`;
+    this.editName = `jev-edit-${init.id}`;
   }
 
   /** @internal */
@@ -373,18 +397,73 @@ export class Workspace {
   }
 
   /**
-   * node:22-alpine has no git, so git commands run in an ephemeral helper of the git image:
-   * no network, unprivileged, read-only root and the workspace volume mounted read-only.
+   * Writes a validated plan into the volume and returns the diff. Only after install(), so edited code
+   * never runs with network here. All or nothing: any failure destroys the workspace.
    */
-  private gitArgs(argv: readonly string[]): string[] {
+  async applyEdits(plan: EditPlan, policy: EditPolicy): Promise<AppliedEdits> {
+    const { edits } = validateEditPlan(plan, policy);
+    await this.ensureWithinDeadline();
+    if (this.state === "dead") throw new WorkspaceError("workspace_destroyed", "workspace was destroyed");
+    if (this.state !== "installed") throw new WorkspaceError("install_required", "install() must succeed before applyEdits()");
+    if (this.applied) throw new WorkspaceError("already_applied", "edits were already applied");
+    this.applied = true;
+    try {
+      const baseSha = this.baseSha;
+      if (!baseSha) throw new WorkspaceError("apply_failed", "the cloned commit is unknown");
+      // Kill whatever install or tests left running, so nothing can swap a path for a symlink meanwhile.
+      await this.docker(["restart", "-t", "0", this.containerName]);
+      await this.detachNetworks();
+
+      const apply = await this.docker([
+        ...this.helperArgs(this.editName, ""), "-i", "--entrypoint", "node", this.init.image, "-e", APPLY_SCRIPT, WORKSPACE_DIR
+      ], { stdin: JSON.stringify({ edits }), allowFailure: true });
+      if (apply.exitCode !== 0 || apply.timedOut) {
+        const reason = /^[a-z_]{1,40}$/.exec(apply.stdout)?.[0] ?? "docker";
+        throw new WorkspaceError("apply_failed", `edits could not be applied (${reason})`);
+      }
+
+      const creates = edits.filter((edit) => edit.op === "create").map((edit) => edit.path);
+      const output = await this.docker([
+        ...this.helperArgs(this.gitName, ":ro"), "-i", "-v", `${this.baseName}:${BASE_DIR}:ro`,
+        "--entrypoint", "sh", this.init.gitImage, "-c", DIFF_SCRIPT, "sh", baseSha
+      ], { stdin: creates.map((path) => `${path}\0`).join("") });
+      const { changed, unignored, diff } = parseDiffOutput(output.stdout);
+      const status = { create: "A", replace: "M", delete: "D" } as const;
+      const expected = edits.map((edit) => `${status[edit.op]} ${edit.path}`).sort();
+      // Unignored must be exactly the created files: anything else is an untracked file outside the plan.
+      if (JSON.stringify([...changed].sort()) !== JSON.stringify(expected) ||
+        JSON.stringify([...unignored].sort()) !== JSON.stringify([...creates].sort())) {
+        throw new WorkspaceError("diff_mismatch", `changed files differ from the plan (${changed.length} changed, ${expected.length} planned)`);
+      }
+      if (Buffer.byteLength(diff) > MAX_DIFF_BYTES) throw new WorkspaceError("diff_too_large", "the diff exceeds its limit");
+      this.init.log({ level: "info", workspaceId: this.id, message: `applied ${edits.length} edits` });
+      return { baseSha, files: edits.map(({ path, op }) => ({ path, op })), diff: this.clean(diff) };
+    } catch (error) {
+      await this.destroy();
+      throw this.wrap(error);
+    }
+  }
+
+  /** Ephemeral helper over the workspace volume: no network, unprivileged, read-only root. */
+  private helperArgs(name: string, mountMode: "" | ":ro"): string[] {
     const { limits } = this.init;
     return [
-      "run", "--rm", "--name", this.gitName,
+      "run", "--rm", "--name", name,
       "--label", `${LABEL_WORKSPACE}=${this.id}`, "--label", `${LABEL_TASK}=${this.taskId}`,
       "--network", "none", "--user", CONTAINER_USER, "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", TMPFS_SPEC,
       "--cpus", limits.cpus, "--memory", limits.memory, "--memory-swap", limits.memorySwap, "--pids-limit", String(limits.pidsLimit),
-      "-e", "HOME=/tmp", "-v", `${this.volumeName}:${WORKSPACE_DIR}:ro`, "-w", WORKSPACE_DIR,
+      "-e", "HOME=/tmp", "-v", `${this.volumeName}:${WORKSPACE_DIR}${mountMode}`, "-w", WORKSPACE_DIR
+    ];
+  }
+
+  /**
+   * node:22-alpine has no git, so git commands run in an ephemeral helper of the git image:
+   * no network, unprivileged, read-only root and the workspace volume mounted read-only.
+   */
+  private gitArgs(argv: readonly string[]): string[] {
+    return [
+      ...this.helperArgs(this.gitName, ":ro"),
       "--entrypoint", "git", this.init.gitImage,
       "--no-pager", "-c", `safe.directory=${WORKSPACE_DIR}`, ...argv.slice(1).filter((arg) => arg !== "--no-pager")
     ];
@@ -444,8 +523,8 @@ export class Workspace {
   private async doDestroy(): Promise<boolean> {
     let ok = true;
     const steps: string[][] = [
-      ["rm", "-f", this.cloneName, this.gitName, this.containerName],
-      ["volume", "rm", "-f", this.volumeName]
+      ["rm", "-f", this.cloneName, this.gitName, this.editName, this.containerName],
+      ["volume", "rm", "-f", this.volumeName, this.baseName]
     ];
     for (const args of steps) {
       try {

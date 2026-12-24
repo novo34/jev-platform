@@ -51,19 +51,20 @@ export class SpawnDockerCli implements DockerCli {
         return;
       }
       // Keep the tail: the end of the output is the most useful part.
-      const append = (current: string, chunk: Buffer) => {
-        const next = current + chunk.toString("utf8");
+      const append = (current: string, chunk: string) => {
+        const next = current + chunk;
         return next.length > max ? next.slice(next.length - max) : next;
       };
-      child.stdout?.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
-      child.stderr?.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
+      // Decode on the stream: a multibyte character can be split between two chunks.
+      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = append(stdout, chunk); });
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = append(stderr, chunk); });
       const kill = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
       const timer = setTimeout(() => { timedOut = true; kill(); }, Math.max(1, opts.timeoutMs));
       const onAbort = () => kill();
       if (opts.signal?.aborted) kill();
       else opts.signal?.addEventListener("abort", onAbort, { once: true });
       child.on("error", (error) => {
-        stderr = append(stderr, Buffer.from(String(error.message)));
+        stderr = append(stderr, String(error.message));
         finish(-1);
       });
       child.on("close", (code, signal) => finish(code ?? (signal ? 137 : -1)));

@@ -47,9 +47,10 @@ describe("create", () => {
     expect(fake.callsMatching(["volume", "create"])[0]!.args).toContain("jev.workspace=abc123");
     expect(fake.callsMatching(["start"])).toHaveLength(1);
     expect(JSON.stringify(argvAll(fake))).not.toContain("docker.sock");
-    // only the named volume is mounted, no host path
+    expect(joined).not.toContain("jev-base-");
+    // only named volumes are mounted, no host path; the task container never gets the base volume
     for (const args of argvAll(fake)) {
-      args.forEach((a, i) => { if (args[i - 1] === "-v") expect(a).toMatch(/^jev-ws-abc123:\/workspace$/); });
+      args.forEach((a, i) => { if (args[i - 1] === "-v") expect(a).toMatch(/^(jev-ws-abc123:\/workspace|jev-base-abc123:\/base)$/); });
     }
   });
 
@@ -275,7 +276,7 @@ describe("withWorkspace and destroy", () => {
     expect(await ws.destroy()).toBe(true);
     expect(await ws.destroy()).toBe(true);
     expect(fake.callsMatching(["volume", "rm"])).toHaveLength(1);
-    expect(fake.callsMatching(["rm", "-f"])[0]!.args).toEqual(["rm", "-f", "jev-clone-abc123", "jev-git-abc123", "jev-ws-abc123"]);
+    expect(fake.callsMatching(["rm", "-f"])[0]!.args).toEqual(["rm", "-f", "jev-clone-abc123", "jev-git-abc123", "jev-edit-abc123", "jev-ws-abc123"]);
   });
 
   it("destroy swallows docker errors and reports false, retrying later", async () => {

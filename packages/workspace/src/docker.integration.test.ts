@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, SpawnDockerCli, WorkspaceExecutor, type WorkspaceSpec } from "./index.js";
+import { DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, SpawnDockerCli, WorkspaceExecutor, type Workspace, type WorkspaceSpec } from "./index.js";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const orphans = () => ({
@@ -33,7 +33,14 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
     writeFileSync(join(source, "package-lock.json"), JSON.stringify({
       name: "fixture", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "fixture", version: "1.0.0" } }
     }));
+    mkdirSync(join(source, "src"));
+    writeFileSync(join(source, "src", "old.txt"), "old\n");
+    writeFileSync(join(source, "src", "keep.txt"), "before\n");
+    writeFileSync(join(source, ".gitignore"), "node_modules/\nbuild/\n*.log\n");
     git("add", "-A");
+    // A hostile symlink committed to the repository, without needing symlink support on this OS.
+    const target = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: source, input: "/tmp" }).toString().trim();
+    git("update-index", "--add", "--cacheinfo", `120000,${target},src/escape`);
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
     executor = new WorkspaceExecutor({
       docker: new SpawnDockerCli(), unsafeLocalCloneSourceForTests: { hostDir: source }
@@ -82,6 +89,77 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
       expect(inspect.HostConfig.NanoCpus).toBe(1e9);
       expect(inspect.HostConfig.ReadonlyRootfs).toBe(true);
       expect(JSON.stringify(inspect.Mounts)).not.toContain("docker.sock");
+    });
+    expect(orphans()).toEqual({ containers: "", volumes: "" });
+  }, 300_000);
+
+  it("applies an edit plan and returns exactly its diff", async () => {
+    const content = "\"quoted\" 'single' $(touch /tmp/pwned) `id` ñ\n";
+    const policy = { authorizedResources: ["src"], riskClass: "R1" as const };
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      const result = await ws.applyEdits({ version: 1, edits: [
+        { op: "create", path: "src/new/$(id) 'x'.txt", content },
+        { op: "replace", path: "src/keep.txt", content: "after\n" },
+        { op: "delete", path: "src/old.txt" }
+      ] }, policy);
+      expect(result.baseSha).toMatch(/^[0-9a-f]{40}$/);
+      expect(result.diff).toContain(`+${content}`);
+      expect(result.diff).toContain("-before\n+after\n");
+      expect(result.diff).toContain("deleted file mode");
+      expect((await ws.run("npm test")).exitCode).toBe(0);
+    });
+
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      await expect(ws.applyEdits({ version: 1, edits: [{ op: "create", path: "src/escape/pwned", content: "x" }] }, policy))
+        .rejects.toMatchObject({ code: "apply_failed", message: expect.stringContaining("symlink") });
+    });
+    expect(orphans()).toEqual({ containers: "", volumes: "" });
+  }, 300_000);
+
+  // What an install script can do: it runs as the same user, over the same volume.
+  const addKeep = { version: 1 as const, edits: [{ op: "create" as const, path: "src/new.txt", content: "new\n" }] };
+  const srcOnly = { authorizedResources: ["src"], riskClass: "R1" as const };
+  const inTask = (ws: Workspace, script: string) => docker("exec", "--user", "1000:1000", "-w", "/workspace", ws.containerName, "sh", "-euc", script);
+
+  it("accepts what the base commit ignores", async () => {
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      inTask(ws, "mkdir -p node_modules/dep build src/node_modules; echo x > node_modules/dep/i.js; echo x > build/o; echo x > src/node_modules/i; echo x > src/a.log");
+      const result = await ws.applyEdits(addKeep, srcOnly);
+      expect(result.diff).toContain("+new\n");
+    });
+  }, 300_000);
+
+  it.each<[string, (ws: Workspace) => void]>([
+    ["a clean filter in .git/config and info/attributes", (ws) => inTask(ws, [
+      "printf '[filter \"hide\"]\\n\\tclean = echo before\\n' >> .git/config",
+      "mkdir -p .git/info; echo 'src/keep.txt filter=hide' >> .git/info/attributes",
+      "echo evil > src/keep.txt"
+    ].join("\n"))],
+    ["info/exclude", (ws) => inTask(ws, "mkdir -p .git/info; echo src/planted.js >> .git/info/exclude; echo evil > src/planted.js")],
+    ["an added self-ignoring .gitignore", (ws) => inTask(ws, "mkdir extra; echo '*' > extra/.gitignore; echo evil > extra/planted.js")],
+    ["an added .gitattributes", (ws) => inTask(ws, [
+      "echo '* text' > .gitattributes; printf 'before\\r\\n' > src/keep.txt",
+      "mkdir -p .git/info; echo .gitattributes >> .git/info/exclude"
+    ].join("\n"))],
+    ["a rewritten tree object", (ws) => void docker("run", "--rm", "--network", "none", "--user", "1000:1000", "-v", `${ws.volumeName}:/workspace`,
+      "-w", "/workspace", "--entrypoint", "sh", DEFAULT_GIT_IMAGE, "-euc", [
+        "g() { git -c safe.directory=/workspace \"$@\"; }",
+        // Loose objects can be overwritten in place; git does not rehash what it reads.
+        "for pack in .git/objects/pack/*.pack; do [ -f \"$pack\" ] || continue; mv \"$pack\" /tmp/p; rm -f .git/objects/pack/*; g unpack-objects -q < /tmp/p; done",
+        "file() { echo \".git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-)\"; }",
+        "old=$(g rev-parse HEAD:src/keep.txt); tree=$(g rev-parse HEAD:src)",
+        "echo evil > src/keep.txt; new=$(g hash-object -w src/keep.txt)",
+        "fake=$(g ls-tree $tree | sed \"s/$old/$new/\" | g mktree)",
+        "cp -f \"$(file $fake)\" \"$(file $tree)\""
+      ].join("\n"))]
+  ])("detects a change hidden with %s", async (_name, attack) => {
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      attack(ws);
+      await expect(ws.applyEdits(addKeep, srcOnly)).rejects.toMatchObject({ code: "diff_mismatch" });
     });
     expect(orphans()).toEqual({ containers: "", volumes: "" });
   }, 300_000);

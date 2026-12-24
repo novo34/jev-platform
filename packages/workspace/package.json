@@ -16,6 +16,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --exclude '**/dist/**'"
   },
+  "dependencies": {
+    "@jev/execution-plan": "0.1.0"
+  },
   "devDependencies": {
     "@jev/control": "0.1.0",
     "@types/node": "^24.7.0",
