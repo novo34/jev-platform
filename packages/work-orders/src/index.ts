@@ -9,7 +9,7 @@ export {
   type ReevaluateBlockedTasksResult,
   type WorkOrderServiceOptions
 } from "./service.js";
-export { IntentAcceptanceService } from "./intent-service.js";
+export { IntentAcceptanceService, lockOrderIntentVersions } from "./intent-service.js";
 export {
   DEFAULT_AMBIGUITY_BLOCK_THRESHOLD,
   isImplementationBlocked,

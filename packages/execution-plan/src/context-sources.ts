@@ -58,6 +58,11 @@ export function isSafeContextItem(entry: ContextItem): boolean {
   );
 }
 
+/** Provenance of a versioned record; createHandoff compares it with the current one. */
+export const recordProvenance = (
+  kind: "intent-brief" | "acceptance-contract", { id, version }: { id: string; version: number }
+): string => `${kind}:${id}:v${version}`;
+
 const one = (item: string, content: unknown, provenance: string): ContextItem =>
   ({ item, classification: "REQUIRED", content: JSON.stringify(content), provenance });
 
@@ -100,7 +105,7 @@ export function productContextSources(pool: Pool, intents: IntentAcceptanceServi
       required: true,
       async fetch(scope) {
         const found = await brief(scope);
-        return found ? [one("intent_brief", found.document, `intent-brief:${found.id}:v${found.version}`)] : [];
+        return found ? [one("intent_brief", found.document, recordProvenance("intent-brief", found))] : [];
       }
     },
     {
@@ -110,7 +115,7 @@ export function productContextSources(pool: Pool, intents: IntentAcceptanceServi
         const found = await brief(scope);
         const contract = found && await intents.getLatestAcceptanceContractForIntent(scope.organizationId, found.id);
         return contract
-          ? [one("acceptance_contract", contract.document, `acceptance-contract:${contract.id}:v${contract.version}`)]
+          ? [one("acceptance_contract", contract.document, recordProvenance("acceptance-contract", contract))]
           : [];
       }
     }

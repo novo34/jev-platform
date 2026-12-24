@@ -223,6 +223,70 @@ describe("ExecutionPlanService as the restricted role", () => {
       .rejects.toMatchObject({ code: "CONTEXT_BLOCKED" });
   });
 
+  it("only hands off the latest context pack, also against a build in flight", async () => {
+    const { taskId } = await makeTask();
+    await service.createBlueprint(dev, projectA, taskId, plan());
+    const input = (contextPackId: string) =>
+      ({ stepId: "a", contextPackId, agentRole: "developer", authorizedResources: ["src/a"] });
+    const ready = await service.buildContextPack(dev, projectA, taskId);
+    const blocked = await new ExecutionPlanService(runtime, { contextBudgets: { GENERAL: 150 } })
+      .buildContextPack(dev, projectA, taskId);
+    expect([ready.status, blocked.status]).toEqual(["READY", "BLOCKED"]);
+    await expect(service.createHandoff(dev, projectA, taskId, input(ready.id))).rejects.toMatchObject({ code: "STALE_CONTEXT" });
+
+    // A newer pack is being written under the context lock: the handoff waits for it.
+    const current = await service.buildContextPack(dev, projectA, taskId);
+    const builder = await admin.connect();
+    try {
+      await builder.query("BEGIN");
+      await builder.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [`jev:context:${taskId}`]);
+      const late = expect(service.createHandoff(dev, projectA, taskId, input(current.id)))
+        .rejects.toMatchObject({ code: "STALE_CONTEXT" });
+      await expect.poll(() => count(
+        "pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'")).toBeGreaterThan(0);
+      await builder.query(
+        `INSERT INTO context_packs (organization_id, task_id, version, document, token_budget, measured_tokens,
+           measurement_method, status, block_reason)
+         SELECT organization_id, task_id, version + 1, document, token_budget, measured_tokens, measurement_method,
+           status, block_reason FROM context_packs WHERE id = $1`, [current.id]);
+      await builder.query("COMMIT");
+      await late;
+    } finally {
+      builder.release();
+    }
+    expect(await count("execution_step_handoffs WHERE task_id=$1", [taskId])).toBe(0);
+  });
+
+  it("rejects a handoff once the brief or the contract of its pack is no longer current", async () => {
+    const intents = new IntentAcceptanceService(admin);
+    const contract = (intentId: string) => ({
+      document: {
+        intent_id: intentId, acceptance_criteria: [{ criterion: "new", verification: "check" }], constraints: [],
+        assumptions: [], non_goals: [], affected_requirements: [], compatibility_requirements: [],
+        required_evidence: [], unresolved_decisions: [], specification_depth: "L1"
+      }
+    });
+    const { taskId, orderId } = await makeTask();
+    await service.createBlueprint(dev, projectA, taskId, plan());
+    const handoff = async (contextPackId: string) => service.createHandoff(dev, projectA, taskId,
+      { stepId: "a", contextPackId, agentRole: "developer", authorizedResources: ["src/a"] });
+
+    const first = await service.buildContextPack(dev, projectA, taskId);
+    const current = await intents.getLatestIntentBriefForOrder(orgA, orderId);
+    await intents.saveAcceptanceContract(orgA, contract(current!.id));
+    await expect(handoff(first.id)).rejects.toMatchObject({ code: "STALE_CONTEXT" });
+
+    const second = await service.buildContextPack(dev, projectA, taskId);
+    const clear = await intents.saveIntentBrief(orgA, { orderId, document: brief({ goal: "changed" }) });
+    await intents.saveAcceptanceContract(orgA, contract(clear.id));
+    await expect(handoff(second.id)).rejects.toMatchObject({ code: "STALE_CONTEXT" });
+
+    const third = await service.buildContextPack(dev, projectA, taskId);
+    await intents.saveIntentBrief(orgA, { orderId, document: brief({ clarification_required: true }) });
+    await expect(handoff(third.id)).rejects.toMatchObject({ code: "INTENT_NEEDS_CLARIFICATION" });
+    expect(await count("execution_step_handoffs WHERE task_id=$1", [taskId])).toBe(0);
+  });
+
   it("refuses a work type without a declared budget and the system intake task", async () => {
     const { taskId } = await makeTask({ workType: "UNDECLARED" });
     await expect(service.buildContextPack(dev, projectA, taskId)).rejects.toMatchObject({ code: "UNDECLARED_WORK_TYPE" });

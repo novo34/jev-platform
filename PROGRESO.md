@@ -63,42 +63,36 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
-Sesión de PLT-041 PR 3 (rama `feat/plt-041-3-servicio`, sin commit): `ExecutionPlanService` en
-`packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones,
-workflow, ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). Pendiente:
-lectura de reglas y especificaciones del repositorio (solo está la interfaz `ContextSource`),
-presupuesto (PLT-017), locks y estado de pasos (scheduler), aprobaciones ligadas a la revisión y
-uso de `requestId = handoff_id` por un ejecutor futuro. Sin fuente de política de gates en el
-producto. `github-operations.test.ts` de `control` (sin cambios aquí) falla de forma intermitente
-en local, también a solas con una base nueva. PLT-041 sigue TODO.
+Sesión de PLT-041 PR 3 (2026-12-24, rama `feat/plt-041-3-servicio`): `ExecutionPlanService` en
+`packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones, workflow,
+ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). El handoff exige que el
+ContextPack sea la última versión de la tarea (`STALE_CONTEXT`, 409), que su IntentBrief y AcceptanceContract sigan vigentes y que el brief no esté bloqueado. Operador: PLT-041 autorizada.
 
-Sesión de PLT-041 PR 2 (rama `feat/plt-041-2-reglas`, [PR #61](https://github.com/novo34/jev-platform/pull/61),
-abierta; commit `fc6f77b` más correcciones locales pendientes de commit): paquete nuevo
-`packages/execution-plan` (`@jev/execution-plan`) con la copia de 6 esquemas de Foundation
-(commit `73f6618`) y reglas puras, sin base de datos ni conexión al producto. Decisiones de
-proyecto ajustables: presupuestos `GENERAL` 12000 y `SYSTEM_INTAKE` 4000, estimación
-`utf8-bytes-div-2.v1` y declaración `drop:<texto>` en `details`. El ejemplo `context-pack.json`
-de Foundation cumple el esquema, pero no REQ-CTX-003 (un elemento sin provenance).
+- Validaciones en local con PostgreSQL real, sobre `origin/main` `4e3b8fb`: `npm run typecheck` y `npm run build` con salida 0; `execution-plan` 87/87 y
+  `api` 85/85; `check-progress.py --base` y `git diff --check` sin errores. Antes de combinar `main`
+  pasaron también `db` 37 y `work-orders` 158.
+- No comprobado: imágenes Docker, smoke de runtime restringido, prueba de navegador, `npm run dev`,
+  CI y revisión de la PR. La traducción de 40001 a `STALE_BLUEPRINT` se prueba con un error inyectado.
+- Límites: sin lectura de reglas, especificaciones ni GitHub (solo la interfaz `ContextSource`), sin
+  presupuesto (PLT-017), locks ni estado de pasos (scheduler), sin aprobaciones ligadas a la revisión y
+  sin ejecutor que use `requestId = handoff_id`. Sin fuente de política de gates en el producto.
+  PLT-041 sigue TODO.
+- Higiene: sin dependencias externas nuevas, sin llamadas a proveedores ni secretos; las filas de
+  prueba de `execution-plan` se truncan al terminar.
+- Bloqueos: [Foundation#32](https://github.com/novo34/base-skills_klever/pull/32) (cierre de PLT-040)
+  espera a que el operador permita el check `independent-review`. El fallo intermitente de
+  `github-operations.test.ts` (`control`) se reproduce también en `origin/main` `4e3b8fb` y se
+  investiga aparte.
+- Siguiente acción: publicar la PR de la PR 3, comprobar el CI y la revisión de su SHA y resolver
+  los hallazgos antes de fusionar.
 
-- Revisión: Codex sobre `fc6f77b` ([comentario](https://github.com/novo34/jev-platform/pull/61#issuecomment-8034891100)),
-  tres hallazgos (cambios sin declarar en pasos conservados, evidencia movida contada como
-  retirada y esta entrada incompleta), corregidos en local y pendientes de revisión. Un paso
-  conservado solo cambia `dependencies` o grupo paralelo con REORDER, y el resto de campos con
-  SPLIT que conserve el id; los campos superiores del blueprint retirados o sustituidos
-  exigen `drop:`.
-- Validaciones: CI de `fc6f77b` en verde (5 checks). Con las correcciones, en local:
-  `npm run test -w @jev/execution-plan` (77 pruebas en 4 archivos, con `JEV_FOUNDATION_DIR`),
-  `npm run typecheck`, `npm run build`, `git diff --check` y `check-progress.py --base` con
-  `origin/main`, todos correctos.
-- No comprobado: CI con las correcciones, `npm run test` global y pruebas con base de datos,
-  `docker build` en local y `npm ci` en local con el lock nuevo.
-- Higiene: sin dependencias externas nuevas ni consumidores del paquete en el producto; la
-  estimación de `apps/api/src/cache-acceptance.ts` no se reutiliza (crearía dependencia cruzada).
-- Bloqueos: el `next_action` del estado canónico dice que PLT-041 no empieza hasta que el
-  operador acepte PLT-040, que sigue TODO en Foundation (`73f6618`); en esta sesión no se ejecutó
-  el Development Control Gate ni se verificó la autorización del operador.
-- Siguiente acción: confirmar la aceptación de PLT-040 y la autorización, hacer commit y push de
-  las correcciones en la PR #61, comprobar el CI y la revisión del nuevo SHA antes de fusionar.
+Sesión de PLT-041 PR 2: fusionada como [PR #61](https://github.com/novo34/jev-platform/pull/61) en
+`4e3b8fb` (la PR 1, persistencia, como [PR #62](https://github.com/novo34/jev-platform/pull/62) en
+`df0d32e`). Paquete `@jev/execution-plan` con la copia de 6 esquemas de Foundation (commit `73f6618`)
+y reglas puras. Decisiones de proyecto ajustables: presupuestos `GENERAL` 12000 y `SYSTEM_INTAKE`
+4000, estimación `utf8-bytes-div-2.v1` y declaración `drop:<texto>` en `details`. Un paso conservado
+solo cambia `dependencies` o grupo paralelo con REORDER. El ejemplo `context-pack.json` de Foundation
+cumple el esquema, pero no REQ-CTX-003 (un elemento sin provenance).
 
 ## Funcionalidades completadas
 
@@ -117,7 +111,7 @@ Los cambios principales de PLT-010 están en
 
 ## Pruebas y evidencias
 
-- PLT-041, PR 1 (persistencia), rama `feat/plt-041-1-persistencia` sobre `29b2bfc`, sin commit. Migración `0033_execution_blueprint_storage.sql` (seis tablas append-only, un blueprint por tarea, `plan_revision` obligatoria al COMMIT, handoff sobre revisión obsoleta o con ContextPack `BLOCKED` rechazado) y permisos solo SELECT/INSERT en los dos scripts de provisión. En local (2026-12-24): typecheck y build con salida 0; pruebas db 36, api 78, work-orders 150 (1 omitida) y queue 6, todas en verde; smoke de runtime restringido (incluye `verify-db-topology`, 33 migraciones) PASS sobre un PostgreSQL 16 desechable. Sin verificar: CI, revisión y despliegue. El bloque JSON no se ha tocado: sigue mostrando PLT-040 como `next_task` y el operador debe confirmar en Foundation que PLT-041 puede empezar antes de integrar.
+- PLT-041, PR 1 (persistencia), fusionada como [PR #62](https://github.com/novo34/jev-platform/pull/62) en `df0d32e`. Migración `0033_execution_blueprint_storage.sql` (seis tablas append-only, un blueprint por tarea, `plan_revision` obligatoria al COMMIT, handoff sobre revisión obsoleta o con ContextPack `BLOCKED` rechazado) y permisos solo SELECT/INSERT en los dos scripts de provisión. En local (2026-12-24): typecheck y build con salida 0; pruebas db 36, api 78, work-orders 150 (1 omitida) y queue 6, todas en verde; smoke de runtime restringido (incluye `verify-db-topology`, 33 migraciones) PASS sobre un PostgreSQL 16 desechable. Sin verificar: despliegue en staging.
 - PLT-040, PR 1/N (almacenamiento de IntentBrief y AcceptanceContract). Base `origin/main` `a22ca43`. Ejecutado en local con PostgreSQL local de pruebas (`DATABASE_URL` a la base `jev_test`): `npm run check` con código de salida 0 (typecheck, vitest en todos los workspaces, build y 6 pruebas de navegador; `@jev/work-orders` 70 pruebas en 3 archivos (37 nuevas: 27 de validación y bloqueo, 10 de servicio con PostgreSQL) y `@jev/db` 25 pruebas en 6 archivos (3 nuevas)); `CI=true JEV_DB_SMOKE=1 npm run smoke:restricted-runtime` PASS (10 writers, 31 migraciones verificadas, inventario de CHECK y de triggers ampliado en `scripts/verify-db-topology.mjs`); `python3 -B scripts/test-check-progress.py` y `python3 -B scripts/check-progress.py --base a22ca432e03b661bb45fd705bd7db49f270aa3b8` (resultado en el commit de la PR). Pruebas nuevas: `packages/work-orders/src/intent-validation.test.ts` (ejemplos de Foundation válidos; campo extra, enumerados fuera de rango, `ambiguity_score` fuera de 0-1 o como cadena, `acceptance_criteria` vacío, criterio sin verificación, `risk_signals` repetidos; `isImplementationBlocked` con 0,49, 0,5, `clarification_required`, umbral configurable y umbral inválido; hash fijado de las copias de los esquemas y comparación con el checkout de Foundation si existe), `packages/work-orders/src/intent-service.test.ts` (persistencia y lectura, versionado por pedido, guardados concurrentes, aislamiento entre organizaciones, pedido de otra organización, contrato sin intención y con intención de otra organización, inmutabilidad incluso para el propietario) y `packages/db/src/intent-acceptance-migration.test.ts` (migración sobre datos existentes con backfill LEGACY sin reescribir los pedidos, CHECK, clave foránea compuesta, rol restringido con INSERT y SELECT sin DELETE, UPDATE ni TRUNCATE usando las sentencias reales de los dos scripts de grants). Además se actualizaron `persistence.test.ts` (lista con `0031`) y la prueba de `0030` (ya no exige ser la última migración).
 - PLT-040, PR 1/N, decisiones del operador del 2026-11-19 (todas las recomendadas): (1) el enlace IntentBrief a AcceptanceContract usa un UUID propio que Platform asigna al guardar el IntentBrief (`intent_briefs.id`); es el `intent_id` del contrato y los esquemas de Foundation no cambian; (2) los pedidos existentes sin IntentBrief se marcan LEGACY y siguen funcionando, solo los nuevos exigirán IntentBrief (la exigencia llega en la PR 3); (3) regla fija de bloqueo: `ambiguity_score` mayor o igual que 0,5 o `clarification_required` verdadero bloquea, con umbral configurable; en esta PR solo existe la función pura `isImplementationBlocked(intent, threshold)`, sin cablear; (4) sin superficie HTTP por ahora.
 - PLT-040, PR 1/N, decisiones donde el diseño era ambiguo (opción conservadora): migración `0031` (siguiente número libre tras `0030`), aditiva y sin `GRANT`; tablas inmutables y versionadas (trigger `BEFORE UPDATE OR DELETE` que lanza 23514 incluso al propietario; cada cambio es una fila nueva con id nuevo y `version` creciente por pedido o por intención), por eso no llevan `updated_at`; el documento completo va en JSONB y las columnas planas (`ambiguity_score`, `change_radius`, `documentation_depth`, `clarification_required`; en el contrato `specification_depth`) se comprueban contra el documento con un CHECK; `intent_briefs.order_id` admite NULL (intención capturada antes o sin pedido); `acceptance_contracts.order_id` también admite NULL y se copia de la intención al guardar; `orders` no tiene organización, así que la coincidencia pedido y organización la verifica el servicio mediante el proyecto, mientras que contrato e intención se atan a la misma organización con una clave foránea compuesta `(intent_id, organization_id)`; marca LEGACY como columna `orders.intent_legacy BOOLEAN NOT NULL`, añadida con DEFAULT TRUE (los pedidos existentes quedan marcados sin reescribirlos ni disparar sus triggers) y cambiada después a DEFAULT FALSE (los nuevos no llevan marca); el rol de runtime solo recibe INSERT (SELECT viene de `GRANT SELECT ON ALL TABLES`), sin UPDATE ni DELETE, y no puede cambiar `intent_legacy` (solo tiene `UPDATE (status)` en `orders`); el contrato exige que `intent_id` sea el UUID de una intención guardada de la misma organización, y un identificador de Foundation como `INT-1` da `INTENT_NOT_FOUND`; los `get` lanzan `INTENT_NOT_FOUND` y, además, hay lecturas de la última versión por pedido y por intención. Validación: ajv 8 (`ajv/dist/2020`), ya presente en el árbol por Fastify y declarada ahora como dependencia explícita de `@jev/work-orders` (el lockfile solo añade esa línea); servicio en `packages/work-orders` por tener ya el `Pool` y el acceso a pedidos y proyectos. Copia de los esquemas en `packages/work-orders/src/intent-schemas.ts` con cabecera de origen (`novo34/base-skills_klever`, `schemas/*.schema.json`, commit `6e1ab76`).

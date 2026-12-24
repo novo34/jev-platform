@@ -5,6 +5,7 @@ import {
   INTAKE_WORK_TYPE,
   IntentAcceptanceService,
   isImplementationBlocked,
+  lockOrderIntentVersions,
   resolveAmbiguityThreshold
 } from "@jev/work-orders";
 import { buildStepHandoff, validateBlueprint, validatePlanRevision } from "./blueprint.js";
@@ -13,6 +14,7 @@ import {
   isSafeContextItem,
   MAX_ITEMS_PER_QUERY,
   productContextSources,
+  recordProvenance,
   renderItem,
   type ContextItem,
   type ContextSource
@@ -48,6 +50,7 @@ export type ExecutionPlanServiceErrorCode =
   | "INTENT_NEEDS_CLARIFICATION"
   | "DROP_APPROVAL_REQUIRED"
   | "CONTEXT_BLOCKED"
+  | "STALE_CONTEXT"
   | "STALE_BLUEPRINT";
 
 export class ExecutionPlanServiceError extends Error {
@@ -422,16 +425,24 @@ export class ExecutionPlanService {
     const task = await this.task(this.pool, actor, projectId, taskId);
     try {
       return await this.transaction(async (client) => {
+        // The order's intent lock always goes first (see lockOrderIntentVersions).
+        if (task.orderId) await lockOrderIntentVersions(client, task.orderId);
         const found = await this.latestBlueprint(client, task);
         if (!found) throw new ExecutionPlanServiceError("BLUEPRINT_REQUIRED");
         await lock(client, `jev:blueprint:${found.blueprint_id}`);
         const blueprint = (await this.latestBlueprint(client, task))!;
+        // Always after the blueprint lock; buildContextPack takes only this one.
+        await lock(client, `jev:context:${task.taskId}`);
         const pack = !UUID_PATTERN.test(input.contextPackId) ? undefined : (await client.query(
-          "SELECT id, status FROM context_packs WHERE id = $1 AND task_id = $2 AND organization_id = $3",
+          `SELECT id, status, document,
+                  version = (SELECT MAX(version) FROM context_packs l WHERE l.task_id = c.task_id) AS latest
+             FROM context_packs c WHERE id = $1 AND task_id = $2 AND organization_id = $3`,
           [input.contextPackId, task.taskId, task.organizationId]
         )).rows[0];
         if (!pack) throw new ExecutionPlanServiceError("CONTEXT_PACK_NOT_FOUND");
         if (pack.status !== "READY") throw new ExecutionPlanServiceError("CONTEXT_BLOCKED", "the context pack is BLOCKED");
+        if (!pack.latest) throw new ExecutionPlanServiceError("STALE_CONTEXT", "the task has a newer context pack");
+        await this.assertCurrentIntent(client, task, pack.document);
         const document = buildStepHandoff({
           blueprint,
           stepId: input.stepId,
@@ -507,6 +518,26 @@ export class ExecutionPlanService {
       workType: row.work_type ?? "GENERAL",
       risk: row.risk
     };
+  }
+
+  /** The pack must come from the brief and contract in force, and that brief must be clear. */
+  private async assertCurrentIntent(client: Db, task: TaskScope, pack: ContextPackDocument): Promise<void> {
+    const brief = task.orderId
+      ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId, client)
+      : null;
+    if (brief && isImplementationBlocked(brief.document, this.ambiguityThreshold)) {
+      throw new ExecutionPlanServiceError("INTENT_NEEDS_CLARIFICATION", "the IntentBrief needs clarification");
+    }
+    const contract = brief &&
+      await this.intents.getLatestAcceptanceContractForIntent(task.organizationId, brief.id, client);
+    const packed = (item: string) => pack.provenance.find((entry) => entry.item === item)?.source;
+    if (
+      !brief || !contract ||
+      packed("intent_brief") !== recordProvenance("intent-brief", brief) ||
+      packed("acceptance_contract") !== recordProvenance("acceptance-contract", contract)
+    ) {
+      throw new ExecutionPlanServiceError("STALE_CONTEXT", "the intent or acceptance contract changed after the context pack");
+    }
   }
 
   private async insertBlueprint(
