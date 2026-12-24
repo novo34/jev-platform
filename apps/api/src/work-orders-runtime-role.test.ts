@@ -79,7 +79,7 @@ afterAll(async () => {
 
 describe("work-order routes with the restricted runtime role", () => {
   it("login, intake + generated order, tasks, blocking and re-evaluation all work", async () => {
-    const gateway = fakeGateway([JSON.stringify(brief()), JSON.stringify(contract), JSON.stringify(contract)]);
+    const gateway = fakeGateway([JSON.stringify(brief()), JSON.stringify(contract), JSON.stringify(brief()), JSON.stringify(contract)]);
     const app = buildApi({ pool: runtime, workOrders: { intentGateway: gateway, intentTargets: TARGETS, env: {} } });
     const login = await app.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email: "rt-admin@test.local", password } });
     expect(login.statusCode).toBe(200);
@@ -99,8 +99,8 @@ describe("work-order routes with the restricted runtime role", () => {
     expect(task.statusCode, task.body).toBe(201);
     expect(task.json().task).toMatchObject({ status: "PLANNED", risk: "R1" });
 
-    // An ambiguous order blocks its tasks at R2 minimum; a clarified brief (saved by
-    // the migrator here, as the route that saves versions is out of scope) unblocks them.
+    // An ambiguous order blocks its tasks at R2 minimum; clarifying it through the
+    // route and re-evaluating unblocks them.
     const ambiguous = (await admin.query("INSERT INTO orders (project_id, objective) VALUES ($1,'Ambiguous') RETURNING id", [project])).rows[0].id;
     await admin.query(
       `INSERT INTO intent_briefs (organization_id, order_id, version, document, ambiguity_score, change_radius, documentation_depth, clarification_required)
@@ -111,10 +111,9 @@ describe("work-order routes with the restricted runtime role", () => {
     expect(blocked.json().task).toMatchObject({ status: "BLOCKED", risk: "R2" });
     const url = `/projects/${project}/orders/${ambiguous}/reevaluate-blocked-tasks`;
     expect((await app.inject({ method: "POST", url, headers })).json().result).toMatchObject({ stillBlocked: true, unblockedTaskIds: [] });
-    await admin.query(
-      `INSERT INTO intent_briefs (organization_id, order_id, version, document, ambiguity_score, change_radius, documentation_depth, clarification_required)
-       VALUES ($1,$2,2,$3::jsonb,0.1,'LOCAL','L0',false)`,
-      [org, ambiguous, JSON.stringify(brief())]);
+    const clarified = await app.inject({ method: "POST", url: `/projects/${project}/orders/${ambiguous}/clarifications`, payload: { answers: "The home page." }, headers });
+    expect(clarified.statusCode, clarified.body).toBe(201);
+    expect(clarified.json()).toMatchObject({ stillBlocked: false, intent: { version: 2 } });
     const done = await app.inject({ method: "POST", url, headers });
     expect(done.statusCode, done.body).toBe(200);
     expect(done.json().result).toMatchObject({ stillBlocked: false, unblockedTaskIds: [blocked.json().task.id] });

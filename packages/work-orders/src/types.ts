@@ -147,7 +147,8 @@ export class WorkOrderError extends Error {
       | "INTENT_REQUIRED"
       | "INVALID_INTENT"
       | "INTENT_NEEDS_CLARIFICATION"
-      | "INTENT_CHANGED",
+      | "INTENT_CHANGED"
+      | "INTENT_ALREADY_CLEAR",
     message: string = code,
     public readonly details: string[] = []
   ) {

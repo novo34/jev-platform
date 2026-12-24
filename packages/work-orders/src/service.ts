@@ -218,6 +218,9 @@ function singleClientPool(client: PoolClient): Pool {
 
 /** In-flight contract generations of this process, keyed by IntentBrief id. */
 const contractsInFlight = new Map<string, Promise<AcceptanceContractRecord>>();
+/** IntentBrief ids being clarified by this process. */
+const clarificationsInFlight = new Set<string>();
+export const MAX_CLARIFICATION_ANSWERS_LENGTH = 10_000;
 
 export class WorkOrderService {
   private readonly projects: ProjectRegistryService;
@@ -369,6 +372,114 @@ export class WorkOrderService {
     };
   }
 
+  /** Latest IntentBrief of a real (non intake) order of the project. */
+  private async latestBriefOfOrder(
+    intentService: IntentAcceptanceService,
+    projectId: string,
+    orderId: string
+  ): Promise<{ organizationId: string; brief: IntentBriefRecord }> {
+    const scope = await this.pool.query(
+      `SELECT o.work_type, p.organization_id
+         FROM orders o JOIN projects p ON p.id = o.project_id
+        WHERE o.id = $1 AND o.project_id = $2`,
+      [orderId, projectId]
+    );
+    if (!scope.rows[0]) throw new WorkOrderError("ORDER_NOT_FOUND");
+    if (scope.rows[0].work_type === INTAKE_WORK_TYPE) {
+      throw new WorkOrderError("INVALID_ORDER", "the system intake order has no user intent");
+    }
+    const organizationId = String(scope.rows[0].organization_id).toLowerCase();
+    const brief = await intentService.getLatestIntentBriefForOrder(organizationId, orderId);
+    if (!brief) {
+      throw new WorkOrderError("INTENT_REQUIRED", "the order has no IntentBrief");
+    }
+    return { organizationId, brief };
+  }
+
+  /**
+   * Saves a new IntentBrief version of an order that still needs clarification,
+   * generated once from the user's answers. It is saved even if it stays
+   * ambiguous. No contract is generated and no task is unblocked here. The actor
+   * is audited in the same transaction (SPEC: every mutating action); the answer
+   * text itself is not stored.
+   */
+  async clarifyOrderIntent(input: {
+    projectId: string;
+    orderId: string;
+    answers: string;
+    actorUserId: string;
+  }): Promise<{ intent: IntentBriefRecord; stillBlocked: boolean }> {
+    const intentService = this.intentService;
+    const generator = this.intentGenerator;
+    if (!generator || !intentService) {
+      throw new WorkOrderError(
+        "INVALID_ORDER",
+        "clarifyOrderIntent requires an intentGenerator and an intentService"
+      );
+    }
+    const { projectId, orderId, actorUserId } = input;
+    const answers = input.answers.trim();
+    if (!answers || answers.length > MAX_CLARIFICATION_ANSWERS_LENGTH) {
+      throw new WorkOrderError(
+        "INVALID_ORDER",
+        `answers must have between 1 and ${MAX_CLARIFICATION_ANSWERS_LENGTH} characters`
+      );
+    }
+    const { organizationId, brief } = await this.latestBriefOfOrder(intentService, projectId, orderId);
+    if (!isImplementationBlocked(brief.document, this.ambiguityThreshold)) {
+      throw new WorkOrderError("INTENT_ALREADY_CLEAR", "the latest IntentBrief needs no clarification");
+    }
+    // shortcut: a double submit is refused only inside this process; with several
+    // API processes both pay and one gets INTENT_CHANGED. Persist a claim then.
+    if (clarificationsInFlight.has(brief.id)) {
+      throw new WorkOrderError("INTENT_CHANGED", "a clarification of this order is already in progress");
+    }
+    clarificationsInFlight.add(brief.id);
+    try {
+      const intake = await this.ensureIntakeTask(projectId);
+      const order = await this.getOrder(orderId);
+      const generateInput = await this.generationInput(order, intake.taskId, intake.orderId);
+      // No transaction or pool connection is held while the provider answers.
+      const { document } = await generator.clarify({ ...generateInput, brief: brief.document, answers });
+
+      const client = await this.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await lockOrderIntentVersions(client, orderId);
+        const latest = await intentService.getLatestIntentBriefForOrder(organizationId, orderId, client);
+        if (latest?.id !== brief.id) {
+          throw new WorkOrderError(
+            "INTENT_CHANGED",
+            "a newer IntentBrief was saved while this one was generated; retry"
+          );
+        }
+        const intent = await intentService.saveIntentBrief(organizationId, { orderId, document }, client);
+        await client.query(
+          `INSERT INTO audit_events (
+             organization_id, project_id, actor_type, actor_id, action,
+             target_type, target_id, result, evidence
+           ) VALUES ($1, $2, 'USER', $3, 'INTENT_CLARIFIED', 'INTENT_BRIEF', $4, 'SUCCESS', $5::jsonb)`,
+          [
+            organizationId,
+            projectId,
+            actorUserId,
+            intent.id,
+            JSON.stringify({ orderId, version: intent.version, previousIntentId: brief.id })
+          ]
+        );
+        await client.query("COMMIT");
+        return { intent, stillBlocked: isImplementationBlocked(intent.document, this.ambiguityThreshold) };
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    } finally {
+      clarificationsInFlight.delete(brief.id);
+    }
+  }
+
   /**
    * AcceptanceContract of the LATEST IntentBrief of an existing order (e.g. one
    * clarified after creation). Returns the stored contract without spending when
@@ -387,21 +498,7 @@ export class WorkOrderService {
         "generateAcceptanceContractForOrder requires an intentGenerator and an intentService"
       );
     }
-    const scope = await this.pool.query(
-      `SELECT o.work_type, p.organization_id
-         FROM orders o JOIN projects p ON p.id = o.project_id
-        WHERE o.id = $1 AND o.project_id = $2`,
-      [orderId, projectId]
-    );
-    if (!scope.rows[0]) throw new WorkOrderError("ORDER_NOT_FOUND");
-    if (scope.rows[0].work_type === INTAKE_WORK_TYPE) {
-      throw new WorkOrderError("INVALID_ORDER", "the system intake order has no contract");
-    }
-    const organizationId = String(scope.rows[0].organization_id).toLowerCase();
-    const brief = await intentService.getLatestIntentBriefForOrder(organizationId, orderId);
-    if (!brief) {
-      throw new WorkOrderError("INTENT_REQUIRED", "the order has no IntentBrief");
-    }
+    const { organizationId, brief } = await this.latestBriefOfOrder(intentService, projectId, orderId);
     if (isImplementationBlocked(brief.document, this.ambiguityThreshold)) {
       throw new WorkOrderError(
         "INTENT_NEEDS_CLARIFICATION",
