@@ -62,6 +62,16 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
+
+Sesión de PLT-041 PR 2 (rama `feat/plt-041-2-reglas`, sin commit): paquete nuevo
+`packages/execution-plan` (`@jev/execution-plan`) con la copia de 6 esquemas de Foundation
+(commit `73f6618`) y reglas puras, sin base de datos ni conexión al producto: blueprint,
+revisiones de plan, workflow, ContextPack con presupuesto por tipo de tarea, estimación de
+tokens y handoff. Decisiones de proyecto ajustables: presupuestos `GENERAL` 12000 y
+`SYSTEM_INTAKE` 4000, estimación `utf8-bytes-div-2.v1` y declaración `drop:<texto>` en
+`details` para retirar evidencias o criterios. El ejemplo `context-pack.json` de Foundation
+incluye un elemento sin provenance: cumple el esquema, pero no REQ-CTX-003.
+
 ## Funcionalidades completadas
 
 | Criterio canónico de PLT-010 | Estado y evidencia |
