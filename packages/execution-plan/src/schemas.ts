@@ -600,3 +600,114 @@ export const EXECUTION_STEP_HANDOFF_SCHEMA = {
   },
   "additionalProperties": false
 } as const;
+// PLT-042 copies, commit 7bdaed7.
+
+export const CAPABILITY_COMPOSITION_SCHEMA = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klever.local/schemas/capability-composition.schema.json",
+  "title": "JEV Capability Composition",
+  "type": "object",
+  "required": [
+    "task_id",
+    "role",
+    "requested_capabilities",
+    "granted_capabilities",
+    "denied_capabilities",
+    "permission_ceiling",
+    "rationale"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requested_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "granted_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "denied_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "permission_ceiling": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "rationale": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const HARNESS_CONTRACT_SCHEMA = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klever.local/schemas/harness-capability-contract.schema.json",
+  "title": "JEV Harness Capability Contract",
+  "type": "object",
+  "required": [
+    "harness",
+    "version",
+    "capabilities",
+    "limitations",
+    "supports_browser",
+    "supports_tools",
+    "supports_structured_output"
+  ],
+  "properties": {
+    "harness": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "supports_browser": {
+      "type": "boolean"
+    },
+    "supports_tools": {
+      "type": "boolean"
+    },
+    "supports_structured_output": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+} as const;

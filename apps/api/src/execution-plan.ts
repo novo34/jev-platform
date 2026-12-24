@@ -28,6 +28,8 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   DROP_APPROVAL_REQUIRED: 409,
   CONTEXT_BLOCKED: 409,
   STALE_CONTEXT: 409,
+  CAPABILITY_BLOCKED: 409,
+  CAPABILITY_UNSUPPORTED: 409,
   STALE_BLUEPRINT: 409
 };
 
@@ -120,11 +122,14 @@ export function registerExecutionPlanRoutes(
   route("POST", "/projects/:projectId/tasks/:taskId/handoffs",
     {
       params: params("taskId"),
-      body: body(["stepId", "contextPackId", "agentRole", "authorizedResources"],
-        { stepId: short, contextPackId: uuid, agentRole: short, authorizedResources: list })
+      body: body(["stepId", "contextPackId", "agentRole", "harness", "authorizedResources"],
+        { stepId: short, contextPackId: uuid, agentRole: short, harness: short, authorizedResources: list })
     },
     async (actor, { params: p, body: b }) =>
       ({ handoff: await service.createHandoff(actor, p.projectId!, p.taskId!, b as Parameters<ExecutionPlanService["createHandoff"]>[3]) }));
+
+  route("GET", "/projects/:projectId/handoffs/:handoffId/composition", { params: params("handoffId") },
+    async (actor, { params: p }) => service.getHandoffComposition(actor, p.projectId!, p.handoffId!));
 
   route("GET", "/projects/:projectId/handoffs/:handoffId/usage", { params: params("handoffId") },
     async (actor, { params: p }) => ({ usage: await service.compareHandoffUsage(actor, p.projectId!, p.handoffId!) }));

@@ -2,19 +2,23 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject } from "ajv";
 import {
   ADAPTIVE_WORKFLOW_SCHEMA,
+  CAPABILITY_COMPOSITION_SCHEMA,
   CONTEXT_PACK_SCHEMA,
   CONTEXT_RETRIEVAL_PLAN_SCHEMA,
   EXECUTION_BLUEPRINT_SCHEMA,
   EXECUTION_STEP_HANDOFF_SCHEMA,
+  HARNESS_CONTRACT_SCHEMA,
   PLAN_REVISION_SCHEMA
 } from "./schemas.js";
 import {
   ExecutionPlanError,
   type AdaptiveWorkflowDocument,
+  type CapabilityCompositionDocument,
   type ContextPackDocument,
   type ContextRetrievalPlanDocument,
   type ExecutionBlueprintDocument,
   type ExecutionStepHandoffDocument,
+  type HarnessContractDocument,
   type PlanRevisionDocument
 } from "./types.js";
 
@@ -49,3 +53,7 @@ export const validateRetrievalPlanDocument =
   schemaValidator<ContextRetrievalPlanDocument>("ContextRetrievalPlan", CONTEXT_RETRIEVAL_PLAN_SCHEMA);
 export const validateStepHandoff =
   schemaValidator<ExecutionStepHandoffDocument>("ExecutionStepHandoff", EXECUTION_STEP_HANDOFF_SCHEMA);
+export const validateCapabilityComposition =
+  schemaValidator<CapabilityCompositionDocument>("CapabilityComposition", CAPABILITY_COMPOSITION_SCHEMA);
+export const validateHarnessContract =
+  schemaValidator<HarnessContractDocument>("HarnessCapabilityContract", HARNESS_CONTRACT_SCHEMA);

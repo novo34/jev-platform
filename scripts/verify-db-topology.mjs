@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 35,
+  assert(expected.size === 39,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -322,7 +322,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -553,7 +553,16 @@ async function validateCheckConstraintSurface(pool) {
     "budget_policies:budget_policies_limits_check",
     "budget_reservations:budget_reservations_amount_chf_check",
     "budget_releases:budget_releases_reason_check",
-    "cost_events:cost_events_budget_currency_check"
+    "cost_events:cost_events_budget_currency_check",
+    // PLT-042 migration 0035 (roles, harness contracts and compositions).
+    "agent_roles:agent_roles_lists_check",
+    "agent_roles:agent_roles_source_sha_check",
+    "harness_contracts:harness_contracts_revision_check",
+    "harness_contracts:harness_contracts_lists_check",
+    "harness_contracts:harness_contracts_source_sha_check",
+    "capability_compositions:capability_compositions_status_check",
+    "capability_compositions:capability_compositions_handoff_check",
+    "capability_compositions:capability_compositions_columns_match_document_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,

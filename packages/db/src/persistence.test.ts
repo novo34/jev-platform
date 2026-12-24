@@ -265,7 +265,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0031_intent_acceptance_storage.sql",
       "0032_task_history_commit_order.sql",
       "0033_execution_blueprint_storage.sql",
-      "0034_project_budgets.sql"
+      "0034_project_budgets.sql",
+      "0035_capability_composition.sql"
     ]);
   });
 });
