@@ -11,7 +11,11 @@
     "test": "vitest run --exclude '**/dist/**'"
   },
   "dependencies": {
+    "@jev/auth": "0.1.0",
+    "@jev/control": "0.1.0",
     "@jev/db": "0.1.0",
+    "@jev/execution-plan": "0.1.0",
+    "@jev/model-gateway": "0.1.0",
     "@jev/queue": "0.1.0",
     "@jev/shared": "0.1.0",
     "@jev/staging": "0.1.0",

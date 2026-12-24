@@ -157,4 +157,21 @@ describe("execution plan routes", () => {
     });
     expect((await get(`/projects/${projectA2}/handoffs/${handoffId}/usage`)).statusCode).toBe(404);
   });
+  it("queues a developer run only with the runner enabled, and only for its own project (PLT-014)", async () => {
+    const unknown = `/projects/${projectA}/handoffs/${randomUUID()}/run`;
+    const call = (server: typeof app, method: "GET" | "POST", url: string, who?: string) =>
+      server.inject({ method, url, headers: who ? headers[who] : {} });
+    expect((await call(app, "POST", unknown)).statusCode).toBe(401);
+    expect((await call(app, "POST", unknown, "auditor")).statusCode).toBe(403);
+    expect((await call(app, "POST", unknown, "admin")).json()).toEqual({ error: "DEVELOPER_RUNNER_DISABLED" });
+    const enabled = buildApi({ pool, developerRunner: true });
+    try {
+      for (const [method, url, who] of [["POST", unknown, "admin"], ["GET", unknown, "admin"], ["POST", unknown, "other"]] as const) {
+        const response = await call(enabled, method, url, who);
+        expect([response.statusCode, response.json().error]).toEqual([who === "other" ? 403 : 404, who === "other" ? "FORBIDDEN" : "HANDOFF_NOT_FOUND"]);
+      }
+    } finally {
+      await enabled.close();
+    }
+  });
 });

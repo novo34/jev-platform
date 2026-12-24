@@ -22,6 +22,8 @@ export interface WorkerRuntimeOptions {
   /** How often orphaned jobs are recovered. Default: 30 seconds. */
   recoveryIntervalMs?: number;
   handlers?: Record<string, JobHandler>;
+  /** Runs after each orphan recovery, to close records that belonged to the recovered jobs. */
+  onRecovery?: () => Promise<unknown>;
 }
 
 export class WorkerRuntime {
@@ -85,7 +87,9 @@ export class WorkerRuntime {
 
   async recoverOnce(): Promise<number> {
     try {
-      return await this.queue.recoverStaleJobs(this.staleWorkerAfterMs);
+      const recovered = await this.queue.recoverStaleJobs(this.staleWorkerAfterMs);
+      await this.options.onRecovery?.();
+      return recovered;
     } catch {
       return 0;
     }

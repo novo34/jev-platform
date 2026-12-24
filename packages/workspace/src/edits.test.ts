@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EditPlan, EditPolicy, FileEdit } from "@jev/execution-plan";
-import { APPLY_SCRIPT, FakeDockerCli, SpawnDockerCli, WorkspaceExecutor, parseDiffOutput } from "./index.js";
+import { APPLY_SCRIPT, FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor, parseDiffOutput } from "./index.js";
 
 const SHA = "a".repeat(40);
 const policy: EditPolicy = { authorizedResources: ["src"], riskClass: "R1" };
@@ -130,6 +130,57 @@ describe("APPLY_SCRIPT", () => {
     expect([done.status, done.stdout]).toEqual([3, reason]);
     expect(existsSync(join(root, "src", "first"))).toBe(false);
     expect(readFileSync(join(dir, "outside", "victim"), "utf8")).toBe("safe");
+  });
+});
+
+describe("READ_SCRIPT", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "jev-read-"));
+    for (const folder of ["repo/src/node_modules", "repo/.git", "outside"]) mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, "outside", "secret"), "outside");
+    writeFileSync(join(dir, "repo", ".git", "config"), "git");
+    writeFileSync(join(dir, "repo", "src", "node_modules", "x.js"), "dep");
+    writeFileSync(join(dir, "repo", "src", "a.txt"), "a ñ");
+    writeFileSync(join(dir, "repo", "src", "b.bin"), Buffer.from([0, 1]));
+    writeFileSync(join(dir, "repo", "src", "c.txt"), "x".repeat(11));
+    writeFileSync(join(dir, "repo", "src", "d.txt"), "d");
+    symlinkSync(join(dir, "outside"), join(dir, "repo", "src", "link"), "junction");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("reads only text under the resources, within the limits and never through a symlink", () => {
+    const done = spawnSync(process.execPath, ["-e", READ_SCRIPT, join(dir, "repo")], {
+      input: JSON.stringify({ resources: ["src", "src/link/secret", ".git", "src/missing"], maxFiles: 1, maxFileBytes: 10, maxTotalBytes: 100 }),
+      encoding: "utf8"
+    });
+    expect(JSON.parse(done.stdout)).toEqual({
+      files: [{ path: "src/a.txt", content: "a ñ" }],
+      omitted: [{ path: "src/b.bin", reason: "file_limit" }, { path: "src/c.txt", reason: "file_limit" },
+        { path: "src/d.txt", reason: "file_limit" }, { path: "src/link", reason: "symlink" },
+        { path: "src/link/secret", reason: "symlink" }]
+    });
+    const bySize = spawnSync(process.execPath, ["-e", READ_SCRIPT, join(dir, "repo")], {
+      input: JSON.stringify({ resources: ["src"], maxFiles: 9, maxFileBytes: 10, maxTotalBytes: 4 }), encoding: "utf8"
+    });
+    expect(JSON.parse(bySize.stdout).omitted.map((o: { reason: string }) => o.reason)).toEqual(["total_limit", "too_large", "total_limit", "symlink"]);
+  });
+
+  it("runs offline over a read-only volume and only before install()", async () => {
+    const fake = new FakeDockerCli();
+    fake.when(["run"], (call) => ({ stdout: call.args.includes(READ_SCRIPT) ? '{"files":[],"omitted":[]}' : "" }));
+    fake.when(["inspect"], { stdout: "{}" });
+    const ws = await new WorkspaceExecutor({ docker: fake, idGenerator: () => "abc123" })
+      .create({ taskId: "t", repoFullName: "acme/app", branch: "feat/x", token: "ghs_x" });
+    await ws.readFiles(["src"], { maxFiles: 1, maxFileBytes: 1, maxTotalBytes: 1 });
+    const call = fake.calls.find((c) => c.args.includes(READ_SCRIPT))!;
+    for (const flag of ["--network none", "--user 1000:1000", "--read-only", "-v jev-ws-abc123:/workspace:ro"]) {
+      expect(call.args.join(" ")).toContain(flag);
+    }
+    await ws.install();
+    await expect(ws.readFiles(["src"], { maxFiles: 1, maxFileBytes: 1, maxTotalBytes: 1 }))
+      .rejects.toMatchObject({ code: "already_installed" });
+    await ws.destroy();
   });
 });
 
