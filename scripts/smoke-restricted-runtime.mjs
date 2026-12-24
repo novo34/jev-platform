@@ -16,7 +16,8 @@ import { verifyGitHubLedgerSecurity } from "./github-ledger.security-smoke.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Test-only override permits isolated runs on shared development hosts.
-const portBase = Number(process.env.JEV_SMOKE_PORT_BASE ?? 34341);
+// Below 32768: Linux may hand any higher port to an outgoing connection (EADDRINUSE in CI).
+const portBase = Number(process.env.JEV_SMOKE_PORT_BASE ?? 24341);
 assert(Number.isInteger(portBase) && portBase >= 1024 && portBase <= 65530, "invalid smoke port base");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const running = [];
