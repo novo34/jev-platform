@@ -79,7 +79,7 @@ afterAll(async () => {
 
 describe("work-order routes with the restricted runtime role", () => {
   it("login, intake + generated order, tasks, blocking and re-evaluation all work", async () => {
-    const gateway = fakeGateway([JSON.stringify(brief()), JSON.stringify(contract)]);
+    const gateway = fakeGateway([JSON.stringify(brief()), JSON.stringify(contract), JSON.stringify(contract)]);
     const app = buildApi({ pool: runtime, workOrders: { intentGateway: gateway, intentTargets: TARGETS, env: {} } });
     const login = await app.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email: "rt-admin@test.local", password } });
     expect(login.statusCode).toBe(200);
@@ -118,6 +118,9 @@ describe("work-order routes with the restricted runtime role", () => {
     const done = await app.inject({ method: "POST", url, headers });
     expect(done.statusCode, done.body).toBe(200);
     expect(done.json().result).toMatchObject({ stillBlocked: false, unblockedTaskIds: [blocked.json().task.id] });
+    const later = await app.inject({ method: "POST", url: `/projects/${project}/orders/${ambiguous}/acceptance-contract`, headers });
+    expect(later.statusCode, later.body).toBe(200);
+    expect(later.json().contract).toMatchObject({ orderId: ambiguous, version: 1 });
     await app.close();
   });
 });

@@ -216,6 +216,9 @@ function singleClientPool(client: PoolClient): Pool {
   return { query, connect: async () => borrowed } as unknown as Pool;
 }
 
+/** In-flight contract generations of this process, keyed by IntentBrief id. */
+const contractsInFlight = new Map<string, Promise<AcceptanceContractRecord>>();
+
 export class WorkOrderService {
   private readonly projects: ProjectRegistryService;
   private readonly intentService?: IntentAcceptanceService;
@@ -298,28 +301,7 @@ export class WorkOrderService {
       );
     }
     assertNonEmpty(input.objective, "objective");
-    const project = await this.pool.query(
-      "SELECT organization_id, name FROM projects WHERE id = $1",
-      [input.projectId]
-    );
-    if (!project.rows.length) {
-      throw new WorkOrderError("INVALID_ORDER", "project not found");
-    }
-    const generateInput = {
-      objective: input.objective,
-      organizationId: String(project.rows[0].organization_id).toLowerCase(),
-      projectId: input.projectId,
-      taskId: gatewayTaskId,
-      orderId: gatewayOrderId,
-      projectName: String(project.rows[0].name),
-      knownRequirements: (input.requirements ?? []).map(
-        (r) => `${r.key}: ${r.title} - ${r.description}`
-      ),
-      constraints: (input.constraints ?? []).map((c) =>
-        typeof c === "string" ? c : JSON.stringify(c)
-      ),
-      acceptanceCriteria: input.acceptanceCriteria ?? []
-    };
+    const generateInput = await this.generationInput(input, gatewayTaskId, gatewayOrderId);
     const generated = await this.intentGenerator.generate(generateInput);
     // PLT-040 PR 5: bounded automatic clarification. Every version is kept
     // (append-only) and saved in the SAME transaction as the order; if a round
@@ -355,6 +337,125 @@ export class WorkOrderService {
       versions.slice(0, -1),
       contract
     );
+  }
+
+  /** What the generator is told about an order, at creation or later. */
+  private async generationInput(
+    input: Pick<CreateWorkOrderInput, "projectId" | "objective" | "requirements" | "constraints" | "acceptanceCriteria">,
+    taskId: string,
+    orderId?: string
+  ) {
+    const project = await this.pool.query(
+      "SELECT organization_id, name FROM projects WHERE id = $1",
+      [input.projectId]
+    );
+    if (!project.rows.length) {
+      throw new WorkOrderError("INVALID_ORDER", "project not found");
+    }
+    return {
+      objective: input.objective,
+      organizationId: String(project.rows[0].organization_id).toLowerCase(),
+      projectId: input.projectId,
+      taskId,
+      orderId,
+      projectName: String(project.rows[0].name),
+      knownRequirements: (input.requirements ?? []).map(
+        (r) => `${r.key}: ${r.title} - ${r.description}`
+      ),
+      constraints: (input.constraints ?? []).map((c) =>
+        typeof c === "string" ? c : JSON.stringify(c)
+      ),
+      acceptanceCriteria: input.acceptanceCriteria ?? []
+    };
+  }
+
+  /**
+   * AcceptanceContract of the LATEST IntentBrief of an existing order (e.g. one
+   * clarified after creation). Returns the stored contract without spending when
+   * there is one; refuses without calling the provider while the brief blocks.
+   * The call is billed to the project's intake task, as at creation.
+   */
+  async generateAcceptanceContractForOrder(
+    projectId: string,
+    orderId: string
+  ): Promise<AcceptanceContractRecord> {
+    const intentService = this.intentService;
+    const generator = this.intentGenerator;
+    if (!generator || !intentService) {
+      throw new WorkOrderError(
+        "INVALID_ORDER",
+        "generateAcceptanceContractForOrder requires an intentGenerator and an intentService"
+      );
+    }
+    const scope = await this.pool.query(
+      `SELECT o.work_type, p.organization_id
+         FROM orders o JOIN projects p ON p.id = o.project_id
+        WHERE o.id = $1 AND o.project_id = $2`,
+      [orderId, projectId]
+    );
+    if (!scope.rows[0]) throw new WorkOrderError("ORDER_NOT_FOUND");
+    if (scope.rows[0].work_type === INTAKE_WORK_TYPE) {
+      throw new WorkOrderError("INVALID_ORDER", "the system intake order has no contract");
+    }
+    const organizationId = String(scope.rows[0].organization_id).toLowerCase();
+    const brief = await intentService.getLatestIntentBriefForOrder(organizationId, orderId);
+    if (!brief) {
+      throw new WorkOrderError("INTENT_REQUIRED", "the order has no IntentBrief");
+    }
+    if (isImplementationBlocked(brief.document, this.ambiguityThreshold)) {
+      throw new WorkOrderError(
+        "INTENT_NEEDS_CLARIFICATION",
+        `IntentBrief version ${brief.version} still needs clarification`,
+        brief.document.open_questions
+      );
+    }
+
+    // shortcut: simultaneous calls share one generation only inside this process;
+    // with several API processes each may pay, though one contract is stored.
+    // Use a persisted claim when the API is scaled out.
+    let pending = contractsInFlight.get(brief.id);
+    if (!pending) {
+      // Registered before the lookup below, so a caller cannot slip between
+      // "no contract yet" and the end of another generation.
+      pending = (async () => {
+        const existing = await intentService.getLatestAcceptanceContractForIntent(organizationId, brief.id);
+        if (existing) return existing;
+        const intake = await this.ensureIntakeTask(projectId);
+        const order = await this.getOrder(orderId);
+        const generateInput = await this.generationInput(order, intake.taskId, intake.orderId);
+        // No transaction or pool connection is held while the provider answers.
+        const { document } = await generator.generateContract({ ...generateInput, brief: brief.document });
+
+        const client = await this.pool.connect();
+        try {
+          await client.query("BEGIN");
+          await lockOrderIntentVersions(client, orderId);
+          const latest = await intentService.getLatestIntentBriefForOrder(organizationId, orderId, client);
+          if (latest?.id !== brief.id) {
+            throw new WorkOrderError(
+              "INTENT_CHANGED",
+              "a newer IntentBrief was saved while the contract was generated; retry"
+            );
+          }
+          const record =
+            (await intentService.getLatestAcceptanceContractForIntent(organizationId, brief.id, client)) ??
+            (await intentService.saveAcceptanceContract(
+              organizationId,
+              { document: { ...document, intent_id: brief.id } },
+              client
+            ));
+          await client.query("COMMIT");
+          return record;
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          client.release();
+        }
+      })().finally(() => contractsInFlight.delete(brief.id));
+      contractsInFlight.set(brief.id, pending);
+    }
+    return pending;
   }
 
   /**

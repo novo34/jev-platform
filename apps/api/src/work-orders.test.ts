@@ -305,3 +305,62 @@ describe("tasks and re-evaluation routes", () => {
     await app.close();
   });
 });
+
+describe("POST /projects/:id/orders/:orderId/acceptance-contract", () => {
+  const ambiguous = brief({ ambiguity_score: 0.9, clarification_required: true, open_questions: ["Which page?"] });
+  async function newOrder(project = projectA): Promise<string> {
+    const order = (await pool.query("INSERT INTO orders (project_id, objective) VALUES ($1,'Contract later') RETURNING id", [project])).rows[0].id as string;
+    await intents.saveIntentBrief(orgA, { orderId: order, document: ambiguous });
+    return order;
+  }
+  const url = (order: string, project = projectA) => `/projects/${project}/orders/${order}/acceptance-contract`;
+
+  it("requires authentication, write permission and an order of the project, without calls", async () => {
+    const gateway = fakeGateway([]);
+    const app = apiWith(gateway);
+    const order = await newOrder();
+    await intents.saveIntentBrief(orgA, { orderId: order, document: brief() });
+    expect((await app.inject({ method: "POST", url: url(order) })).statusCode).toBe(401);
+    for (const [org, email] of [[orgA, "wo-auditor@test.local"], [orgA, "wo-client@test.local"], [orgA, "wo-dev2@test.local"], [orgB, "wo-other@test.local"]]) {
+      const response = await app.inject({ method: "POST", url: url(order), headers: await token(app, org, email) });
+      expect(response.statusCode, email).toBe(403);
+    }
+    // Another organization cannot reach the order through its own project either.
+    const otherOrg = await app.inject({ method: "POST", url: url(order, projectOther), headers: await token(app, orgB, "wo-other@test.local") });
+    expect(otherOrg.statusCode).toBe(404);
+    const admin = await token(app, orgA, "wo-admin@test.local");
+    expect((await app.inject({ method: "POST", url: url(order, projectB), headers: admin })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: url(randomUUID()), headers: admin })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: url("not-a-uuid"), headers: admin })).statusCode).toBe(400);
+    expect(gateway.requests).toHaveLength(0);
+    await app.close();
+  });
+
+  it("409 while ambiguous, the contract after clarification, and no second spend", async () => {
+    const gateway = fakeGateway([JSON.stringify(contract)]);
+    const app = apiWith(gateway);
+    const headers = await token(app, orgA, "wo-dev@test.local");
+    const order = await newOrder();
+    const blocked = await app.inject({ method: "POST", url: url(order), headers });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().error).toBe("INTENT_NEEDS_CLARIFICATION");
+    expect(gateway.requests).toHaveLength(0);
+    const v2 = await intents.saveIntentBrief(orgA, { orderId: order, document: brief() });
+    const done = await app.inject({ method: "POST", url: url(order), headers });
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().contract).toMatchObject({ intentId: v2.id, orderId: order });
+    const again = await app.inject({ method: "POST", url: url(order), headers });
+    expect(again.json().contract.id).toBe(done.json().contract.id);
+    expect(gateway.requests).toHaveLength(1);
+    await app.close();
+  });
+
+  it("fails safe without a configured model: 503", async () => {
+    const app = apiWith(undefined, {});
+    const headers = await token(app, orgA, "wo-admin@test.local");
+    const response = await app.inject({ method: "POST", url: url(await newOrder()), headers });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error).toBe("INTENT_MODEL_NOT_CONFIGURED");
+    await app.close();
+  });
+});

@@ -33,7 +33,8 @@ import { requireAuthenticatedUser } from "./auth.js";
 // JEV_INTENT_MODEL, the CHF pricing of that model, the secret key and the tenant
 // namespace secret. Every missing piece fails with a clear error BEFORE the
 // intake task is created or any call is made. Only POST /projects/:id/work-orders
-// can spend; task creation and re-evaluation never use the gateway.
+// and POST .../orders/:orderId/acceptance-contract can spend; task creation and
+// re-evaluation never use the gateway.
 
 export interface WorkOrderRoutesOptions {
   /** Injected gateway (tests). Without it the real Model Gateway is built from the environment. */
@@ -112,7 +113,9 @@ const WORK_ORDER_STATUS: Record<WorkOrderError["code"], number> = {
   TASK_NOT_FOUND: 404,
   REPOSITORY_NOT_FOUND: 404,
   AMBIGUOUS_REPOSITORY_TARGET: 409,
-  ILLEGAL_TRANSITION: 409
+  ILLEGAL_TRANSITION: 409,
+  INTENT_NEEDS_CLARIFICATION: 409,
+  INTENT_CHANGED: 409
 };
 
 function fail(reply: FastifyReply, error: unknown) {
@@ -216,6 +219,24 @@ export function registerWorkOrderRoutes(
     }
   );
 
+  app.post<{ Params: { projectId: string; orderId: string } }>(
+    "/projects/:projectId/orders/:orderId/acceptance-contract",
+    { schema: { params: orderParams } },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        await authorize(pool, request, request.params.projectId);
+        await assertUserOrder(pool, request.params.projectId, request.params.orderId);
+        generator ??= resolveGenerator(pool, options);
+        const service = new WorkOrderService(pool, undefined, { intentService: intents, intentGenerator: generator });
+        const contract = await service.generateAcceptanceContractForOrder(request.params.projectId, request.params.orderId);
+        return reply.code(200).send({ contract });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    }
+  );
+
   app.post<{ Params: { projectId: string; orderId: string }; Body: Record<string, any> }>(
     "/projects/:projectId/orders/:orderId/tasks",
     {
@@ -277,6 +298,6 @@ async function assertUserOrder(pool: Pool, projectId: string, orderId: string): 
   );
   if (!found.rows[0]) throw new WorkOrderError("ORDER_NOT_FOUND");
   if (found.rows[0].work_type === INTAKE_WORK_TYPE) {
-    throw new WorkOrderError("INVALID_ORDER", "the system intake order accepts no tasks");
+    throw new WorkOrderError("INVALID_ORDER", "the system intake order accepts no tasks or contracts");
   }
 }
