@@ -175,6 +175,8 @@ describe("POST /projects/:id/work-orders", () => {
     expect(response.statusCode).toBe(201);
     const order = response.json().order;
     expect(order).toMatchObject({ objective: payload.objective, authorUserId: ids.dev, status: "PLANNED" });
+    const created = await pool.query("SELECT actor_id, action, evidence FROM audit_events WHERE target_id=$1", [order.id]);
+    expect(created.rows).toEqual([{ actor_id: ids.dev, action: "ORDER_CREATED", evidence: { intentId: order.intent.id, contractId: order.acceptanceContract.id } }]);
     expect(order.acceptanceContract.intentId).toBe(order.intent.id);
     expect(gateway.requests.map((r) => r.agentRole)).toEqual(["intent-brief-generator", "acceptance-contract-generator"]);
     const intake = (await pool.query(
@@ -312,6 +314,160 @@ describe("tasks and re-evaluation routes", () => {
     const again = await app.inject({ method: "POST", url, headers });
     expect(again.json().result.unblockedTaskIds).toEqual([]);
     expect((await app.inject({ method: "POST", url: `/projects/${projectA}/orders/${randomUUID()}/reevaluate-blocked-tasks`, headers })).statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe("POST /projects/:id/orders/:orderId/acceptance-contract", () => {
+  const ambiguous = brief({ ambiguity_score: 0.9, clarification_required: true, open_questions: ["Which page?"] });
+  async function newOrder(project = projectA): Promise<string> {
+    const order = (await pool.query("INSERT INTO orders (project_id, objective) VALUES ($1,'Contract later') RETURNING id", [project])).rows[0].id as string;
+    await intents.saveIntentBrief(orgA, { orderId: order, document: ambiguous });
+    return order;
+  }
+  const url = (order: string, project = projectA) => `/projects/${project}/orders/${order}/acceptance-contract`;
+
+  it("requires authentication, write permission and an order of the project, without calls", async () => {
+    const gateway = fakeGateway([]);
+    const app = apiWith(gateway);
+    const order = await newOrder();
+    await intents.saveIntentBrief(orgA, { orderId: order, document: brief() });
+    expect((await app.inject({ method: "POST", url: url(order) })).statusCode).toBe(401);
+    for (const [org, email] of [[orgA, "wo-auditor@test.local"], [orgA, "wo-client@test.local"], [orgA, "wo-dev2@test.local"], [orgB, "wo-other@test.local"]]) {
+      const response = await app.inject({ method: "POST", url: url(order), headers: await token(app, org, email) });
+      expect(response.statusCode, email).toBe(403);
+    }
+    // Another organization cannot reach the order through its own project either.
+    const otherOrg = await app.inject({ method: "POST", url: url(order, projectOther), headers: await token(app, orgB, "wo-other@test.local") });
+    expect(otherOrg.statusCode).toBe(404);
+    const admin = await token(app, orgA, "wo-admin@test.local");
+    expect((await app.inject({ method: "POST", url: url(order, projectB), headers: admin })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: url(randomUUID()), headers: admin })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: url("not-a-uuid"), headers: admin })).statusCode).toBe(400);
+    expect(gateway.requests).toHaveLength(0);
+    await app.close();
+  });
+
+  it("409 while ambiguous, the contract after clarification, and no second spend", async () => {
+    const gateway = fakeGateway([JSON.stringify(contract)]);
+    const app = apiWith(gateway);
+    const headers = await token(app, orgA, "wo-dev@test.local");
+    const order = await newOrder();
+    const blocked = await app.inject({ method: "POST", url: url(order), headers });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().error).toBe("INTENT_NEEDS_CLARIFICATION");
+    expect(gateway.requests).toHaveLength(0);
+    const v2 = await intents.saveIntentBrief(orgA, { orderId: order, document: brief() });
+    const done = await app.inject({ method: "POST", url: url(order), headers });
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().contract).toMatchObject({ intentId: v2.id, orderId: order });
+    const again = await app.inject({ method: "POST", url: url(order), headers });
+    expect(again.json().contract.id).toBe(done.json().contract.id);
+    expect(gateway.requests).toHaveLength(1);
+    const audit = await pool.query("SELECT actor_id, project_id, action FROM audit_events WHERE target_id=$1", [done.json().contract.id]);
+    expect(audit.rows).toEqual([{ actor_id: ids.dev, project_id: projectA, action: "ACCEPTANCE_CONTRACT_CREATED" }]);
+    await app.close();
+  });
+
+  it("fails safe without a configured model: 503", async () => {
+    const app = apiWith(undefined, {});
+    const headers = await token(app, orgA, "wo-admin@test.local");
+    const response = await app.inject({ method: "POST", url: url(await newOrder()), headers });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error).toBe("INTENT_MODEL_NOT_CONFIGURED");
+    await app.close();
+  });
+});
+
+describe("POST /projects/:id/orders/:orderId/clarifications", () => {
+  const ambiguous = brief({ ambiguity_score: 0.9, clarification_required: true, open_questions: ["Which page?"] });
+  const still = brief({ ambiguity_score: 0.8, clarification_required: true, open_questions: ["Which image?"] });
+  async function newOrder(document: Record<string, unknown> = ambiguous): Promise<string> {
+    const order = (await pool.query("INSERT INTO orders (project_id, objective) VALUES ($1,'Clarify me') RETURNING id", [projectA])).rows[0].id as string;
+    await intents.saveIntentBrief(orgA, { orderId: order, document });
+    return order;
+  }
+  const route = (order: string, suffix = "clarifications", project = projectA) => `/projects/${project}/orders/${order}/${suffix}`;
+  const payload = { answers: "The home page." };
+  const versions = async (order: string) =>
+    (await pool.query("SELECT count(*)::int AS n FROM intent_briefs WHERE order_id=$1", [order])).rows[0].n as number;
+
+  it("ambiguous order: task blocked, clarification, contract and re-evaluation unblocks it", async () => {
+    const gateway = fakeGateway([JSON.stringify(still), JSON.stringify(brief()), JSON.stringify(contract)]);
+    const app = apiWith(gateway);
+    const headers = await token(app, orgA, "wo-dev@test.local");
+    const order = await newOrder();
+    const task = (await app.inject({ method: "POST", url: route(order, "tasks"), payload: { title: "T" }, headers })).json().task;
+    expect(task.status).toBe("BLOCKED");
+
+    const first = await app.inject({ method: "POST", url: route(order), payload, headers });
+    expect(first.statusCode, first.body).toBe(201);
+    expect(first.json()).toMatchObject({ stillBlocked: true, intent: { version: 2, clarificationRequired: true, document: { open_questions: ["Which image?"] } } });
+    const second = await app.inject({ method: "POST", url: route(order), payload: { answers: "The hero image." }, headers });
+    expect(second.json()).toMatchObject({ stillBlocked: false, intent: { version: 3, clarificationRequired: false } });
+    // Nothing is chained: no contract yet, task still blocked.
+    expect(gateway.requests.map((r) => r.agentRole)).toEqual(["intent-brief-clarifier", "intent-brief-clarifier"]);
+    expect(gateway.requests[0].segments!.at(-1)!.content).toContain('"The home page."');
+    const intake = (await pool.query("SELECT id FROM orders WHERE project_id=$1 AND work_type='SYSTEM_INTAKE'", [projectA])).rows[0].id;
+    expect(gateway.requests[0].orderId).toBe(intake);
+
+    const done = await app.inject({ method: "POST", url: route(order, "acceptance-contract"), headers });
+    expect(done.json().contract.intentId).toBe(second.json().intent.id);
+    const unblocked = await app.inject({ method: "POST", url: route(order, "reevaluate-blocked-tasks"), headers });
+    expect(unblocked.json().result.unblockedTaskIds).toEqual([task.id]);
+
+    const audit = await pool.query(
+      "SELECT actor_id, project_id, target_id, evidence FROM audit_events WHERE action='INTENT_CLARIFIED' AND evidence->>'orderId'=$1 ORDER BY created_at", [order]);
+    expect(audit.rows).toHaveLength(2);
+    expect(audit.rows[1]).toMatchObject({ actor_id: ids.dev, project_id: projectA, target_id: second.json().intent.id });
+    expect(JSON.stringify(audit.rows)).not.toContain("home page");
+
+    const clear = await app.inject({ method: "POST", url: route(order), payload, headers });
+    expect(clear.statusCode).toBe(409);
+    expect(clear.json().error).toBe("INTENT_ALREADY_CLEAR");
+    expect(gateway.requests).toHaveLength(3);
+    await app.close();
+  });
+
+  it("rejects bad answers, other projects, organizations and roles without calls", async () => {
+    const gateway = fakeGateway([]);
+    const app = apiWith(gateway);
+    const order = await newOrder();
+    const admin = await token(app, orgA, "wo-admin@test.local");
+    for (const bad of [{}, { answers: "" }, { answers: "   " }, { answers: "x".repeat(10_001) }]) {
+      expect((await app.inject({ method: "POST", url: route(order), payload: bad, headers: admin })).statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: "POST", url: route(order), payload })).statusCode).toBe(401);
+    for (const [org, email] of [[orgA, "wo-auditor@test.local"], [orgA, "wo-client@test.local"], [orgA, "wo-dev2@test.local"], [orgB, "wo-other@test.local"]]) {
+      const response = await app.inject({ method: "POST", url: route(order), payload, headers: await token(app, org, email) });
+      expect(response.statusCode, email).toBe(403);
+    }
+    const otherOrg = await app.inject({ method: "POST", url: route(order, "clarifications", projectOther), payload, headers: await token(app, orgB, "wo-other@test.local") });
+    expect(otherOrg.statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: route(order, "clarifications", projectB), payload, headers: admin })).statusCode).toBe(404);
+    expect(gateway.requests).toHaveLength(0);
+    expect(await versions(order)).toBe(1);
+    await app.close();
+  });
+
+  it("saves nothing when the brief changes or a second submit arrives during the call", async () => {
+    const order = await newOrder();
+    let during: () => Promise<void> = async () => {};
+    const inner = fakeGateway([JSON.stringify(brief())]);
+    const gateway: IntentModelGateway = { async execute(request) { await during(); return inner.execute(request); } };
+    const app = apiWith(gateway);
+    const headers = await token(app, orgA, "wo-admin@test.local");
+    during = async () => {
+      const double = await app.inject({ method: "POST", url: route(order), payload, headers });
+      expect(double.statusCode).toBe(409);
+      await intents.saveIntentBrief(orgA, { orderId: order, document: still });
+    };
+    const response = await app.inject({ method: "POST", url: route(order), payload, headers });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error).toBe("INTENT_CHANGED");
+    expect(inner.requests).toHaveLength(1);
+    expect(await versions(order)).toBe(2);
+    expect((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE evidence->>'orderId'=$1", [order])).rows[0].n).toBe(0);
     await app.close();
   });
 });
