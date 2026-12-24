@@ -322,6 +322,13 @@ tiempo de espera un hook de `migrations-concurrency` (db) y una prueba de SQL de
 roles (staging); repetidas en aislado, ambas suites pasan. NOT_RUN: CI, pruebas
 con Docker real y smoke del runtime restringido.
 
+2026-12-24, `/api/*` en staging devolvía 502 con la API sana: `web` está en
+`app` y en la red compartida `dokploy-network`, donde otra aplicación del
+servidor (tempcheck) publica también el alias `api`, y nginx resolvió ese
+contenedor ajeno (podía además enviarle credenciales de login). El servicio
+`api` añade en `app` el alias `jev-staging-api`, que usa nginx, y el smoke de CI
+comprueba `/api/ready` a través del proxy. Pendiente: CI y redespliegue.
+
 ## Siguiente paso exacto
 
 PLT-040 (Adaptive intent and acceptance runtime), autorizada el 2026-11-19: las 5 PR están fusionadas (#48 a #52, main en `38ad42f`) y staging está desplegado con esa revisión. 1. El operador debe decidir la aceptación de PLT-040 (sigue TODO en Foundation) con las excepciones anotadas en `next_action`; sin ella no se marca DONE ni cambian `last_completed` y `next_task`. 2. Confirmar de forma directa la migración 0032 en staging. 3. La prueba real del generador con proveedor requiere autorización del operador por el gasto. 4. PLT-041 depende de PLT-040. Lo siguiente sobre PLT-052 se conserva a continuación.
