@@ -275,7 +275,7 @@ describe("withWorkspace and destroy", () => {
     expect(await ws.destroy()).toBe(true);
     expect(await ws.destroy()).toBe(true);
     expect(fake.callsMatching(["volume", "rm"])).toHaveLength(1);
-    expect(fake.callsMatching(["rm", "-f"])[0]!.args).toEqual(["rm", "-f", "jev-clone-abc123", "jev-git-abc123", "jev-ws-abc123"]);
+    expect(fake.callsMatching(["rm", "-f"])[0]!.args).toEqual(["rm", "-f", "jev-clone-abc123", "jev-git-abc123", "jev-edit-abc123", "jev-ws-abc123"]);
   });
 
   it("destroy swallows docker errors and reports false, retrying later", async () => {

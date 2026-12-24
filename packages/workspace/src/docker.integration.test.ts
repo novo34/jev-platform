@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -33,7 +33,13 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
     writeFileSync(join(source, "package-lock.json"), JSON.stringify({
       name: "fixture", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "fixture", version: "1.0.0" } }
     }));
+    mkdirSync(join(source, "src"));
+    writeFileSync(join(source, "src", "old.txt"), "old\n");
+    writeFileSync(join(source, "src", "keep.txt"), "before\n");
     git("add", "-A");
+    // A hostile symlink committed to the repository, without needing symlink support on this OS.
+    const target = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: source, input: "/tmp" }).toString().trim();
+    git("update-index", "--add", "--cacheinfo", `120000,${target},src/escape`);
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
     executor = new WorkspaceExecutor({
       docker: new SpawnDockerCli(), unsafeLocalCloneSourceForTests: { hostDir: source }
@@ -82,6 +88,31 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
       expect(inspect.HostConfig.NanoCpus).toBe(1e9);
       expect(inspect.HostConfig.ReadonlyRootfs).toBe(true);
       expect(JSON.stringify(inspect.Mounts)).not.toContain("docker.sock");
+    });
+    expect(orphans()).toEqual({ containers: "", volumes: "" });
+  }, 300_000);
+
+  it("applies an edit plan and returns exactly its diff", async () => {
+    const content = "\"quoted\" 'single' $(touch /tmp/pwned) `id` ñ\n";
+    const policy = { authorizedResources: ["src"], riskClass: "R1" as const };
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      const result = await ws.applyEdits({ version: 1, edits: [
+        { op: "create", path: "src/new/$(id) 'x'.txt", content },
+        { op: "replace", path: "src/keep.txt", content: "after\n" },
+        { op: "delete", path: "src/old.txt" }
+      ] }, policy);
+      expect(result.baseSha).toMatch(/^[0-9a-f]{40}$/);
+      expect(result.diff).toContain(`+${content}`);
+      expect(result.diff).toContain("-before\n+after\n");
+      expect(result.diff).toContain("deleted file mode");
+      expect((await ws.run("npm test")).exitCode).toBe(0);
+    });
+
+    await executor.withWorkspace(spec(), async (ws) => {
+      await ws.install();
+      await expect(ws.applyEdits({ version: 1, edits: [{ op: "create", path: "src/escape/pwned", content: "x" }] }, policy))
+        .rejects.toMatchObject({ code: "apply_failed", message: expect.stringContaining("symlink") });
     });
     expect(orphans()).toEqual({ containers: "", volumes: "" });
   }, 300_000);
