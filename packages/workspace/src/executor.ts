@@ -3,7 +3,7 @@ import { validateEditPlan, type EditPlan, type EditPolicy, type FileEdit } from 
 import type { DockerCli, DockerRunResult } from "./docker-cli.js";
 import { APPLY_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, READ_SCRIPT, parseDiffOutput } from "./edits.js";
 import {
-  COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
+  BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
   isRepoFullName, isTaskBranch, isTaskId, type WorkspaceLimits
 } from "./policy.js";
@@ -95,6 +95,8 @@ export const CLONE_SCRIPT = [
   "git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo \"password=$JEV_GIT_TOKEN\"; }; f' \"$@\"",
   // Printed before any repository code runs: later diffs are pinned to this commit.
   `git -C ${WORKSPACE_DIR} rev-parse HEAD`,
+  // Trusted copy for the diff: nothing that runs later can reach this volume.
+  `cp -r ${WORKSPACE_DIR}/.git/objects ${BASE_DIR}/objects`,
   `chown -R ${CONTAINER_USER} ${WORKSPACE_DIR}`
 ].join("\n");
 
@@ -211,6 +213,7 @@ export class WorkspaceExecutor {
       "--pids-limit", String(this.limits.pidsLimit)
     ];
     await ws.docker(["volume", "create", ...labels, ws.volumeName]);
+    await ws.docker(["volume", "create", ...labels, ws.baseName]);
 
     const local = this.options.unsafeLocalCloneSourceForTests;
     const cloneUrl = local ? "file:///src" : `${this.baseUrl}/${spec.repoFullName}.git`;
@@ -219,7 +222,7 @@ export class WorkspaceExecutor {
       "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
       "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", TMPFS_SPEC,
       ...limitFlags, "-e", "HOME=/tmp",
-      "-v", `${ws.volumeName}:${WORKSPACE_DIR}`,
+      "-v", `${ws.volumeName}:${WORKSPACE_DIR}`, "-v", `${ws.baseName}:${BASE_DIR}`,
       ...(local ? ["-v", `${local.hostDir}:/src:ro`] : []),
       "--entrypoint", "sh", this.gitImage, "-c", local ? LOCAL_CLONE_SCRIPT : CLONE_SCRIPT, "sh",
       "clone", "--depth", "1", "--branch", spec.branch, "--", cloneUrl, WORKSPACE_DIR
@@ -252,6 +255,7 @@ export class Workspace {
   readonly id: string;
   readonly taskId: string;
   readonly volumeName: string;
+  readonly baseName: string;
   readonly containerName: string;
   readonly cloneName: string;
   readonly gitName: string;
@@ -273,6 +277,7 @@ export class Workspace {
     this.id = init.id;
     this.taskId = init.taskId;
     this.volumeName = `jev-ws-${init.id}`;
+    this.baseName = `jev-base-${init.id}`;
     this.containerName = `jev-ws-${init.id}`;
     this.cloneName = `jev-clone-${init.id}`;
     this.gitName = `jev-git-${init.id}`;
@@ -423,13 +428,17 @@ export class Workspace {
         throw new WorkspaceError("apply_failed", `edits could not be applied (${reason})`);
       }
 
+      const creates = edits.filter((edit) => edit.op === "create").map((edit) => edit.path);
       const output = await this.docker([
-        ...this.helperArgs(this.gitName, ":ro"), "--entrypoint", "sh", this.init.gitImage, "-c", DIFF_SCRIPT, "sh", baseSha
-      ]);
-      const { changed, diff } = parseDiffOutput(output.stdout);
+        ...this.helperArgs(this.gitName, ":ro"), "-i", "-v", `${this.baseName}:${BASE_DIR}:ro`,
+        "--entrypoint", "sh", this.init.gitImage, "-c", DIFF_SCRIPT, "sh", baseSha
+      ], { stdin: creates.map((path) => `${path}\0`).join("") });
+      const { changed, unignored, diff } = parseDiffOutput(output.stdout);
       const status = { create: "A", replace: "M", delete: "D" } as const;
       const expected = edits.map((edit) => `${status[edit.op]} ${edit.path}`).sort();
-      if (JSON.stringify([...changed].sort()) !== JSON.stringify(expected)) {
+      // Unignored must be exactly the created files: anything else is an untracked file outside the plan.
+      if (JSON.stringify([...changed].sort()) !== JSON.stringify(expected) ||
+        JSON.stringify([...unignored].sort()) !== JSON.stringify([...creates].sort())) {
         throw new WorkspaceError("diff_mismatch", `changed files differ from the plan (${changed.length} changed, ${expected.length} planned)`);
       }
       if (Buffer.byteLength(diff) > MAX_DIFF_BYTES) throw new WorkspaceError("diff_too_large", "the diff exceeds its limit");
@@ -540,7 +549,7 @@ export class Workspace {
     let ok = true;
     const steps: string[][] = [
       ["rm", "-f", this.cloneName, this.gitName, this.editName, this.containerName],
-      ["volume", "rm", "-f", this.volumeName]
+      ["volume", "rm", "-f", this.volumeName, this.baseName]
     ];
     for (const args of steps) {
       try {

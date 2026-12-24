@@ -76,6 +76,9 @@ interface Attempt { n: number; outcome: string; checks: Array<Pick<CommandRecord
 interface Green { plan: EditPlan; baseSha: string; checks: Attempt["checks"] }
 
 const failed = (record: CommandRecord) => record.exitCode !== 0 || record.timedOut;
+/** Command output can hold NUL or a character cut in half: jsonb rejects both and the run record would be lost. */
+const toJsonb = (value: unknown) => JSON.stringify(value, (_key, entry) =>
+  typeof entry === "string" ? entry.replace(/[\0\p{Surrogate}]/gu, "\uFFFD") : entry);
 /** Text of people or of the model placed in a title, body or commit: no mentions, links or markup. */
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}@#`<>\[\]]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
@@ -118,7 +121,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
 
     const save = () => pool.query(
       "UPDATE task_runs SET metadata = metadata || $2::jsonb WHERE id = $1 AND finished_at IS NULL",
-      [runId, JSON.stringify(trace)]
+      [runId, toJsonb(trace)]
     );
     const audit = (action: string, result: string, evidence: Record<string, unknown>) => pool.query(
       `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
@@ -327,7 +330,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
     if (scope) trace.cost = await developerRunCost(pool, scope.projectId, scope.taskId, handoffId);
     await pool.query(
       "UPDATE task_runs SET status = $2, finished_at = NOW(), metadata = metadata || $3::jsonb WHERE id = $1 AND finished_at IS NULL",
-      [runId, status, JSON.stringify(trace)]
+      [runId, status, toJsonb(trace)]
     );
     await audit("developer_run.finished", status === "SUCCEEDED" ? "SUCCESS" : "FAILED", {
       status, error: trace.error ?? null, actions: trace.actions, attempts: trace.attempts.length,

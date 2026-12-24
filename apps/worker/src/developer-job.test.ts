@@ -122,14 +122,14 @@ function fakeDocker(): FakeDockerCli {
     if (text.includes("--name jev-edit-")) { applied = JSON.parse(call.stdin!).edits; return {}; }
     if (text.includes("--name jev-git-")) {
       const letter: Record<string, string> = { create: "A", replace: "M", delete: "D" };
-      return { stdout: `${applied.map((e) => `${letter[e.op]}\0${e.path}\0`).join("")}\0diff --git a/x b/x\n` };
+      return { stdout: `${applied.map((e) => `${letter[e.op]}\0${e.path}\0`).join("")}\0${applied.filter((e) => e.op === "create").map((e) => `\0\0\0${e.path}\0`).join("")}END\0diff --git a/x b/x\n` };
     }
     return {};
   });
   fake.when(["inspect"], { stdout: "{}" });
   fake.when((args) => args[0] === "exec" && args.at(-1) === "test", () => {
     const exitCode = testExits.shift() ?? 0;
-    return { exitCode, stdout: exitCode ? "AssertionError: expected 2 to be 3" : "ok" };
+    return { exitCode, stdout: exitCode ? "AssertionError: expected 2 to be 3 \u0000" : "ok" };
   });
   return fake;
 }
@@ -305,10 +305,12 @@ describe("developer run", () => {
     const { run } = await queueAndRun(handoffId);
     expect(run.status).toBe("SUCCEEDED");
     expect(run.trace.attempts).toMatchObject([{ n: 1, outcome: "CHECKS_FAILED" }, { n: 2, outcome: "passed" }]);
+    // NUL in the command output does not lose the record.
+    expect(run.trace.attempts).toMatchObject([{ checks: [{ output: expect.stringContaining("expected 2 to be 3 \uFFFD") }] }, {}]);
     expect(prompts[1]!.prompt).toContain("AssertionError: expected 2 to be 3");
     expect([...blobs.values()]).toEqual(["export const sum = (a, b) => a + b;\n"]);
     expect(run.cost).toMatchObject({ calls: 2, chf: 0.021 });
-    expect(docker.callsMatching(["volume", "create"])).toHaveLength(2);
+    expect(docker.callsMatching(["volume", "create"])).toHaveLength(4); // workspace and base, per attempt
     expect(docker.callsMatching(["volume", "rm"])).toHaveLength(2);
   });
 

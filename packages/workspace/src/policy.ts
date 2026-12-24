@@ -35,6 +35,8 @@ export interface WorkspaceLimits {
 /** Unprivileged uid:gid inside the containers. */
 export const CONTAINER_USER = "1000:1000";
 export const WORKSPACE_DIR = "/workspace";
+/** Volume with the objects of the clone: written by the clone helper, read by the diff helper, nobody else. */
+export const BASE_DIR = "/base";
 export const TMPFS_SPEC = "/tmp:rw,noexec,nosuid,size=256m";
 export const LABEL_WORKSPACE = "jev.workspace";
 export const LABEL_TASK = "jev.task";

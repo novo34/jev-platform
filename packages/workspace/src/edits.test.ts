@@ -10,7 +10,9 @@ const SHA = "a".repeat(40);
 const policy: EditPolicy = { authorizedResources: ["src"], riskClass: "R1" };
 const content = "\"q\" 'q' $(id) `id` ${HOME} ñ\n";
 const plan: EditPlan = { version: 1, edits: [{ op: "create", path: "src/$(id).txt", content }, { op: "delete", path: "src/old" }] };
-const diffOutput = "A\0src/$(id).txt\0D\0src/old\0\0diff --git a/x b/x\n";
+const names = "A\0src/$(id).txt\0D\0src/old\0\0";
+const checked = "\0\0\0src/$(id).txt\0.gitignore\x001\0node_modules/\0node_modules/\0END\0";
+const diffOutput = `${names}${checked}diff --git a/x b/x\n`;
 
 async function installed(diff = diffOutput, sha = SHA) {
   const fake = new FakeDockerCli();
@@ -39,6 +41,10 @@ describe("applyEdits", () => {
     expect(JSON.parse(apply.stdin!)).toEqual({ edits: plan.edits });
     expect(JSON.stringify(fake.calls.map((c) => c.args))).not.toContain("$(id)");
     // stray processes are killed before anything is written
+    // the diff reads the trusted objects and gets the created paths on stdin
+    const diffCall = fake.callsMatching(["run", "--rm", "--name", "jev-git-abc123"])[0]!;
+    expect(diffCall.args.join(" ")).toContain("-v jev-base-abc123:/base:ro");
+    expect(diffCall.stdin).toBe("src/$(id).txt\0");
     const order = fake.calls.map((c) => c.args[0] === "restart" ? "restart" : c.args[3]);
     expect(order.indexOf("restart")).toBeLessThan(order.indexOf("jev-edit-abc123"));
     expect(fake.callsMatching(["volume", "rm"])).toHaveLength(0);
@@ -58,9 +64,11 @@ describe("applyEdits", () => {
 
   it.each([
     ["an extra file", `M\0package-lock.json\0${diffOutput}`, "diff_mismatch"],
-    ["a missing file", "D\0src/old\0\0d", "diff_mismatch"],
-    ["another status", "M\0src/$(id).txt\0D\0src/old\0\0d", "diff_mismatch"],
-    ["truncated output", "old\0\0d", "diff_mismatch"],
+    ["a missing file", `D\0src/old\0\0${checked}d`, "diff_mismatch"],
+    ["another status", `M\0src/$(id).txt\0D\0src/old\0\0${checked}d`, "diff_mismatch"],
+    ["an untracked file no base rule ignores", `${names}\0\0\0planted\0${checked}d`, "diff_mismatch"],
+    ["a created file that is ignored", `${names}.gitignore\x001\0*.txt\0src/$(id).txt\0END\0d`, "diff_mismatch"],
+    ["truncated output", `old\0\0${checked}d`, "diff_mismatch"],
     ["a huge diff", diffOutput + "x".repeat(1_000_001), "diff_too_large"]
   ])("destroys the workspace on %s", async (_name, diff, code) => {
     const { fake, ws } = await installed(diff);
@@ -81,7 +89,7 @@ describe("applyEdits", () => {
   });
 
   it("reads an empty change list", () => {
-    expect(parseDiffOutput("\0")).toEqual({ changed: [], diff: "" });
+    expect(parseDiffOutput("\0END\0")).toEqual({ changed: [], unignored: [], diff: "" });
   });
 });
 

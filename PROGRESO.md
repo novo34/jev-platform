@@ -30,7 +30,7 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-042 está DONE en Foundation (0cca18a) y NEXT_TASK da PLT-014. Sus tres piezas (plan de edición, commit atómico y ejecutor) están reunidas en la rama feat/plt-014-3-ejecutor: revisión independiente, publicar la PR que corresponda, comprobar el CI y la revisión de su SHA y fusionar si procede; aplicar las migraciones 0036 y 0037 y ambos permisos antes que el código. Después, con autorización del operador por el gasto, prueba real de una tarea R0/R1 en un host dedicado con Docker (docs/DEVELOPER_RUNNER.md), con presupuesto CHF fijado. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, lector y escritura de GitHub del ejecutor sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-042 está DONE en Foundation (0cca18a) y NEXT_TASK da PLT-014. Las piezas 1 (plan de edición, PR #69, 8308023) y 2 (commit atómico, PR #68, 88e4ec7) están fusionadas; la 3 (ejecutor) está en la rama feat/plt-014-3-ejecutor: publicar su PR, comprobar el CI y la revisión de su SHA y fusionar si procede; aplicar las migraciones 0036 y 0037 y ambos permisos antes que el código. Después, con autorización del operador por el gasto, prueba real de una tarea R0/R1 en un host dedicado con Docker (docs/DEVELOPER_RUNNER.md), con presupuesto CHF fijado. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, lector y escritura de GitHub del ejecutor sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -65,6 +65,9 @@ reúne las piezas 1 y 2), 2026-12-24.
   `JEV_DOCKER_TESTS=1` (incluye un run completo con Docker real y repositorio local), typecheck, build,
   `smoke:restricted-runtime` sobre PostgreSQL 16 desechable (37 migraciones), `git diff --check` y
   `check-progress.py --base` correctos.
+- Integración con las PR #68 y #69 (revisión del coordinador): la salida de un comando con un carácter nulo hacía
+  fallar el guardado del run; se sustituye antes de escribir, con prueba que falla sin el arreglo. Repetido tras
+  combinar: worker 74/74 y workspace 89/89 con Docker real, typecheck y build correctos.
 - No comprobado: proveedor real, GitHub real, CI, Linux como anfitrión, `npm run test` global, revisión
   independiente ni staging. `docker-compose.staging.yml` no cambia y el ejecutor queda desactivado.
 - Criterios de PLT-014: implementados y probados con simulados; ninguno cumplido todavía, falta la prueba real
@@ -94,12 +97,26 @@ PLT-014 pieza 1, plan de edición validado y su aplicación en el workspace (ram
 - No comprobado: CI, Linux como anfitrión, `npm run test` global, revisión independiente, ningún proveedor,
   GitHub real ni staging. `server.ts` no cambia y `WORKSPACE_RUN` sigue sin registrar.
 - Límites: los archivos que invocan los scripts de instalación o de CI (además de los manifiestos) se pueden
-  editar; aquí se ejecutan sin red, pero no en una CI posterior. Una dependencia maliciosa puede alterar
-  `.git` durante `npm ci`; la publicación debe tomar el contenido del plan, no del volumen. El diff se sanea y
-  su límite es 1 000 000 bytes.
+  editar; aquí se ejecutan sin red, pero no en una CI posterior. El diff se sanea y su límite es
+  1 000 000 bytes. La publicación debe tomar el contenido del plan, no del volumen. Los repositorios con
+  submódulos se rechazan, igual que un directorio sin seguimiento que las reglas base no ignoran aunque sí
+  ignoren todo su contenido. `git status|diff|log` siguen leyendo el `.git` del workspace: son informativos y
+  ninguna decisión depende de ellos.
 - Higiene: sin dependencias externas nuevas, secretos ni llamadas a proveedores; no quedan contenedores ni
   volúmenes `jev.workspace` y el PostgreSQL de pruebas se borró.
-- Siguiente acción: revisión independiente, PR, CI y revisión de su SHA.
+- Hallazgo de Codex en la [PR #69](https://github.com/novo34/jev-platform/pull/69#discussion_r5048444519)
+  (sobre `9ab9a6b`, válido): la verificación confiaba en `/workspace/.git`, que los scripts de instalación
+  pueden reescribir (filtro `clean` en la configuración e `info/attributes`, `info/exclude`, `.gitignore`
+  añadido u objetos alterados), y un cambio fuera del plan pasaba inadvertido. Corregido: los objetos del clon
+  se copian a un volumen `jev-base-<id>` que el contenedor de la tarea nunca monta (más simple que
+  verificarlos con `git fsck`); el diff usa un git dir nuevo, sin configuración global ni de sistema, con los
+  atributos y los `.gitignore` del commit base.
+- Validaciones de la corrección, sobre `af6aca8` más estos cambios (Docker 29.1.2): workspace 87/87 con
+  `JEV_DOCKER_TESTS=1`, worker 55/55, `npm run typecheck`, `npm run build`, `git diff --check` y
+  `check-progress.py --base 88e4ec7` correctos. Los cinco ataques de la prueba con Docker real dan
+  `diff_mismatch`; con la versión anterior del código los cinco se aplicaban sin error. No comprobado: CI ni
+  revisión del nuevo SHA.
+- Siguiente acción: publicar la corrección en la PR #69 y comprobar su CI y la revisión de su SHA.
 
 PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2-commit-atomico`, sobre
 `2d68992`), 2026-12-24.
