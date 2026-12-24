@@ -85,7 +85,7 @@ Sesión de PLT-041 PR 3 (2026-12-24, rama `feat/plt-041-3-servicio`): `Execution
 ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). El handoff exige que el
 ContextPack sea la última versión de la tarea (`STALE_CONTEXT`, 409), que su IntentBrief y AcceptanceContract sigan vigentes y que el brief no esté bloqueado. Operador: PLT-041 autorizada.
 
-- Validaciones en local con PostgreSQL real, sobre `origin/main` `4e3b8fb`: `npm run typecheck` y `npm run build` con salida 0; `execution-plan` 87/87 y
+- Validaciones en local con PostgreSQL real, sobre `origin/main` `4e3b8fb`: `npm run typecheck` y `npm run build` con salida 0; `execution-plan` 88/88 y
   `api` 85/85; `check-progress.py --base` y `git diff --check` sin errores. Antes de combinar `main`
   pasaron también `db` 37 y `work-orders` 158.
 - No comprobado: imágenes Docker, smoke de runtime restringido, prueba de navegador, `npm run dev`,

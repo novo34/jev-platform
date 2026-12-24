@@ -320,6 +320,21 @@ describe("ExecutionPlanService as the restricted role", () => {
     expect(stored.rounds + pack.rendered).not.toContain("ghp_");
   });
 
+  it("blocks when a required source answers only with unusable items, whatever their class", async () => {
+    let attempts = 0;
+    const specs: ContextSource = {
+      query: "repository_specs", required: true,
+      fetch: async () => {
+        attempts += 1;
+        return [{ item: "SPEC.md", classification: "USEFUL", content: `ghp_${"a".repeat(36)}`, provenance: "repo:SPEC.md@abc" }];
+      }
+    };
+    const { taskId } = await makeTask();
+    const pack = await new ExecutionPlanService(runtime, { contextSources: [specs] }).buildContextPack(dev, projectA, taskId);
+    expect(pack).toMatchObject({ status: "BLOCKED", blockReason: "REQUIRED_MISSING: repository_specs" });
+    expect(attempts).toBe(1);
+  });
+
   it("fails closed without a brief or while it needs clarification", async () => {
     for (const [intent, code] of [
       [null, "INTENT_REQUIRED"], [{ clarification_required: true }, "INTENT_NEEDS_CLARIFICATION"]
