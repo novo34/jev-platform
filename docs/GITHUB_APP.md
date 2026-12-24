@@ -74,6 +74,7 @@ production/staging branch targets are rejected.
 | GITHUB_READ_REPOSITORY | {} | project:read |
 | GITHUB_CREATE_BRANCH | {taskId} | project:write |
 | GITHUB_WRITE_FILE | {taskId,path,content,message,previousBlobSha?} | project:write |
+| GITHUB_COMMIT_FILES | {taskId,expectedHeadSha,message,files} | project:write |
 | GITHUB_CREATE_PR | {taskId,title,body} | project:write |
 | GITHUB_READ_PR | {number} | project:read |
 | GITHUB_READ_CHECKS | {sha} | project:read |
@@ -110,6 +111,37 @@ optimistic concurrency for replacement. PR targets come from the registered
 production branch. The App is not granted permission to create repositories,
 administer settings or modify workflow files requiring the Workflows permission.
 
+### Atomic multi-file commit (PLT-014)
+
+GITHUB_COMMIT_FILES publishes several changes as one commit (Git Data API: blobs,
+tree over base_tree, commit, ref update with `force: false`) with a single-repository
+`contents: write` token. Same authorization, RUNNING task, derived branch, ledger and
+audit as GITHUB_WRITE_FILE. Each entry of `files` is `{path,content}` (create or
+replace, UTF-8) or `{path,delete:true}`. At most 100 entries, 1,000,000 content bytes
+in total, message up to 4096 characters; the HTTP body limit of /control/commands
+still applies.
+
+- `expectedHeadSha` is the current branch head (the `object.sha` returned by
+  GITHUB_CREATE_BRANCH or the `commit.sha` of the previous write). A different head is
+  GITHUB_CONFLICT and nothing is published. A branch GitHub reports as protected is
+  refused.
+- Paths are refused when they contain `.git` (or `git~N`), `.`, `..`, empty segments,
+  segments ending in a dot or space, backslashes, control or invisible characters, lie
+  under `.github/workflows`, `.github/actions`, repeat, or differ only by case (against each other or the
+  repository). Symlinks, submodules and directories cannot be replaced or deleted, and
+  deleting a missing file is a conflict.
+- New files use mode 100644; an existing 100755 file keeps it.
+- The response, ledger result and success audit carry
+  `{commit:{sha},branch,expectedHeadSha,files:[{path,bytes|deleted}]}`; never content.
+  These commits count as controlled commits and writers for the merge policy.
+- The commit message gets a `JEV-Operation: <hash>` trailer. Only the ref update can
+  leave an uncertain outcome: an earlier failure is FAILED and retryable. Replaying a
+  PENDING or UNKNOWN command with identical input succeeds only if the branch head is
+  that command's commit (same parent, tree and message), without publishing again.
+  Otherwise it stays as it was and returns a conflict; follow the reconciliation
+  procedure below, or issue a new command against the current head. Migration 0036
+  allows UNKNOWN to SUCCESS for this action only.
+
 ### Repository context (PLT-041)
 
 Building a ContextPack reads `AGENTS.md` and `docs/product-specs/SPEC.md` of every
@@ -127,7 +159,8 @@ The operation ledger binds organization + commandId to actor, repository, task,
 action and a canonical input hash. Reservation and authorization audit are atomic.
 SUCCESS returns the persisted result without repeating a write. Definitive denials
 or pre-send failures are FAILED and may be explicitly retried with the same input.
-PENDING or UNKNOWN never trigger an automatic retry. A timeout, connection loss,
+PENDING or UNKNOWN never trigger an automatic retry (GITHUB_COMMIT_FILES may only
+adopt a commit it already published, see above). A timeout, connection loss,
 or malformed response after a possible mutation requires reconciliation first.
 
 For UNKNOWN/PENDING, inspect the exact repository branch/file blob/PR/merge and
@@ -159,7 +192,7 @@ A persisted non-stale human JEV approval must match the same task, commit and PR
 The final current role must still be ADMIN. GitHub receives the approved SHA and
 squash method without any bypass flags; external branch protections still apply.
 
-Every PR commit must match a SUCCESS GITHUB_WRITE_FILE commit recorded for the
+Every PR commit must match a SUCCESS GITHUB_WRITE_FILE or GITHUB_COMMIT_FILES commit recorded for the
 same tenant/project/repository/task. Unrecorded direct pushes and PRs reaching
 GitHub's 250-commit listing limit fail closed. Human writers are taken from the
 ledger, not inferred from the App bot's PR authorship.

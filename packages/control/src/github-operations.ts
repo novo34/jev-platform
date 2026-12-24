@@ -13,13 +13,18 @@ const taskPayload = z.object({ taskId: z.uuid() }).strict();
 const pullPayload = z.object({ number }).strict();
 const filePayload = taskPayload.extend({ path: z.string().min(1).max(1024), content: z.string().max(1_000_000),
   message: z.string().min(1).max(4096), previousBlobSha: sha.optional() }).strict();
+const commitPayload = taskPayload.extend({ expectedHeadSha: sha, message: z.string().min(1).max(4096),
+  files: z.array(z.union([
+    z.object({ path: z.string().min(1).max(1024), content: z.string().max(1_000_000) }).strict(),
+    z.object({ path: z.string().min(1).max(1024), delete: z.literal(true) }).strict()
+  ])).min(1).max(100) }).strict();
 const prPayload = taskPayload.extend({ title: z.string().min(1).max(256), body: z.string().max(65_536) }).strict();
 const mergePayload = taskPayload.extend({ number, approvedSha: sha }).strict();
 const integratePayload = taskPayload.extend({ headSha: sha }).strict();
 /** Branches that can never be a staging integration target, whatever the repository row says. */
 const protectedTargets = ["main", "master", "production", "prod"];
 
-const writes = new Set<string>(["GITHUB_CREATE_BRANCH", "GITHUB_WRITE_FILE", "GITHUB_CREATE_PR", "GITHUB_MERGE_PR", "GITHUB_INTEGRATE_STAGING"]);
+const writes = new Set<string>(["GITHUB_CREATE_BRANCH", "GITHUB_WRITE_FILE", "GITHUB_COMMIT_FILES", "GITHUB_CREATE_PR", "GITHUB_MERGE_PR", "GITHUB_INTEGRATE_STAGING"]);
 const requiredChecks = z.array(z.object({ name: z.string().min(1), appId: number }).strict()).min(1);
 const mergePolicySchema = z.union([
   z.object({ approvalMode: z.literal("independent").optional(),
@@ -141,6 +146,7 @@ export class GitHubOperations {
       }
     }
     const payload = command.action === "GITHUB_WRITE_FILE" ? parse(filePayload, command.payload) :
+      command.action === "GITHUB_COMMIT_FILES" ? parse(commitPayload, command.payload) :
       command.action === "GITHUB_CREATE_PR" ? parse(prPayload, command.payload) :
       command.action === "GITHUB_MERGE_PR" ? parse(mergePayload, command.payload) :
       command.action === "GITHUB_INTEGRATE_STAGING" ? parse(integratePayload, command.payload) : parse(taskPayload, command.payload);
@@ -150,6 +156,7 @@ export class GitHubOperations {
     const db = await this.pool.connect();
     let sent = false;
     let ownedReservation = false;
+    let reconcile = false;
     try {
       await db.query("BEGIN");
       const reserved = await db.query(
@@ -164,17 +171,21 @@ export class GitHubOperations {
           [context.actor.organizationId, command.commandId])).rows[0];
         if (old?.actor_id !== context.actor.id || old.request_hash !== fingerprint) throw new GitHubError("GITHUB_CONFLICT");
         if (old.status === "SUCCESS") { await db.query("ROLLBACK"); return old.result; }
-        if (old.status !== "FAILED") throw new GitHubError("GITHUB_CONFLICT");
-        const retried = await db.query(
-          "UPDATE github_operations SET status='PENDING',result=NULL WHERE organization_id=$1 AND command_id=$2 AND status='FAILED' RETURNING command_id",
-          [context.actor.organizationId, command.commandId]);
-        if (retried.rowCount !== 1) throw new GitHubError("GITHUB_CONFLICT");
+        if (old.status === "FAILED") {
+          const retried = await db.query(
+            "UPDATE github_operations SET status='PENDING',result=NULL WHERE organization_id=$1 AND command_id=$2 AND status='FAILED' RETURNING command_id",
+            [context.actor.organizationId, command.commandId]);
+          if (retried.rowCount !== 1) throw new GitHubError("GITHUB_CONFLICT");
+        } else if (command.action === "GITHUB_COMMIT_FILES") {
+          // PENDING/UNKNOWN: only adopt a commit this command already published; never publish again.
+          reconcile = true;
+        } else throw new GitHubError("GITHUB_CONFLICT");
       }
       await recordAudit(db, context, { ...command, action: "GITHUB_OPERATION_AUTHORIZED" }, "SUCCESS", {
         requestedAction: command.action, taskId: payload.taskId
       });
       await db.query("COMMIT");
-      ownedReservation = true;
+      ownedReservation = !reconcile;
       await db.query("BEGIN");
       await db.query("SELECT jev_lock_project_scope($1::uuid)", [command.projectId]);
       await lockActorAuthorization(db, context.actor.id, command.projectId);
@@ -182,6 +193,13 @@ export class GitHubOperations {
       const lockedScope = await this.scope(db, command, context);
       if (JSON.stringify(lockedScope) !== JSON.stringify(scope)) throw new GitHubError("GITHUB_CONFLICT");
       const branch = await this.task(db, command, scope, payload.taskId, requiredStatus);
+      if (reconcile) {
+        // The original request may have finished while this one waited for the project lock.
+        const current = (await db.query("SELECT status,result FROM github_operations WHERE organization_id=$1 AND command_id=$2",
+          [context.actor.organizationId, command.commandId])).rows[0];
+        if (current.status === "SUCCESS") { await db.query("ROLLBACK"); return current.result; }
+        if (current.status === "FAILED") throw new GitHubError("GITHUB_CONFLICT");
+      }
       let verifyBeforeMerge: (() => void) | undefined;
       const beforeSend = async () => {
         const current = await this.activeActor(db, context, command.projectId, permission);
@@ -199,6 +217,16 @@ export class GitHubOperations {
           const input = parse(filePayload, payload);
           const written = await this.app.writeFile(scope, { ...input, branch }, beforeSend);
           result = { commit: { sha: parse(sha, written.commit?.sha) }, branch }; break;
+        }
+        case "GITHUB_COMMIT_FILES": {
+          const input = parse(commitPayload, payload);
+          const operationId = createHash("sha256")
+            .update(JSON.stringify([context.actor.organizationId, command.commandId, fingerprint])).digest("hex");
+          const commit = await this.app.commitFiles(scope, { ...input, branch, operationId, publish: !reconcile }, beforeSend);
+          // Paths, sizes and SHAs only: this is what reaches the ledger and the audit trail.
+          result = { commit, branch, expectedHeadSha: input.expectedHeadSha, files: input.files.map((file) =>
+            "delete" in file ? { path: file.path, deleted: true } : { path: file.path, bytes: Buffer.byteLength(file.content) }) };
+          break;
         }
         case "GITHUB_CREATE_PR": {
           const input = parse(prPayload, payload);
@@ -224,7 +252,8 @@ export class GitHubOperations {
       }
       await db.query("UPDATE github_operations SET status='SUCCESS',result=$3::jsonb WHERE organization_id=$1 AND command_id=$2",
         [context.actor.organizationId, command.commandId, JSON.stringify(result)]);
-      await recordAudit(db, context, command, "SUCCESS", { taskId: payload.taskId });
+      await recordAudit(db, context, command, "SUCCESS", { taskId: payload.taskId,
+        ...(command.action === "GITHUB_COMMIT_FILES" ? result as object : {}) });
       await db.query("COMMIT");
       return result;
     } catch (error) {
@@ -334,7 +363,7 @@ export class GitHubOperations {
       `SELECT DISTINCT o.actor_id,i.github_user_id FROM github_operations o
         LEFT JOIN github_user_identities i ON i.organization_id=o.organization_id AND i.user_id=o.actor_id
         WHERE o.organization_id=$1 AND o.project_id=$2 AND o.repository_id=$3 AND o.task_id=$4
-          AND o.action IN ('GITHUB_CREATE_BRANCH','GITHUB_WRITE_FILE','GITHUB_CREATE_PR')
+          AND o.action IN ('GITHUB_CREATE_BRANCH','GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES','GITHUB_CREATE_PR')
           AND o.status IN ('PENDING','SUCCESS','UNKNOWN')`,
       [context.actor.organizationId, command.projectId, scope.repositoryKey, input.taskId]);
     if (!writers.rowCount || writers.rows.some((row) => !row.github_user_id)) throw new GitHubError("GITHUB_FORBIDDEN");
@@ -345,7 +374,7 @@ export class GitHubOperations {
     const recorded = await db.query(
       `SELECT result->'commit'->>'sha' AS sha FROM github_operations
         WHERE organization_id=$1 AND project_id=$2 AND repository_id=$3 AND task_id=$4
-          AND action='GITHUB_WRITE_FILE' AND status='SUCCESS'`,
+          AND action IN ('GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES') AND status='SUCCESS'`,
       [context.actor.organizationId, command.projectId, scope.repositoryKey, input.taskId]);
     const controlledCommits = new Set(recorded.rows.map(row => row.sha));
     if (commits.data.some(commit => !controlledCommits.has(commit.sha))) throw new GitHubError("GITHUB_FORBIDDEN");

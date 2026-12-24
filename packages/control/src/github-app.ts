@@ -83,7 +83,41 @@ export type GitHubFileRead =
   | { status: "absent" | "too-large" | "unsupported" };
 
 const gitSha = z.string().regex(/^[a-f0-9]{40}$/);
-const publicTree = z.object({ tree: z.array(z.object({ path: z.string(), mode: z.string(), type: z.string(), sha: gitSha })) });
+const publicTree = z.object({ truncated: z.boolean().optional(),
+  tree: z.array(z.object({ path: z.string(), mode: z.string(), type: z.string(), sha: gitSha })) });
+const publicCommit = z.object({ message: z.string(), tree: z.object({ sha: gitSha }), parents: z.array(z.object({ sha: gitSha })) });
+const createdObject = z.object({ sha: gitSha });
+
+export type GitHubFileChange = { path: string; content: string } | { path: string; delete: true };
+
+/** Names that a case- and normalization-insensitive checkout would treat as one. */
+const foldName = (name: string) => name.normalize("NFC").toLowerCase();
+
+function assertFileChanges(files: readonly GitHubFileChange[]): void {
+  const spelling = new Map<string, string>(), leaves = new Set<string>(), directories = new Set<string>();
+  let bytes = 0;
+  for (const file of files) {
+    const parts = file.path.split("/"), folded = foldName(file.path);
+    // Stricter than writeFile: also Windows/HFS aliases of .git, invisible characters and code that CI runs.
+    if (file.path.length > 1024 || /[\\\x00-\x1f\x7f]|[\p{Cf}\p{Cs}]/u.test(file.path) ||
+        parts.some((part) => !part || /[. ]$/.test(part) || /^(\.git|git~\d+)$/i.test(part)) ||
+        folded === ".github" || /^\.github\/(workflows|actions)(\/|$)/.test(folded)) {
+      throw new GitHubError("GITHUB_INVALID_REQUEST");
+    }
+    for (let end = 1; end <= parts.length; end++) {
+      const prefix = parts.slice(0, end).join("/"), key = foldName(prefix);
+      if ((spelling.get(key) ?? prefix) !== prefix) throw new GitHubError("GITHUB_INVALID_REQUEST");
+      spelling.set(key, prefix);
+      if (end < parts.length) directories.add(key);
+    }
+    if (leaves.has(folded)) throw new GitHubError("GITHUB_INVALID_REQUEST");
+    leaves.add(folded);
+    if ("content" in file) bytes += Buffer.byteLength(file.content);
+  }
+  if (!files.length || files.length > 100 || bytes > 1_000_000 || [...leaves].some((leaf) => directories.has(leaf))) {
+    throw new GitHubError("GITHUB_INVALID_REQUEST");
+  }
+}
 
 export function assertGitHubRepositoryName(fullName: string): void {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_.-]+$/.test(fullName) ||
@@ -331,6 +365,93 @@ export class GitHubAppClient {
         content: Buffer.from(input.content).toString("base64"),
         ...(input.previousBlobSha ? { sha: input.previousBlobSha } : {})
       }, beforeSend);
+  }
+
+  /**
+   * One commit for several files through the Git Data API. Blobs, tree and commit are unreachable
+   * until the final non-force ref update, so `beforeSend` guards only that call. A branch head that
+   * already is this operation's commit (parent, tree and marked message) is returned as success.
+   * `publish: false` only looks for that commit and never moves the ref.
+   */
+  async commitFiles(scope: GitHubRepositoryScope, input: {
+    branch: string; expectedHeadSha: string; message: string; operationId: string;
+    files: readonly GitHubFileChange[]; publish: boolean;
+  }, beforeSend?: () => Promise<void>): Promise<{ sha: string }> {
+    assertTaskBranch(input.branch);
+    assertSha(input.expectedHeadSha);
+    if (!input.message.trim() || input.message.length > 4096) throw new GitHubError("GITHUB_INVALID_REQUEST");
+    assertFileChanges(input.files);
+    const repository = repositoryPath(scope);
+    const token = await this.token(scope, { contents: "write" });
+    const get = async <T>(schema: z.ZodType<T>, path: string) =>
+      publicResponse(schema, await this.request(`${repository}${path}`, token));
+    const post = async (path: string, body: unknown) =>
+      publicResponse(createdObject, await this.request(`${repository}${path}`, token, "POST", body)).sha;
+
+    const branch = await get(z.object({ protected: z.boolean(), commit: z.object({ sha: gitSha }) }),
+      `/branches/${encodeURIComponent(input.branch)}`);
+    if (branch.protected) throw new GitHubError("GITHUB_FORBIDDEN");
+    const head = branch.commit.sha;
+    const message = `${input.message.trimEnd()}\n\nJEV-Operation: ${input.operationId}`;
+    let published: z.infer<typeof publicCommit> | undefined;
+    if (head !== input.expectedHeadSha) {
+      published = await get(publicCommit, `/git/commits/${head}`);
+      if (published.parents.length !== 1 || published.parents[0].sha !== input.expectedHeadSha ||
+          published.message.trimEnd() !== message) throw new GitHubError("GITHUB_CONFLICT");
+    } else if (!input.publish) throw new GitHubError("GITHUB_CONFLICT");
+
+    const baseTree = (await get(publicCommit, `/git/commits/${input.expectedHeadSha}`)).tree.sha;
+    const trees = new Map<string, z.infer<typeof publicTree>["tree"]>();
+    const entries = async (sha: string) => {
+      let found = trees.get(sha);
+      if (!found) {
+        const tree = await get(publicTree, `/git/trees/${sha}`);
+        if (tree.truncated) throw new GitHubError("GITHUB_FORBIDDEN");
+        trees.set(sha, found = tree.tree);
+      }
+      return found;
+    };
+    /** Mode of the regular file at `path` in the parent commit; undefined when the path is new. */
+    const existingMode = async (path: string): Promise<string | undefined> => {
+      const parts = path.split("/");
+      let tree = baseTree;
+      for (const [index, part] of parts.entries()) {
+        const matches = (await entries(tree)).filter((entry) => foldName(entry.path) === foldName(part));
+        if (!matches.length) return undefined;
+        const entry = matches.find((candidate) => candidate.path === part);
+        const last = index === parts.length - 1;
+        // Case collision, symlink, submodule or file/directory clash.
+        if (!entry || matches.length > 1 || (last ? !["100644", "100755"].includes(entry.mode) : entry.type !== "tree")) {
+          throw new GitHubError("GITHUB_CONFLICT");
+        }
+        if (last) return entry.mode;
+        tree = entry.sha;
+      }
+      return undefined;
+    };
+    const modes: Array<string | undefined> = [];
+    for (const file of input.files) {
+      const mode = await existingMode(file.path);
+      if ("delete" in file && !mode) throw new GitHubError("GITHUB_CONFLICT");
+      modes.push(mode);
+    }
+    const changes = [];
+    for (const [index, file] of input.files.entries()) {
+      const sha = "delete" in file ? null
+        : await post("/git/blobs", { content: Buffer.from(file.content).toString("base64"), encoding: "base64" });
+      changes.push({ path: file.path, mode: modes[index] ?? "100644", type: "blob", sha });
+    }
+    const tree = await post("/git/trees", { base_tree: baseTree, tree: changes });
+    if (published) {
+      if (published.tree.sha !== tree) throw new GitHubError("GITHUB_CONFLICT");
+      return { sha: head };
+    }
+    const sha = await post("/git/commits", { message, tree, parents: [input.expectedHeadSha] });
+    const updated = publicResponse(z.object({ object: createdObject }), await this.request(
+      `${repository}/git/refs/heads/${input.branch.split("/").map(encodeURIComponent).join("/")}`,
+      token, "PATCH", { sha, force: false }, beforeSend));
+    if (updated.object.sha !== sha) throw new GitHubError("GITHUB_UNAVAILABLE");
+    return { sha };
   }
 
   async createPullRequest(scope: GitHubRepositoryScope, input: {

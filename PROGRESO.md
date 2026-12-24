@@ -73,6 +73,23 @@ PLT-014 pieza 1, plan de edición validado y su aplicación en el workspace (ram
   volúmenes `jev.workspace` y el PostgreSQL de pruebas se borró.
 - Siguiente acción: revisión independiente, PR, CI y revisión de su SHA.
 
+PLT-014, pieza 2, publicación atómica de varios archivos (rama `feat/plt-014-2-commit-atomico`, sobre
+`2d68992`), 2026-12-24.
+
+- Cambio: acción `GITHUB_COMMIT_FILES` (Git Data API, ref sin force, head esperado obligatorio) y migración
+  `0036_github_commit_files_action.sql`. La política de merge admite sus commits y cuenta a su autor como
+  escritor. Detalle en `docs/GITHUB_APP.md`.
+- Decisiones: solo la actualización de la ref puede quedar `UNKNOWN`; el reintento del mismo comando solo
+  adopta su propio commit (padre, tree y marca) y no vuelve a publicar. `UNKNOWN` a `SUCCESS` se permite
+  únicamente para esta acción. Se rechazan `.github/workflows` y `.github/actions`.
+- Validaciones (local, GitHub simulado): control 181/181 y 25/25, api 102/102, db 41/41; typecheck, build,
+  `smoke:restricted-runtime` (36 migraciones) y `git diff --check` correctos.
+- No comprobado: GitHub real, CI, Linux, `npm run test` global, revisión independiente ni staging. Ningún
+  ejecutor usa todavía la acción.
+- Higiene: sin dependencias nuevas, secretos ni llamadas externas; contenedor del smoke detenido.
+- Bloqueos: ninguno para publicar. Un `UNKNOWN` cuya rama ya avanzó exige reconciliación manual.
+- Siguiente acción: revisión de la PR, CI de su SHA y fusión; la `0036` se aplica antes que el código nuevo.
+
 Sesión de PLT-042, composición de capacidades y contratos de harness (rama `feat/plt-042-1-capacidades`, sobre
 `b01a043`), 2026-12-24.
 
@@ -124,7 +141,6 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 `origin/main`, con la PR 5/6 fusionada en la [PR #45](https://github.com/novo34/jev-platform/pull/45), `7133ea4`): harness de aceptación de la caché `npm run accept:cache -w @jev/api`
 (`apps/api/src/acceptance-cache.ts` y `cache-acceptance.ts`), dry-run por defecto, guardas de gasto y no reintento, con pruebas sin red ni claves y la guía
 [PLT-052-CACHE-ACCEPTANCE.md](docs/PLT-052-CACHE-ACCEPTANCE.md). La PR 6/6 no hizo llamadas reales; las pruebas pagadas posteriores se registran en Pruebas y evidencias (OpenAI y Anthropic, PASS). PLT-052 sigue sin marcarse DONE por decisión del operador.
-
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
@@ -444,7 +460,6 @@ El 17 de noviembre de 2026 el operador decidió para PLT-011 (ver [diseño](docs
 El 17 de noviembre de 2026 el operador decidió para PLT-012 (ver [diseño](docs/architecture/PLT-012-PERMANENT-STAGING.md)): (1) alcance por fases: primero el motor probado en CI con un Dokploy simulado y después, como paso aparte aprobado (R4), el staging real del primer caso (proyecto de prueba mínimo `novo34/jev-staging-demo`, decisión posterior del operador; Espacore queda para después), con cuya evidencia se cierra PLT-012; (2) proveedor: API de Dokploy detrás del contrato neutral de FND-026, con la API exacta verificada contra la instancia antes del paso real; (3) un contenedor PostgreSQL propio por proyecto con volumen propio y roles owner/runtime separados, sin credenciales ni datos de producción; (4) nueva operación GitHub controlada que integra la rama de la tarea en `staging_branch` con las guardas de PLT-010. Los valores por defecto (dominio, API key cifrada, migraciones con copia previa, seeds sintéticos, E2E mínimo) quedan pendientes de confirmar antes del paso real.
 
 El 17 de noviembre de 2026 el operador autorizó cerrar PLT-012 en Platform y decidió que el job `STAGING_DEPLOY` quede sin registrar en el worker hasta una tarea posterior (opción 1). El 18 de noviembre de 2026 el operador aprobó el diseño de PLT-052 ([documento](docs/architecture/PLT-052-PROMPT-CACHING.md)); la implementación se autoriza PR a PR (R3). La PR 1/6 está fusionada en la PR #41 (`25b2add`) y la PR 2/6 (usage, precios y migración 0029) está fusionada en la PR #42 (`5e8caef`); la PR 3/6 (interruptor y fallo seguro) la autorizó el operador el 2026-11-18; la PR 4/6 está pendiente de autorización (R3). Siguen abiertas la frecuencia real de llamadas, el impacto en PLT-017, el secreto del `tenant_namespace` y la tarifa punta de DeepSeek. El criterio 7 se corrigió en Foundation (rama `claude/wonderful-franklin-jo4edb`, commit `2849c5f`); su [PR #30](https://github.com/novo34/base-skills_klever/pull/30) está abierta, pendiente de CI y fusión.
-
 
 El 19 de noviembre de 2026 el operador autorizó iniciar PLT-040 (Adaptive intent and acceptance runtime, P0) con una primera PR solo de almacenamiento (migración, tipos, validación contra los esquemas de Foundation y servicio de persistencia y lectura), sin bloqueo por ambigüedad (PR 2), sin integración con el flujo de órdenes (PR 3) y sin rutas HTTP, con las cuatro decisiones recomendadas registradas en Pruebas y evidencias. El operador aceptó PLT-052 como terminada el 18 de noviembre de 2026; su marca DONE en el backlog de Foundation quedó fusionada en la PR novo34/base-skills_klever#31 (commit `73f6618`, 2026-11-19), tras lo cual el control de desarrollo de Foundation da PLT-040 como siguiente tarea y PLT-040 puede avanzar.
 
