@@ -3,9 +3,7 @@ import type { IntentAcceptanceService } from "@jev/work-orders";
 
 /**
  * One query of a ContextRetrievalPlan. Everything a source returns is UNTRUSTED
- * data: it is only ever rendered as a JSON string (see renderItem). PLT-041
- * ships no repository reader: rules, specifications and GitHub reads are
- * injected through this interface.
+ * data: it is only ever rendered as a JSON string (see renderItem).
  */
 export interface ContextSource {
   query: string;
@@ -23,7 +21,8 @@ export interface ContextScope {
 
 export interface ContextItem {
   item: string;
-  classification: "REQUIRED" | "USEFUL" | "OPTIONAL";
+  /** EXCLUDED only records the name: nothing of its content is sent or stored. */
+  classification: "REQUIRED" | "USEFUL" | "OPTIONAL" | "EXCLUDED";
   content: string;
   /** Where it comes from (REQ-CTX-003). */
   provenance: string;
@@ -44,7 +43,7 @@ export function renderItem({ item, classification, content, provenance }: Contex
   return `### ${classification} ${JSON.stringify(item)} source ${JSON.stringify(provenance)}\n${JSON.stringify(content)}\n`;
 }
 
-// shortcut: known credential shapes only, not a secret scanner; reuse a real one when repo sources are wired.
+// shortcut: known credential shapes only, not a secret scanner; a repository file can carry others; reuse a real one once an executor sends packs out.
 const SECRET_PATTERN =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|:\/\/[^\s/:@"]+:[^\s/@"]+@/;
 
@@ -120,4 +119,99 @@ export function productContextSources(pool: Pool, intents: IntentAcceptanceServi
       }
     }
   ];
+}
+
+
+/** Harness-neutral rules and the product specification; CLAUDE.md only adds tool-specific rules to AGENTS.md. */
+export const REPOSITORY_RULES_PATH = "AGENTS.md";
+export const REPOSITORY_SPEC_PATH = "docs/product-specs/SPEC.md";
+
+export interface RepositoryReader {
+  /**
+   * Files at one exact commit, in the order asked. Null: the repository is not connected.
+   * Must throw on any read failure, so that it never looks like absence.
+   */
+  readRepositoryFiles(projectId: string, repoFullName: string, paths: readonly string[], maxBytes: number): Promise<{
+    sha: string;
+    files: Array<{ status: "file"; content: string } | { status: "absent" | "too-large" | "unsupported" }>;
+  } | null>;
+}
+
+/** Level 1 and 2 sections of a Markdown text, with their 1-based line range. */
+export function markdownSections(text: string): Array<{ from: number; to: number; content: string }> {
+  const lines = text.split("\n");
+  const starts = [0];
+  let fence = "";
+  lines.forEach((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) fence = !fence ? marker : marker.startsWith(fence) ? "" : fence;
+    else if (!fence && index > 0 && /^#{1,2}\s/.test(line)) starts.push(index);
+  });
+  return starts.map((start, position) => {
+    const end = starts[position + 1] ?? lines.length;
+    return { from: start + 1, to: end, content: lines.slice(start, end).join("\n") };
+  }).filter((section) => section.content.trim());
+}
+
+/**
+ * AGENTS.md and the specification of every repository registered to the project. Required: a
+ * failed read blocks the pack. What is legitimately not there (no repository, not connected,
+ * no file, unusable file) is recorded as EXCLUDED and does not block.
+ */
+export function repositoryContextSource(pool: Pool, reader: RepositoryReader): ContextSource {
+  const note = (item: string): ContextItem => ({ item, classification: "EXCLUDED", content: "", provenance: "" });
+  return {
+    query: "repository_rules",
+    required: true,
+    async fetch({ projectId, taskId }) {
+      const repositories: Array<{ full_name: string }> = (await pool.query(
+        "SELECT full_name FROM repositories WHERE project_id = $1 ORDER BY full_name", [projectId])).rows;
+      const keys: string[] = (await pool.query(
+        `SELECT r.requirement_key AS key FROM task_requirements tr
+           JOIN requirements r ON r.id = tr.requirement_id WHERE tr.task_id = $1`, [taskId])).rows.map((row) => row.key);
+      const cited = keys.map((key) => new RegExp(
+        `(?<![A-Za-z0-9_-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`));
+      const rules: ContextItem[] = [];
+      const relevant: ContextItem[] = [];
+      const notes: ContextItem[] = [];
+      const rest: ContextItem[] = [];
+      const paths = [REPOSITORY_RULES_PATH, REPOSITORY_SPEC_PATH];
+      for (const { full_name: name } of repositories) {
+        const read = await reader.readRepositoryFiles(projectId, name, paths, MAX_ITEM_CHARS);
+        if (!read) {
+          notes.push(note(`repository:${name}#not-connected`));
+          continue;
+        }
+        for (const [index, file] of read.files.entries()) {
+          const path = paths[index]!;
+          const item = `${path === REPOSITORY_RULES_PATH ? "rules" : "spec"}:${name}:${path}`;
+          const provenance = `github:${name}@${read.sha}:${path}`;
+          if (file.status !== "file") {
+            notes.push(note(`${item}#${file.status}`));
+          } else if (!isSafeContextItem({ item, classification: "USEFUL", content: file.content, provenance })) {
+            // The whole file, so that no half of a credential survives the split below.
+            notes.push(note(`${item}#rejected`));
+          } else if (path === REPOSITORY_RULES_PATH) {
+            rules.push({ item, classification: "USEFUL", content: file.content, provenance });
+          } else {
+            for (const { from, to, content } of markdownSections(file.content)) {
+              const hit = cited.some((pattern) => pattern.test(content));
+              (hit ? relevant : rest).push({
+                // Zero-padded: items of one class fill the budget in name order.
+                item: `${item}#L${String(from).padStart(6, "0")}`,
+                classification: hit ? "USEFUL" : "OPTIONAL",
+                content,
+                provenance: `${provenance}#L${from}-L${to}`
+              });
+            }
+          }
+        }
+      }
+      const items = [...rules, ...relevant, ...notes, ...rest];
+      if (!items.length) return [note("repository:none")];
+      if (items.length <= MAX_ITEMS_PER_QUERY) return items;
+      const kept = items.slice(0, MAX_ITEMS_PER_QUERY - 1);
+      return [...kept, note(`repository:${items.length - kept.length}-items-over-the-query-limit`)];
+    }
+  };
 }

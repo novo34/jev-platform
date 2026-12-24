@@ -320,7 +320,7 @@ export class ExecutionPlanService {
           } else if (!names.has(entry.item)) {
             names.add(entry.item);
             items.push(entry);
-            used += estimateTokens(renderItem(entry));
+            if (entry.classification !== "EXCLUDED") used += estimateTokens(renderItem(entry));
           }
         }
       }

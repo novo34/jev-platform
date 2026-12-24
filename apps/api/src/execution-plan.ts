@@ -125,4 +125,7 @@ export function registerExecutionPlanRoutes(
     },
     async (actor, { params: p, body: b }) =>
       ({ handoff: await service.createHandoff(actor, p.projectId!, p.taskId!, b as Parameters<ExecutionPlanService["createHandoff"]>[3]) }));
+
+  route("GET", "/projects/:projectId/handoffs/:handoffId/usage", { params: params("handoffId") },
+    async (actor, { params: p }) => ({ usage: await service.compareHandoffUsage(actor, p.projectId!, p.handoffId!) }));
 }

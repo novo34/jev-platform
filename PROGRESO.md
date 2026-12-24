@@ -63,6 +63,23 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
+Sesión de PLT-041 PR 4, última (2026-12-24, rama `feat/plt-041-4-fuentes-repo`, sobre la PR 3):
+fuente `repository_rules` de solo lectura (`AGENTS.md` y `docs/product-specs/SPEC.md` por secciones,
+fijadas al SHA de la rama por defecto registrada), conectada en la API solo con la GitHub App
+configurada, y `GET /projects/:projectId/handoffs/:handoffId/usage`. Un fallo de lectura de un
+repositorio conectado bloquea el ContextPack; sin conexión o sin archivo queda en `excluded`.
+
+- Validaciones en local con PostgreSQL real y GitHub y proveedor simulados: `npm run typecheck` y
+  `npm run build` con salida 0; `execution-plan` 84 (3 omitidas sin checkout de Foundation), `api` 92,
+  `control` 133, `worker` 55 y `projects` 9.
+- No comprobado: GitHub real (tampoco la respuesta real de Contents/Trees ante symlinks), proveedor
+  real, imágenes Docker, smoke de runtime restringido, CI y revisión. No hay PR ni commit.
+- Límites: el criterio 6 queda probado a través del Model Gateway, pero sin ejecutor que use
+  `requestId = handoff_id`; la detección de credenciales solo reconoce formas conocidas; presupuesto,
+  Requirement Graph, Decision Ledger, Reuse Engine y Workspace Engine siguen sin fuente. PLT-041 sigue TODO.
+- Siguiente acción: publicar la PR 4 tras fusionar la PR 3, comprobar CI y revisión de su SHA; la
+  aceptación de PLT-041 corresponde al operador.
+
 Sesión de PLT-041 PR 3 (2026-12-24, rama `feat/plt-041-3-servicio`): `ExecutionPlanService` en
 `packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones, workflow,
 ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). El handoff exige que el

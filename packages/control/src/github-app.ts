@@ -78,6 +78,13 @@ function positiveId(id: number): void {
   }
 }
 
+export type GitHubFileRead =
+  | { status: "file"; content: string }
+  | { status: "absent" | "too-large" | "unsupported" };
+
+const gitSha = z.string().regex(/^[a-f0-9]{40}$/);
+const publicTree = z.object({ tree: z.array(z.object({ path: z.string(), mode: z.string(), type: z.string(), sha: gitSha })) });
+
 export function assertGitHubRepositoryName(fullName: string): void {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_.-]+$/.test(fullName) ||
       [".", ".."].includes(fullName.split("/")[1])) {
@@ -141,7 +148,7 @@ export class GitHubAppClient {
     return `${unsigned}.${sign("RSA-SHA256", Buffer.from(unsigned), this.key).toString("base64url")}`;
   }
 
-  private async request<T>(path: string, token: string, method = "GET", body?: unknown, beforeSend?: () => Promise<void>): Promise<T> {
+  private async request<T>(path: string, token: string, method = "GET", body?: unknown, beforeSend?: () => Promise<void>, allowNotFound = false): Promise<T> {
     if (beforeSend) await beforeSend();
     let response: Response;
     try {
@@ -162,6 +169,7 @@ export class GitHubAppClient {
       // Mutations are never retried automatically: timeout may follow a committed write.
       throw new GitHubError("GITHUB_UNAVAILABLE");
     }
+    if (allowNotFound && response.status === 404) return null as T;
     if (!response.ok) {
       if (response.status === 429 ||
           (response.status === 403 && (response.headers.has("retry-after") ||
@@ -258,6 +266,53 @@ export class GitHubAppClient {
       `${repositoryPath(scope)}/branches/${encodeURIComponent(branch)}`, await this.token(scope, { contents: "read" }));
     if (!result.commit || !/^[a-f0-9]{40}$/.test(result.commit.sha)) throw new GitHubError("GITHUB_UNAVAILABLE");
     return result;
+  }
+
+  /**
+   * Reads fixed paths of one repository at the commit its branch points to now, with a single
+   * `contents: read` token. A 404 is absence; every other failure throws. The content is UNTRUSTED.
+   */
+  async readFiles(scope: GitHubRepositoryScope, branch: string, paths: readonly string[], maxBytes: number):
+    Promise<{ sha: string; files: GitHubFileRead[] }> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) || branch.includes("..") ||
+        paths.some((path) => !/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(path))) {
+      throw new GitHubError("GITHUB_INVALID_REQUEST");
+    }
+    const repository = repositoryPath(scope);
+    const token = await this.token(scope, { contents: "read" });
+    const head = publicResponse(z.object({ commit: z.object({ sha: gitSha }) }),
+      await this.request(`${repository}/branches/${encodeURIComponent(branch)}`, token));
+    const { sha } = head.commit;
+    const read = async (path: string): Promise<GitHubFileRead> => {
+      const found = await this.request<Record<string, unknown> | null>(
+        `${repository}/contents/${path}?ref=${sha}`, token, "GET", undefined, undefined, true);
+      if (found === null) return { status: "absent" };
+      if (found.type !== "file") return { status: "unsupported" };
+      if (typeof found.size !== "number" || found.size > maxBytes) return { status: "too-large" };
+      // The Contents API follows a symlink and answers "file": only the Git tree shows the real mode.
+      let tree = sha;
+      const segments = path.split("/");
+      for (const [index, segment] of segments.entries()) {
+        const entry = publicResponse(publicTree, await this.request(`${repository}/git/trees/${tree}`, token))
+          .tree.find((candidate) => candidate.path === segment);
+        const last = index === segments.length - 1;
+        if (!entry || (last
+          ? !["100644", "100755"].includes(entry.mode) || entry.sha !== found.sha
+          : entry.type !== "tree")) return { status: "unsupported" };
+        tree = entry.sha;
+      }
+      if (found.encoding !== "base64" || typeof found.content !== "string") return { status: "unsupported" };
+      const bytes = Buffer.from(found.content, "base64");
+      if (bytes.length > maxBytes) return { status: "too-large" };
+      try {
+        return { status: "file", content: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+      } catch {
+        return { status: "unsupported" };
+      }
+    };
+    const files: GitHubFileRead[] = [];
+    for (const path of paths) files.push(await read(path));
+    return { sha, files };
   }
 
   async writeFile(scope: GitHubRepositoryScope, input: {

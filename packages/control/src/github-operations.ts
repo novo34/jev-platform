@@ -89,6 +89,27 @@ export class GitHubOperations {
       repositoryId: parse(number, Number(row.external_repository_id)), fullName: row.full_name });
   }
 
+  /**
+   * Read-only files of a repository registered to the project (system call for context
+   * building; the caller has authorized the project). Null: the repository is not connected to
+   * an installation of the project's organization. Every other problem throws.
+   */
+  async readRepositoryFiles(projectId: string, repoFullName: string, paths: readonly string[], maxBytes: number) {
+    const row = (await this.pool.query(
+      `SELECT r.full_name,r.external_repository_id,r.default_branch,g.installation_id,p.status
+        FROM repositories r JOIN projects p ON p.id=r.project_id
+        LEFT JOIN github_repository_installations l ON l.repository_id=r.id
+        LEFT JOIN github_installations g ON g.installation_id=l.installation_id AND g.organization_id=p.organization_id
+        WHERE r.project_id=$1 AND r.full_name=$2 AND r.provider='github'`,
+      [parse(z.uuid(), projectId), repoFullName]
+    )).rows[0];
+    if (!row?.installation_id) return null;
+    if (row.status !== "ACTIVE") throw new GitHubError("GITHUB_FORBIDDEN");
+    return this.app.readFiles({ installationId: parse(number, Number(row.installation_id)),
+      repositoryId: parse(number, Number(row.external_repository_id)), fullName: row.full_name },
+    row.default_branch, paths, maxBytes);
+  }
+
   private async task(db: Pool | PoolClient, command: ControlCommand, scope: Scope, taskId: string, expected = "RUNNING"): Promise<string> {
     const result = await db.query<{ branch_name: string | null; status: string }>(
       `SELECT t.branch_name,t.status FROM tasks t JOIN projects p ON p.id=t.project_id
