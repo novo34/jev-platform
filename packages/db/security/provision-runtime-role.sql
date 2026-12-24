@@ -84,6 +84,17 @@ BEGIN
   END IF;
 END;
 $jev_intent_revoke$;
+-- PLT-041 append-only tables (migration 0033): drop stale rights, then INSERT only
+-- below. Guarded so the script stays usable against a schema older than 0033.
+DO $jev_blueprint_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.execution_blueprints') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.execution_blueprints, public.plan_revisions, public.adaptive_workflows,
+      public.context_retrieval_runs, public.context_packs, public.execution_step_handoffs
+      FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_blueprint_revoke$;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM jev_runtime;
 GRANT USAGE ON SCHEMA public TO jev_runtime;
@@ -178,6 +189,16 @@ BEGIN
   END IF;
 END;
 $jev_intent_grant$;
+-- PLT-041 records: INSERT only (SELECT comes from the schema-wide grant).
+DO $jev_blueprint_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.execution_blueprints') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.execution_blueprints, public.plan_revisions, public.adaptive_workflows,
+      public.context_retrieval_runs, public.context_packs, public.execution_step_handoffs
+      TO jev_runtime;
+  END IF;
+END;
+$jev_blueprint_grant$;
 -- PLT-052 cache metrics: read-only views (migration 0030). SELECT only, never
 -- DML; each view exposes organization_id and callers must filter by it. The
 -- guard keeps the script usable against a schema older than 0030.

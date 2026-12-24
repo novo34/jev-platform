@@ -274,3 +274,127 @@ describe("ensureIntakeTask", () => {
     expect(await advisoryLocks()).toBe(0);
   });
 });
+
+describe("generateAcceptanceContractForOrder", () => {
+  const ambiguous = () => brief({ ambiguity_score: 0.9, clarification_required: true, open_questions: ["Which page?"] });
+  const actorUserId = randomUUID();
+  const audits = async (orderId: string) => (await pool.query(
+    "SELECT actor_id, action, target_type, target_id, result, evidence FROM audit_events WHERE evidence->>'orderId'=$1", [orderId])).rows;
+  const contracts = (orderId: string) => count("SELECT count(*)::int AS n FROM acceptance_contracts WHERE order_id=$1", [orderId]);
+  async function ambiguousOrder(): Promise<string> {
+    const { svc } = setup([JSON.stringify(ambiguous())]);
+    return (await svc.createOrderWithGeneratedIntent({ projectId, objective: uniq() }, taskId)).id;
+  }
+  const clarify = (orderId: string, o: Record<string, unknown> = {}) =>
+    intents.saveIntentBrief(organizationId, { orderId, document: brief(o) });
+  /** Service whose provider call runs `during` before answering. */
+  function slow(during: () => Promise<unknown>) {
+    let calls = 0;
+    const gateway: IntentModelGateway = {
+      async execute(request) {
+        calls += 1;
+        await during();
+        return {
+          content: JSON.stringify(contract()), requestId: request.requestId, provider: "anthropic", model: "fake-model",
+          attempts: 1, latencyMs: 1, estimatedCostChf: 0, usage: {} as ModelGatewayResult["usage"]
+        };
+      }
+    };
+    const svc = new WorkOrderService(pool, undefined, {
+      intentService: intents, intentGenerator: new IntentBriefGenerator({ gateway, targets: TARGETS })
+    });
+    return { svc, calls: () => calls };
+  }
+
+  it("refuses without calling while the latest brief is ambiguous, then generates once and reuses it", async () => {
+    const orderId = await ambiguousOrder();
+    const blocked = setup([]);
+    await expect(blocked.svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId))
+      .rejects.toMatchObject({ code: "INTENT_NEEDS_CLARIFICATION", details: ["Which page?"] });
+    expect(blocked.gateway.requests).toHaveLength(0);
+
+    const v2 = await clarify(orderId);
+    const { svc, gateway } = setup([JSON.stringify(contract())]);
+    const record = await svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId);
+    expect(record).toMatchObject({ intentId: v2.id, orderId, version: 1 });
+    const intake = await svc.ensureIntakeTask(projectId);
+    expect(gateway.requests).toHaveLength(1);
+    expect(gateway.requests[0]).toMatchObject({ taskId: intake.taskId, orderId: intake.orderId, agentRole: "acceptance-contract-generator" });
+
+    const again = setup([]);
+    expect((await again.svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)).id).toBe(record.id);
+    expect(again.gateway.requests).toHaveLength(0);
+    expect(await contracts(orderId)).toBe(1);
+    expect(await audits(orderId)).toEqual([{
+      actor_id: actorUserId, action: "ACCEPTANCE_CONTRACT_CREATED", target_type: "ACCEPTANCE_CONTRACT", target_id: record.id,
+      result: "SUCCESS", evidence: { orderId, intentId: v2.id, version: 1 }
+    }]);
+  });
+
+  it("refuses foreign, unknown, intake and brief-less orders without calling", async () => {
+    const orderId = await ambiguousOrder();
+    const { svc, gateway } = setup([]);
+    const intake = await svc.ensureIntakeTask(projectId);
+    const bare = (await pool.query("INSERT INTO orders (project_id, objective) VALUES ($1,'bare') RETURNING id", [projectId])).rows[0].id as string;
+    for (const [project, order, code] of [
+      [emptyProjectId, orderId, "ORDER_NOT_FOUND"], [projectId, randomUUID(), "ORDER_NOT_FOUND"],
+      [projectId, intake.orderId, "INVALID_ORDER"], [projectId, bare, "INTENT_REQUIRED"]
+    ]) {
+      await expect(svc.generateAcceptanceContractForOrder(project, order, actorUserId)).rejects.toMatchObject({ code });
+    }
+    expect(gateway.requests).toHaveLength(0);
+  });
+
+  it("saves nothing when a newer brief appears during generation", async () => {
+    const orderId = await ambiguousOrder();
+    await clarify(orderId);
+    const { svc, calls } = slow(() => clarify(orderId, { goal: "Changed" }));
+    await expect(svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)).rejects.toMatchObject({ code: "INTENT_CHANGED" });
+    expect(calls()).toBe(1);
+    expect(await contracts(orderId)).toBe(0);
+  });
+
+  it("simultaneous calls pay once and store one contract", async () => {
+    const orderId = await ambiguousOrder();
+    await clarify(orderId);
+    const { svc, calls } = slow(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    const results = await Promise.all(Array.from({ length: 5 }, () => svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)));
+    expect(new Set(results.map((r) => r.id)).size).toBe(1);
+    expect(calls()).toBe(1);
+    expect(await contracts(orderId)).toBe(1);
+  });
+
+  it("returns the contract stored meanwhile (another process) instead of saving a second one", async () => {
+    const orderId = await ambiguousOrder();
+    const v2 = await clarify(orderId);
+    let other: string | undefined;
+    const { svc } = slow(async () => {
+      other = (await intents.saveAcceptanceContract(organizationId, { document: contract({ intent_id: v2.id }) })).id;
+    });
+    expect((await svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)).id).toBe(other);
+    expect(await contracts(orderId)).toBe(1);
+    expect(await audits(orderId)).toEqual([]);
+  });
+
+  it("holds no pool connection while the provider answers, and retries after a failure", async () => {
+    const orderId = await ambiguousOrder();
+    await clarify(orderId);
+    const small = createDatabasePool({ max: 1, connectionTimeoutMillis: 3_000 });
+    try {
+      const gateway = fakeGateway([new Error("provider down"), JSON.stringify(contract())]);
+      const smallIntents = new IntentAcceptanceService(small);
+      const inner = gateway.execute.bind(gateway);
+      gateway.execute = async (request) => {
+        await small.query("SELECT 1"); // would time out if the single connection were held
+        return inner(request);
+      };
+      const svc = new WorkOrderService(small, undefined, {
+        intentService: smallIntents, intentGenerator: new IntentBriefGenerator({ gateway, targets: TARGETS })
+      });
+      await expect(svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)).rejects.toThrow("provider down");
+      await expect(svc.generateAcceptanceContractForOrder(projectId, orderId, actorUserId)).resolves.toMatchObject({ orderId });
+    } finally {
+      await small.end();
+    }
+  });
+});

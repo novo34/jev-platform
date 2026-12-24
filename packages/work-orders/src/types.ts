@@ -145,7 +145,10 @@ export class WorkOrderError extends Error {
       | "AMBIGUOUS_REPOSITORY_TARGET"
       | "ILLEGAL_TRANSITION"
       | "INTENT_REQUIRED"
-      | "INVALID_INTENT",
+      | "INVALID_INTENT"
+      | "INTENT_NEEDS_CLARIFICATION"
+      | "INTENT_CHANGED"
+      | "INTENT_ALREADY_CLEAR",
     message: string = code,
     public readonly details: string[] = []
   ) {

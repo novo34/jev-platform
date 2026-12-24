@@ -4,6 +4,7 @@ export {
   DEFAULT_INTENT_CLARIFY_ROUNDS,
   INTAKE_WORK_TYPE,
   MAX_INTENT_CLARIFY_ROUNDS,
+  MAX_CLARIFICATION_ANSWERS_LENGTH,
   type ReevaluateBlockedTasksResult,
   type WorkOrderServiceOptions
 } from "./service.js";

@@ -352,12 +352,14 @@ export class IntentAcceptanceService {
   /** Latest contract version of an intent, or null when it has none. */
   async getLatestAcceptanceContractForIntent(
     organizationId: string,
-    intentId: string
+    intentId: string,
+    /** Client of an open transaction to read on. */
+    executor?: Pick<PoolClient, "query">
   ): Promise<AcceptanceContractRecord | null> {
     assertOrganization(organizationId);
     organizationId = canon(organizationId);
     if (!isUuid(intentId)) return null;
-    const result = await this.pool.query(
+    const result = await (executor ?? this.pool).query(
       `SELECT * FROM acceptance_contracts
         WHERE intent_id = $1 AND organization_id = $2
         ORDER BY version DESC LIMIT 1`,
