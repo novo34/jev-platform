@@ -142,13 +142,70 @@ describe("validatePlanRevision", () => {
     ["required_evidence", { required_evidence: ["unit"] }, [a, b, c], "independent"],
     ["completion criteria", { completion_criteria: ["other"] }, [a, b, c], "verified"],
     ["a kept step's exit criteria", {}, [a, { ...b, exit_criteria: ["other"] }, c], "tests pass"],
-    ["a kept step's evidence", {}, [a, { ...b, evidence_required: [] }, c], "unit"]
+    ["evidence gone from the whole blueprint", { required_evidence: ["independent"] }, [a, { ...b, evidence_required: [] }, c], "unit"],
+    ["a top-level constraint list", { constraints: [] }, [a, b, c], "no new deps"],
+    ["the objective", { objective: "Something else" }, [a, b, c], "Implement safely"],
+    ["the rollback strategy", { rollback_strategy: "none" }, [a, b, c], "restore"]
   ])("requires declaring the removal of %s", (_name, extra, steps, dropped) => {
     const block: PlanOperation = { operation: "BLOCK", step_id: "C" };
-    rejects(() => run(revision([block]), next(steps, extra)), "UNDECLARED_REQUIREMENT_DROP");
-    const declared = run(revision([{ ...block, details: `why\ndrop:${dropped}` }]), next(steps, extra));
+    const previousBlueprint = sample({ constraints: ["no new deps"] });
+    const attempt = (operation: PlanOperation) => validatePlanRevision(revision([operation]), {
+      currentRevision: 1, previousBlueprint,
+      newBlueprint: { ...previousBlueprint, revision: 2, steps, ...extra }
+    });
+    rejects(() => attempt(block), "UNDECLARED_REQUIREMENT_DROP");
+    const declared = attempt({ ...block, details: `why\ndrop:${dropped}` });
     expect(declared.droppedRequirements).toEqual([dropped]);
     expect(declared.serviceRequirements).toContain("APPROVE_DROPPED_REQUIREMENTS");
+  });
+
+  const blockC: PlanOperation = { operation: "BLOCK", step_id: "C" };
+
+  it.each<[string, Partial<BlueprintStep>]>([
+    ["objective", { objective: "other" }],
+    ["inputs", { inputs: ["other"] }],
+    ["outputs", { outputs: [] }],
+    ["affected_resources", { affected_resources: ["src"] }],
+    ["capabilities", { capabilities: ["deploy"] }],
+    ["dependencies", { dependencies: [] }]
+  ])("rejects an undeclared change of %s on a kept step, even a blocked one", (_field, change) => {
+    for (const target of ["B", "C"]) {
+      rejects(
+        () => run(revision([{ ...blockC, step_id: target }]), next([a, { ...b, ...change }, c])),
+        "UNDECLARED_STEP_CHANGE"
+      );
+    }
+  });
+
+  it("requires REORDER or an id-keeping SPLIT to change dependencies or parallel group", () => {
+    const d = step("D", { dependencies: ["A"] });
+    const grouped = next([a, b, c, d], { parallel_groups: [["B", "D"]] });
+    rejects(() => run(revision([insert]), grouped), "UNDECLARED_STEP_CHANGE");
+    expect(() => run(revision([insert, { operation: "REORDER", step_id: "B" }]), grouped)).not.toThrow();
+
+    const moved = next([a, { ...b, dependencies: ["D", "A"] }, c, step("D")]);
+    rejects(() => run(revision([insert]), moved), "UNDECLARED_STEP_CHANGE");
+    expect(() => run(revision([insert, { operation: "REORDER", step_id: "B" }]), moved)).not.toThrow();
+    expect(() => run(
+      revision([{ operation: "SPLIT", step_id: "B", replacement_step_ids: ["B", "D"] }]),
+      next([a, { ...b, objective: "half", dependencies: ["D"] }, c, step("D")])
+    )).not.toThrow();
+  });
+
+  it("does not let REORDER change other fields, but lets an index shift pass", () => {
+    rejects(
+      () => run(revision([{ operation: "REORDER", step_id: "C" }]), next([a, b, { ...c, dependencies: ["A"], objective: "other" }])),
+      "UNDECLARED_STEP_CHANGE"
+    );
+    expect(() => run(revision([insert]), next([step("D"), a, b, c]))).not.toThrow();
+  });
+
+  it("does not count evidence moved between kept steps as dropped, and allows additions", () => {
+    const moved = next(
+      [{ ...a, evidence_required: ["unit"] }, { ...b, evidence_required: ["lint"], exit_criteria: ["tests pass", "more"] }, c],
+      { required_evidence: ["unit", "independent"], constraints: ["new"] }
+    );
+    expect(run(revision([blockC]), moved).droppedRequirements).toEqual([]);
   });
 
   it("does not let REPLACE make step evidence vanish", () => {

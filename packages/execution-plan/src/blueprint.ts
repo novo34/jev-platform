@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeResource, resourceContains, resourcesOverlap } from "./resources.js";
 import {
   ExecutionPlanError,
@@ -96,6 +97,16 @@ export interface PlanRevisionResult {
  */
 const DROP_PREFIX = "drop:";
 
+// Compared by their own rules; every other field, including future ones, is compared generically.
+const STEP_FIELDS_WITH_OWN_RULE = new Set(["dependencies", "evidence_required", "exit_criteria"]);
+const BLUEPRINT_FIELDS_WITH_OWN_RULE = new Set(["blueprint_id", "task_id", "revision", "steps", "parallel_groups"]);
+
+/** What only REORDER (or a SPLIT keeping the id) may change on a kept step. */
+function placement(blueprint: ExecutionBlueprintDocument, step: BlueprintStep): string[][] {
+  const group = blueprint.parallel_groups.find((members) => members.includes(step.step_id)) ?? [];
+  return [[...step.dependencies].sort(), [...group].sort()];
+}
+
 export function validatePlanRevision(
   document: unknown,
   context: { currentRevision: number; previousBlueprint: unknown; newBlueprint: unknown }
@@ -135,13 +146,21 @@ export function validatePlanRevision(
     if (!after.has(id) && !declaredRemoved.has(id)) fail("UNDECLARED_STEP_CHANGE", "removed", id);
   }
 
+  const reordered = new Set(
+    revision.operations.filter((operation) => operation.operation === "REORDER").map((operation) => operation.step_id)
+  );
   const dropped = new Set<string>();
   const requireKept = (old: string[], kept: Iterable<string>): void => {
     const present = new Set(kept);
     for (const value of old) if (!present.has(value)) dropped.add(value);
   };
-  requireKept(previous.required_evidence, next.required_evidence);
-  requireKept(previous.completion_criteria, next.completion_criteria);
+  // Top level: no operation describes these, so whatever is removed or replaced must be declared.
+  for (const [field, old] of Object.entries(previous)) {
+    if (BLUEPRINT_FIELDS_WITH_OWN_RULE.has(field)) continue;
+    const current: unknown = next[field as keyof ExecutionBlueprintDocument];
+    if (Array.isArray(old)) requireKept(old, Array.isArray(current) ? current : []);
+    else if (!isDeepStrictEqual(old, current)) dropped.add(String(old));
+  }
   // Step evidence may move to another step; it may not vanish.
   requireKept(
     previous.steps.flatMap((step) => step.evidence_required),
@@ -149,9 +168,17 @@ export function validatePlanRevision(
   );
   for (const [id, step] of before) {
     const kept = after.get(id);
-    // Removed, replaced or split steps declare the loss of their exit criteria by the operation itself.
+    // A removed step, or a split one that keeps its id, is declared by the operation itself.
     if (!kept || declaredRemoved.has(id)) continue;
-    requireKept(step.evidence_required, kept.evidence_required);
+    for (const field of new Set([...Object.keys(step), ...Object.keys(kept)])) {
+      const key = field as keyof BlueprintStep;
+      if (!STEP_FIELDS_WITH_OWN_RULE.has(field) && !isDeepStrictEqual(step[key], kept[key])) {
+        fail("UNDECLARED_STEP_CHANGE", "changed", id, field);
+      }
+    }
+    if (!reordered.has(id) && !isDeepStrictEqual(placement(previous, step), placement(next, kept))) {
+      fail("UNDECLARED_STEP_CHANGE", "moved", id);
+    }
     requireKept(step.exit_criteria, kept.exit_criteria);
   }
   const declaredDrops = new Set(
