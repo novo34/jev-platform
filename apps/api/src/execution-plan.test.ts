@@ -68,9 +68,9 @@ const plan = {
   objective: "o", source_requirements: [], constraints: [], assumptions: [],
   steps: [{
     step_id: "a", objective: "do", inputs: [], outputs: [], dependencies: [], affected_resources: ["src/a"],
-    capabilities: ["backend"], evidence_required: ["tests"], exit_criteria: ["green"]
+    capabilities: ["code_write"], evidence_required: ["tests"], exit_criteria: ["green"]
   }],
-  parallel_groups: [], required_capabilities: ["backend"], required_evidence: ["tests"],
+  parallel_groups: [], required_capabilities: ["code_write"], required_evidence: ["tests"],
   rollback_strategy: "revert", completion_criteria: ["merged"]
 };
 const post = (url: string, payload: object = {}, who = "admin") =>
@@ -109,10 +109,27 @@ describe("execution plan routes", () => {
     expect(pack.status).toBe("READY");
     expect((await get(`/projects/${projectA}/context-packs/${pack.id}`)).json().contextPack.rendered).toBe(pack.rendered);
     expect((await get(`/projects/${projectA2}/context-packs/${pack.id}`)).statusCode).toBe(404);
-    const handoff = await post(`${task}/handoffs`,
-      { stepId: "a", contextPackId: pack.id, agentRole: "developer", authorizedResources: ["src/a"] });
+    const body = {
+      stepId: "a", contextPackId: pack.id, agentRole: "developer", harness: "claude-code",
+      authorizedResources: ["src/a"]
+    };
+    const { harness: _omitted, ...withoutHarness } = body;
+    expect((await post(`${task}/handoffs`, withoutHarness)).statusCode).toBe(400);
+    const refused = await post(`${task}/handoffs`, { ...body, agentRole: "verifier" });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ error: "CAPABILITY_BLOCKED", details: ["code_write:permission_ceiling"] });
+    // A ceiling sent by the caller is not an input: the body is closed and the extra field is discarded.
+    const handoff = await post(`${task}/handoffs`, { ...body, permissionCeiling: ["production_approve"] });
     expect(handoff.statusCode).toBe(201);
     expect(handoff.json().handoff.blueprint_revision).toBe(2);
+
+    const composition = `/projects/${projectA}/handoffs/${handoff.json().handoff.handoff_id}/composition`;
+    expect((await get(composition)).json()).toMatchObject({
+      harness: "claude-code", harnessVersion: "foundation-v1",
+      composition: { role: "developer", granted_capabilities: ["code_write"], denied_capabilities: [] }
+    });
+    expect((await get(composition.replace(projectA, projectA2))).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: composition, headers: headers.other })).statusCode).toBe(403);
 
     // PLT-041 criterion 6: the usage the real gateway records under requestId = handoff_id (simulated provider).
     const handoffId: string = handoff.json().handoff.handoff_id;

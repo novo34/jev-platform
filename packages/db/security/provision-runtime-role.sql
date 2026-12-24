@@ -95,6 +95,16 @@ BEGIN
   END IF;
 END;
 $jev_blueprint_revoke$;
+-- PLT-042 (migration 0035): roles and harness contracts are read-only for the
+-- runtime; compositions are INSERT only (below).
+DO $jev_capability_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.capability_compositions') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.agent_roles, public.harness_contracts, public.capability_compositions
+      FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_capability_revoke$;
 DO $jev_budget_revoke$
 BEGIN
   IF pg_catalog.to_regclass('public.budget_reservations') IS NOT NULL THEN
@@ -207,6 +217,14 @@ BEGIN
   END IF;
 END;
 $jev_blueprint_grant$;
+-- PLT-042: the runtime records compositions; it can never write a role or contract.
+DO $jev_capability_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.capability_compositions') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.capability_compositions TO jev_runtime;
+  END IF;
+END;
+$jev_capability_grant$;
 -- PLT-052 cache metrics: read-only views (migration 0030). SELECT only, never
 -- DML; each view exposes organization_id and callers must filter by it. The
 -- guard keeps the script usable against a schema older than 0030.

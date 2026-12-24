@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { authorizeProject, type AuthenticatedUser } from "@jev/auth";
+import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
   INTAKE_WORK_TYPE,
   IntentAcceptanceService,
@@ -9,6 +9,12 @@ import {
   resolveAmbiguityThreshold
 } from "@jev/work-orders";
 import { buildStepHandoff, validateBlueprint, validatePlanRevision } from "./blueprint.js";
+import {
+  composeCapabilities,
+  DELEGABLE_PERMISSIONS,
+  requiredCapabilities,
+  type HarnessAdapter
+} from "./capabilities.js";
 import {
   CONTEXT_PREAMBLE,
   isSafeContextItem,
@@ -30,12 +36,14 @@ import {
 } from "./context.js";
 import type {
   AdaptiveWorkflowDocument,
+  CapabilityCompositionDocument,
   ContextPackDocument,
   ExecutionBlueprintDocument,
   ExecutionStepHandoffDocument,
   PlanRevisionDocument,
   RiskLevel
 } from "./types.js";
+import { validateCapabilityComposition, validateHarnessContract } from "./validation.js";
 import { compileWorkflow } from "./workflow.js";
 
 export type ExecutionPlanServiceErrorCode =
@@ -52,6 +60,8 @@ export type ExecutionPlanServiceErrorCode =
   | "DROP_APPROVAL_REQUIRED"
   | "CONTEXT_BLOCKED"
   | "STALE_CONTEXT"
+  | "CAPABILITY_BLOCKED"
+  | "CAPABILITY_UNSUPPORTED"
   | "STALE_BLUEPRINT";
 
 export class ExecutionPlanServiceError extends Error {
@@ -68,6 +78,8 @@ export class ExecutionPlanServiceError extends Error {
 export interface ExecutionPlanServiceOptions {
   /** Extra sources (repository rules, specifications, GitHub reads). */
   contextSources?: ContextSource[];
+  /** What each harness can really do at runtime; narrows the registered contract. */
+  harnessAdapters?: readonly HarnessAdapter[];
   contextBudgets?: Readonly<Record<string, number>>;
   ambiguityThreshold?: number;
 }
@@ -137,12 +149,15 @@ const pgCode = (error: unknown): string | undefined => (error as { code?: string
 export class ExecutionPlanService {
   private readonly intents: IntentAcceptanceService;
   private readonly sources: ContextSource[];
+  private readonly adapters: ReadonlyMap<string, HarnessAdapter>;
   private readonly budgets: Readonly<Record<string, number>>;
   private readonly ambiguityThreshold: number;
 
   constructor(private readonly pool: Pool, options: ExecutionPlanServiceOptions = {}) {
     this.intents = new IntentAcceptanceService(pool);
     this.sources = [...productContextSources(pool, this.intents), ...(options.contextSources ?? [])];
+    this.adapters = new Map((options.harnessAdapters ?? []).map((adapter) =>
+      [validateHarnessContract(adapter.contract).harness, adapter]));
     this.budgets = options.contextBudgets ?? DEFAULT_CONTEXT_BUDGETS;
     this.ambiguityThreshold = resolveAmbiguityThreshold(options.ambiguityThreshold);
   }
@@ -432,15 +447,24 @@ export class ExecutionPlanService {
     };
   }
 
+  /**
+   * The caller only names a role and a harness. Their ceiling and capabilities
+   * come from server records; no prompt, context or blueprint text changes them.
+   * A missing capability refuses the handoff (BLOCKED or UNSUPPORTED), and the
+   * composition is recorded either way.
+   */
   async createHandoff(
     actor: AuthenticatedUser,
     projectId: string,
     taskId: string,
-    input: { stepId: string; contextPackId: string; agentRole: string; authorizedResources: readonly string[] }
+    input: {
+      stepId: string; contextPackId: string; agentRole: string; harness: string;
+      authorizedResources: readonly string[];
+    }
   ): Promise<ExecutionStepHandoffDocument> {
     const task = await this.task(this.pool, actor, projectId, taskId);
     try {
-      return await this.transaction(async (client) => {
+      const outcome = await this.transaction(async (client) => {
         // The order's intent lock always goes first (see lockOrderIntentVersions).
         if (task.orderId) await lockOrderIntentVersions(client, task.orderId);
         const found = await this.latestBlueprint(client, task);
@@ -467,6 +491,31 @@ export class ExecutionPlanService {
           contextPackRef: pack.id,
           authorizedResources: input.authorizedResources
         });
+        const composed = await this.composeFor(client, actor, task, blueprint, input);
+        const record = async (handoffId: string | null) => {
+          const id = randomUUID();
+          await client.query(
+            `INSERT INTO capability_compositions (id, organization_id, task_id, blueprint_id, blueprint_revision,
+               step_id, agent_role, harness, harness_version, status, handoff_id, document, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)`,
+            [id, task.organizationId, task.taskId, blueprint.blueprint_id, blueprint.revision, input.stepId,
+              input.agentRole, input.harness, composed.version, composed.status, handoffId,
+              JSON.stringify(validateCapabilityComposition(composed.document)), actor.id]
+          );
+          return id;
+        };
+        if (composed.status !== "GRANTED") {
+          // Without a registered contract there is no version to record: only the audit.
+          const compositionId = composed.version === null ? null : await record(null);
+          await audit(client, task, actor, "execution_step_handoff.refused",
+            compositionId ? "capability_composition" : "task", compositionId ?? task.taskId, {
+            blueprintId: blueprint.blueprint_id, revision: blueprint.revision, stepId: input.stepId,
+            agentRole: input.agentRole, harness: input.harness, harnessVersion: composed.version,
+            missing: composed.document.rationale
+          }, composed.status);
+          // Returned, not thrown: the refusal and its audit must commit.
+          return { refused: composed };
+        }
         await client.query(
           `INSERT INTO execution_step_handoffs (id, organization_id, task_id, blueprint_id, blueprint_revision,
              step_id, context_pack_id, document, authorized_resources)
@@ -474,17 +523,42 @@ export class ExecutionPlanService {
           [document.handoff_id, task.organizationId, task.taskId, document.blueprint_id, document.blueprint_revision,
             document.step_id, pack.id, JSON.stringify(document), JSON.stringify(document.authorized_resources)]
         );
+        const compositionId = await record(document.handoff_id);
         await audit(client, task, actor, "execution_step_handoff.created", "execution_step_handoff", document.handoff_id, {
+          compositionId, agentRole: input.agentRole, harness: input.harness, harnessVersion: composed.version,
           blueprintId: document.blueprint_id, revision: document.blueprint_revision,
           stepId: document.step_id, contextPackId: pack.id
         });
-        return document;
+        return { document };
       });
+      if (outcome.document) return outcome.document;
+      const { status, document: composition } = outcome.refused!;
+      throw new ExecutionPlanServiceError(`CAPABILITY_${status}` as "CAPABILITY_BLOCKED" | "CAPABILITY_UNSUPPORTED",
+        `missing required capabilities: ${composition.denied_capabilities.join(", ")}`, composition.rationale);
     } catch (error) {
       // Never retried here: the caller must look at the new revision first.
       if (pgCode(error) === "40001") throw new ExecutionPlanServiceError("STALE_BLUEPRINT", "a newer blueprint revision exists");
       throw error;
     }
+  }
+
+  /** The composition that authorized a handoff. Handoffs older than 0035 have none. */
+  async getHandoffComposition(actor: AuthenticatedUser, projectId: string, handoffId: string) {
+    const row = !UUID_PATTERN.test(handoffId) ? undefined : (await this.pool.query(
+      `SELECT c.harness, c.harness_version, c.step_id, c.document
+         FROM capability_compositions c
+         JOIN tasks t ON t.id = c.task_id
+         JOIN projects p ON p.id = t.project_id AND p.organization_id = c.organization_id
+        WHERE c.handoff_id = $1 AND p.id = $2 AND p.organization_id = $3`,
+      [handoffId, projectId, actor.organizationId]
+    )).rows[0];
+    if (!row) throw new ExecutionPlanServiceError("HANDOFF_NOT_FOUND");
+    return {
+      harness: row.harness as string,
+      harnessVersion: row.harness_version as string,
+      stepId: row.step_id as string,
+      composition: row.document as CapabilityCompositionDocument
+    };
   }
 
   /**
@@ -513,6 +587,56 @@ export class ExecutionPlanService {
       tokenBudget: row.token_budget as number,
       measurementMethod: row.measurement_method as string,
       providerInputTokens: calls.map((call) => Number(call.input))
+    };
+  }
+
+  private async composeFor(
+    client: PoolClient, actor: AuthenticatedUser, task: TaskScope, blueprint: ExecutionBlueprintDocument,
+    input: { stepId: string; agentRole: string; harness: string }
+  ) {
+    const role = (await client.query(
+      "SELECT permissions, forbidden_actions FROM agent_roles WHERE id = $1", [input.agentRole]
+    )).rows[0] as { permissions: string[]; forbidden_actions: string[] } | undefined;
+    if (!role) throw new ExecutionPlanServiceError("INVALID_INPUT", "unknown agent role");
+    const versions = (await client.query(
+      "SELECT version, capabilities FROM harness_contracts WHERE harness = $1 ORDER BY revision DESC", [input.harness]
+    )).rows as Array<{ version: string; capabilities: string[] }>;
+    if (!versions.length) throw new ExecutionPlanServiceError("INVALID_INPUT", "unknown harness");
+    const adapter = this.adapters.get(input.harness)?.contract;
+    const contract = adapter ? versions.find((entry) => entry.version === adapter.version) : versions[0];
+    const requested = requiredCapabilities(blueprint, input.stepId);
+    if (!contract) {
+      return {
+        version: null,
+        status: "UNSUPPORTED" as const,
+        document: {
+          denied_capabilities: requested,
+          rationale: [`${input.harness}@${adapter!.version}:unregistered_version`]
+        }
+      };
+    }
+
+    const delegable = new Set<string>();
+    for (const [permission, granted] of Object.entries(DELEGABLE_PERMISSIONS)) {
+      try {
+        await authorizeProject(client, actor, task.projectId, permission as keyof typeof DELEGABLE_PERMISSIONS);
+        for (const entry of granted) delegable.add(entry);
+      } catch (error) {
+        if (!(error instanceof AuthError)) throw error;
+      }
+    }
+    return {
+      version: contract.version,
+      ...composeCapabilities({
+        taskId: task.taskId,
+        role: input.agentRole,
+        requested,
+        harnessCapabilities: adapter
+          ? contract.capabilities.filter((capability) => adapter.capabilities.includes(capability))
+          : contract.capabilities,
+        permissionCeiling: role.permissions.filter((permission) =>
+          delegable.has(permission) && !role.forbidden_actions.includes(permission))
+      })
     };
   }
 
@@ -675,12 +799,13 @@ async function audit(
   action: string,
   targetType: string,
   targetId: string,
-  evidence: Record<string, unknown>
+  evidence: Record<string, unknown>,
+  result = "SUCCESS"
 ): Promise<void> {
   await client.query(
     `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
        target_type, target_id, result, evidence)
-     VALUES ($1, $2, $3, 'USER', $4, $5, $6, $7, 'SUCCESS', $8::jsonb)`,
-    [task.organizationId, task.projectId, task.taskId, actor.id, action, targetType, targetId, JSON.stringify(evidence)]
+     VALUES ($1, $2, $3, 'USER', $4, $5, $6, $7, $9, $8::jsonb)`,
+    [task.organizationId, task.projectId, task.taskId, actor.id, action, targetType, targetId, JSON.stringify(evidence), result]
   );
 }

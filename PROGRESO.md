@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-017-1-presupuestos`, desde `main` (`5b378de`); el head vigente se consulta en su PR. PLT-052, PLT-040 y las PR de PLT-041 (#62, #61, #63 y #65) están fusionadas.
+- Rama de trabajo: `feat/plt-042-1-capacidades`, desde `main` (`b01a043`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041 y PLT-017 (#66) están fusionadas.
 - Última actualización: 2026-12-24. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "0211695dc524ae60f17d4382e5ef61336a1c6c8f",
-  "platform_sha": "5b378de496eca8519105515a16f049c6a3568a98",
+  "foundation_sha": "7bdaed74a09e57b75e307c18c308d3ccbe17dec0",
+  "platform_sha": "b01a0431cfd771b5f634bb9d6b1970a480c0bbad",
   "last_completed": {
-    "task": "PLT-041",
+    "task": "PLT-017",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/65",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/51606638908",
-    "review": "https://github.com/novo34/jev-platform/pull/65#issuecomment-8036530458"
+    "pr": "https://github.com/novo34/jev-platform/pull/66",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/51613032700",
+    "review": "https://github.com/novo34/jev-platform/pull/66#issuecomment-8037110056"
   },
   "next_task": {
-    "task": "PLT-017",
+    "task": "PLT-042",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-041 está DONE en Foundation (0211695, PR #33 de Foundation) con las excepciones anotadas allí; su última PR de Platform, #65, está fusionada en 5b378de. NEXT_TASK da PLT-017, implementada en la rama feat/plt-017-1-presupuestos. Siguiente: publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real (gasto que requiere autorización), worker sin ejecutar tareas, ningún ejecutor envía handoffs, lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-017 está DONE en Foundation (7bdaed7, PR #34 de Foundation) con las excepciones anotadas allí; su PR de Platform, #66, está fusionada en b01a043. NEXT_TASK da PLT-042, implementada en la rama feat/plt-042-1-capacidades. Siguiente: revisión independiente del cambio, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; después, marcar PLT-042 en Foundation. Antes de desplegar PLT-017 hay que fijar los límites CHF de cada proyecto. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, worker sin ejecutar tareas, ningún ejecutor envía handoffs ni ejecuta un harness (PLT-014), lector de GitHub sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
 }
 ```
 
@@ -48,7 +48,35 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
-Corrección de una prueba intermitente (rama `fix/control-flaky`, [PR #64](https://github.com/novo34/jev-platform/pull/64), sobre `4e3b8fb`):
+PLT-042, composición de capacidades y contratos de harness (rama `feat/plt-042-1-capacidades`, sobre
+`b01a043`), 2026-12-24.
+
+- Cambio: migración `0035_capability_composition.sql` (`agent_roles` y `harness_contracts` sembrados desde
+  Foundation `7bdaed7`, solo lectura para el runtime; `capability_compositions`, solo inserción; las tres
+  inmutables), permisos en los dos scripts de provisión y `verify-db-topology.mjs`. La preparación del handoff
+  exige ahora `harness`, calcula el techo (rol sin acciones prohibidas, intersecado con los permisos de quien
+  lo pide) y, si falta una capacidad del paso, no crea el handoff: `CAPABILITY_UNSUPPORTED` o
+  `CAPABILITY_BLOCKED` (409), con composición y auditoría. Nueva lectura
+  `GET /projects/:projectId/handoffs/:handoffId/composition`. No se ejecuta ningún harness ni proveedor.
+- Decisiones: tabla propia porque el esquema del handoff de Foundation no admite campos nuevos y las negativas
+  no tienen handoff. Foundation no declara qué permisos exige cada capacidad: la correspondencia vive en
+  `packages/execution-plan/src/capabilities.ts` (`text` y `tool_use` declaran lista vacía; lo no listado se
+  deniega). Son obligatorias las capacidades del paso y las del blueprint que ningún paso reclama. Un adaptador
+  solo puede estrechar el contrato registrado de su versión.
+- Compatibilidad: la petición de handoff requiere `harness`; `agentRole` debe ser un rol registrado; un
+  blueprint con capacidades de texto libre (p. ej. `backend`) ya no produce handoffs hasta revisarlo. Los
+  handoffs anteriores no tienen composición. No hay otros llamantes en el repositorio que las pruebas.
+- Validaciones (local, PostgreSQL desechable): db 41/41, execution-plan 99/99 y api 102/102 en serie;
+  `npm run typecheck`, `npm run build`, `smoke:restricted-runtime` (PostgreSQL 16 en Docker, 35 migraciones) y
+  `git diff --check` correctos. Una ejecución de db agotó una vez el plazo del hook de limpieza de
+  `migrations-concurrency` (10 s); las repeticiones pasaron.
+- No comprobado: CI, Linux, `npm run test` global, revisión independiente, ningún harness real ni staging.
+- Higiene: sin dependencias nuevas, secretos ni llamadas a proveedores; el contenedor del smoke se borró
+  (`--rm`). Las bases `plt042_*` del clúster de pruebas se conservan.
+- Bloqueos: ninguno para publicar.
+- Siguiente acción: revisión independiente, PR, CI y revisión de su SHA.
+
+Sesión anterior, corrección de una prueba intermitente (rama `fix/control-flaky`, [PR #64](https://github.com/novo34/jev-platform/pull/64), sobre `4e3b8fb`):
 `github-operations.test.ts` firmaba el informe de verificación con el reloj de Node justo después de que
 PostgreSQL fechara el ciclo. En Windows local Node llega a ir 1 ms por detrás, `issuedAt` quedaba antes del
 ciclo y el producto lo rechazaba (`GITHUB_FORBIDDEN`), como exige su contrato. La prueba firma ahora cuando su
@@ -141,7 +169,7 @@ PLT-041 fija un presupuesto.
   34 migraciones); `git diff --check` y `check-progress.py --base 5b378de --foundation` (checkout de
   `0211695`) sin errores.
 - Revisión de la PR #66 (Codex, `6ddd6f2`): dos grafías del mismo UUID de proyecto tomaban bloqueos
-  distintos y podían superar el límite a la vez. El bloqueo y la clave de aviso usan ahora el UUID
+  distintos y podían superar el límite a la vez. Corregido en `eadaf3f`, sin segunda revisión de Codex. El bloqueo y la clave de aviso usan ahora el UUID
   canónico; la prueba nueva falla con el bloqueo anterior.
 - Control: `validate_development_control.py` y `next_task.py --check` sobre Foundation `0211695` dan
   PLT-017 como NEXT_TASK. En la implementación el gate se ejecutó al terminar, no antes de empezar.
@@ -450,7 +478,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-041 está DONE en Foundation (`0211695`). En PLT-017: publicar la PR de `feat/plt-017-1-presupuestos`, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
+PLT-017 está DONE en Foundation (`7bdaed7`). En PLT-042: revisar el cambio de `feat/plt-042-1-capacidades`, publicar su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-052 (caché de prompts del Model Gateway con un adaptador Anthropic con caché desde el primer día), diseño aprobado el 2026-11-18; PR 1/6 fusionada en `25b2add` ([PR #41](https://github.com/novo34/jev-platform/pull/41)); PR 2/6 fusionada en `5e8caef` ([PR #42](https://github.com/novo34/jev-platform/pull/42)); PR 3/6 fusionada en `7c867df` ([PR #43](https://github.com/novo34/jev-platform/pull/43)); PR 4/6 en `a7acf1c` ([PR #44](https://github.com/novo34/jev-platform/pull/44)); PR 5/6 en `7133ea4` ([PR #45](https://github.com/novo34/jev-platform/pull/45)); PR 6/6 fusionada en `d115789` ([PR #46](https://github.com/novo34/jev-platform/pull/46)); las 6 PR están fusionadas:
 

@@ -106,6 +106,26 @@ export interface ExecutionStepHandoffDocument {
   authorized_resources?: string[];
 }
 
+export interface CapabilityCompositionDocument {
+  task_id: string;
+  role: string;
+  requested_capabilities: string[];
+  granted_capabilities: string[];
+  denied_capabilities: string[];
+  permission_ceiling: string[];
+  rationale: string[];
+}
+
+export interface HarnessContractDocument {
+  harness: string;
+  version: string;
+  capabilities: string[];
+  limitations: string[];
+  supports_browser: boolean;
+  supports_tools: boolean;
+  supports_structured_output: boolean;
+}
+
 export type ExecutionPlanErrorCode =
   | "INVALID_DOCUMENT"
   | "INVALID_RESOURCE"

@@ -10,7 +10,9 @@ const copies = [
   ["adaptive-workflow", api.ADAPTIVE_WORKFLOW_SCHEMA, "76bd514fdc500c3717d3b699121927832176ed5be4fea075e203bac580ee05d6"],
   ["context-pack", api.CONTEXT_PACK_SCHEMA, "c6d1ef113fd863861b747b578716ad8bdbdbf0fa7c6738416df580a0aeee5e18"],
   ["context-retrieval-plan", api.CONTEXT_RETRIEVAL_PLAN_SCHEMA, "acc5199dbc71bce876c199c7e03986ebe620b62b05563a4c2ce2f852ae2d0e52"],
-  ["execution-step-handoff", api.EXECUTION_STEP_HANDOFF_SCHEMA, "d4c0d1aa9cae1fea2cdd2288ef4f88ee36c94779a909495dc64d672120da8cad"]
+  ["execution-step-handoff", api.EXECUTION_STEP_HANDOFF_SCHEMA, "d4c0d1aa9cae1fea2cdd2288ef4f88ee36c94779a909495dc64d672120da8cad"],
+  ["capability-composition", api.CAPABILITY_COMPOSITION_SCHEMA, "fe4a718e05f6e2cb6dd0b2e77561d240444edecb537a698caae3f744cf83d7c0"],
+  ["harness-capability-contract", api.HARNESS_CONTRACT_SCHEMA, "cafabe30bc44dbc0d3ce32b770cea3db9d0543fd31518ba1f686f6e6b16c8b39"]
 ] as const;
 
 // Runs only where a Foundation checkout is available (JEV_FOUNDATION_DIR, or a
@@ -21,7 +23,7 @@ const available = existsSync(path.join(foundation, "schemas", "execution-bluepri
 const read = (...parts: string[]) => JSON.parse(readFileSync(path.join(foundation, ...parts), "utf8"));
 
 describe("versioned Foundation schemas", () => {
-  it.each(copies)("%s matches the pinned copy of commit 73f6618", (_name, copy, pin) => {
+  it.each(copies)("%s matches its pinned Foundation copy", (_name, copy, pin) => {
     expect(createHash("sha256").update(JSON.stringify(copy)).digest("hex")).toBe(pin);
   });
 
