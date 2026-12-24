@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashPassword } from "@jev/auth";
 import { createDatabasePool, migrate } from "@jev/db";
+import { ModelGateway, plainUsage, PricingCatalog, ProviderCredentialStore, ProviderRegistry } from "@jev/model-gateway";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildApi } from "./app.js";
 
@@ -112,5 +113,28 @@ describe("execution plan routes", () => {
       { stepId: "a", contextPackId: pack.id, agentRole: "developer", authorizedResources: ["src/a"] });
     expect(handoff.statusCode).toBe(201);
     expect(handoff.json().handoff.blueprint_revision).toBe(2);
+
+    // PLT-041 criterion 6: the usage the real gateway records under requestId = handoff_id (simulated provider).
+    const handoffId: string = handoff.json().handoff.handoff_id;
+    const usage = () => get(`/projects/${projectA}/handoffs/${handoffId}/usage`);
+    expect((await usage()).json().usage.providerInputTokens).toEqual([]);
+    const credentials = new ProviderCredentialStore(pool, randomBytes(32).toString("base64"));
+    const admin = (await pool.query("SELECT id FROM users WHERE email='ep-admin@test.local' AND organization_id=$1", [orgA])).rows[0].id;
+    await credentials.configure(orgA, "openai", "sk-test-simulated-provider-key", admin);
+    const gateway = new ModelGateway(pool, credentials, new ProviderRegistry().register({
+      provider: "openai",
+      async execute() { return { content: "ok", usage: plainUsage(4321, 7) }; },
+      async health() { return { ok: true }; }
+    }), new PricingCatalog({ "openai:*": { inputPerMillionChf: 1, outputPerMillionChf: 1, cacheReadPerMillionChf: 0 } }));
+    const orderId = (await pool.query("SELECT order_id FROM tasks WHERE id=$1", [taskId])).rows[0].order_id;
+    await gateway.execute({
+      requestId: handoffId, organizationId: orgA, projectId: projectA, orderId, taskId, agentRole: "DEVELOPER",
+      prompt: pack.rendered, targets: [{ provider: "openai", model: "simulated" }]
+    });
+    expect((await usage()).json().usage).toEqual({
+      measuredTokens: pack.measuredTokens, tokenBudget: pack.tokenBudget,
+      measurementMethod: pack.measurementMethod, providerInputTokens: [4321]
+    });
+    expect((await get(`/projects/${projectA2}/handoffs/${handoffId}/usage`)).statusCode).toBe(404);
   });
 });
