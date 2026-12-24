@@ -30,3 +30,13 @@ Set all three variables on the staging API to enable email delivery:
 Keep link tracking disabled for the sending domain. The reset token is carried in the URL fragment and submitted in a POST body. All three values must be configured together. With no settings, existing sign-in remains available and recovery requests report temporary unavailability.
 
 After the authorized deployment, request a recovery link for a staging account and check actual email delivery. Confirm the link can change the password once, rejects reuse, and revokes a previously active session. Cover expired links using a dedicated acceptance account and report the result without copying the link or credentials into logs or issue trackers.
+
+## Automatic IntentBrief generation (optional)
+
+The API receives these variables; all are empty by default, which keeps generation off (`POST /projects/:id/work-orders` answers 503 and nothing is spent). **Setting them allows real, paid calls to the provider.**
+
+- `JEV_STAGING_INTENT_MODEL`: `provider:model`, or several separated by commas (tried as gateway targets in that order). Providers: `openai`, `deepseek`, `qwen`, `glm`, `anthropic`.
+- `JEV_STAGING_MODEL_PRICING_JSON`: one-line JSON object keyed by `provider:model` (or `provider:*`), with verified CHF rates per million tokens: `{"<provider>:<model>":{"inputPerMillionChf":<n>,"outputPerMillionChf":<n>,"cacheReadPerMillionChf":<n>}}`. Input and output are required for every target; `cacheReadPerMillionChf` is also required for `openai` and `deepseek`.
+- `JEV_STAGING_TENANT_NAMESPACE_SECRET`: **secret**, used as the HMAC-SHA256 key of the tenant namespace. The code only requires it to be non-empty; use a long random value and store it only in Dokploy.
+
+The organization also needs the provider API key configured in JEV. `JEV_PROMPT_CACHE*` is not passed to the API, so JEV's prompt cache marks stay off.

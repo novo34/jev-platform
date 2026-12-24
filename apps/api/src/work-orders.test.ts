@@ -127,6 +127,16 @@ describe("POST /projects/:id/work-orders", () => {
     await app.close();
   });
 
+  it("treats empty variables (compose defaults) as not configured", async () => {
+    const app = apiWith(undefined, { JEV_INTENT_MODEL: "", JEV_MODEL_PRICING_JSON: "", JEV_TENANT_NAMESPACE_SECRET: "" });
+    const headers = await token(app, orgA, "wo-admin@test.local");
+    const response = await app.inject({ method: "POST", url, payload, headers });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error).toBe("INTENT_MODEL_NOT_CONFIGURED");
+    expect(await intakeOrders(projectA)).toBe(0);
+    await app.close();
+  });
+
   it("fails safe with a model but no pricing or secrets (real gateway is never reached)", async () => {
     const app = apiWith(undefined, { JEV_INTENT_MODEL: "anthropic:some-model" });
     const headers = await token(app, orgA, "wo-admin@test.local");
