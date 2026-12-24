@@ -130,7 +130,9 @@ const NOTICE_TITLES: Record<NoticeKind, string> = {
 // (every blocked call is already a row of model_provider_calls).
 async function notify(
   client: Queryable, scope: BudgetScope, kind: NoticeKind, period: BudgetPeriod,
-  periodStart: string | null, body: string, evidence: Record<string, unknown>
+  periodStart: string | null, body: string, evidence: Record<string, unknown>,
+  // Warnings and stops: changed limits (a new version) notify again in the same period.
+  policyVersion?: number
 ): Promise<void> {
   const taskId = period === "TASK" ? scope.taskId : null;
   const metadata = JSON.stringify({ period, periodStart, ...evidence });
@@ -139,7 +141,7 @@ async function notify(
      VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
      ON CONFLICT (dedup_key) DO NOTHING RETURNING id`,
     [scope.organizationId, scope.projectId, taskId, kind, NOTICE_TITLES[kind], body, metadata,
-      ["budget", scope.projectId, kind, period, periodStart ?? "-", taskId ?? "-"].join(":")]
+      ["budget", scope.projectId, kind, period, periodStart ?? "-", taskId ?? "-", policyVersion ?? "-"].join(":")]
   );
   if (!created.rows[0]) return;
   await client.query(
@@ -190,7 +192,8 @@ export class BudgetStore {
           `${p.period} budget CHF ${p.limitChf}: spent ${p.spentChf}, reserved ${p.reservedChf}, next call up to ${bound}` +
             (foreign.length > 0 ? "; costs in another currency cannot be added" : ""),
           { limitChf: p.limitChf, spentChf: p.spentChf, reservedChf: p.reservedChf, boundChf: Number(bound),
-            policyVersion: policy.version, requestId: scope.requestId }
+            policyVersion: policy.version, requestId: scope.requestId },
+          policy.version
         );
       }
       if (foreign.length > 0) {

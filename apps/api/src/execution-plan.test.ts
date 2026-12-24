@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashPassword } from "@jev/auth";
 import { createDatabasePool, migrate } from "@jev/db";
-import { ModelGateway, plainUsage, PricingCatalog, ProviderCredentialStore, ProviderRegistry } from "@jev/model-gateway";
+import { BudgetStore, ModelGateway, plainUsage, PricingCatalog, ProviderCredentialStore, ProviderRegistry } from "@jev/model-gateway";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildApi } from "./app.js";
 
@@ -121,6 +121,9 @@ describe("execution plan routes", () => {
     const credentials = new ProviderCredentialStore(pool, randomBytes(32).toString("base64"));
     const admin = (await pool.query("SELECT id FROM users WHERE email='ep-admin@test.local' AND organization_id=$1", [orgA])).rows[0].id;
     await credentials.configure(orgA, "openai", "sk-test-simulated-provider-key", admin);
+    await new BudgetStore(pool).setPolicy(orgA, projectA, admin, {
+      monthlyLimitChf: 1000, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 80
+    });
     const gateway = new ModelGateway(pool, credentials, new ProviderRegistry().register({
       provider: "openai",
       async execute() { return { content: "ok", usage: plainUsage(4321, 7) }; },

@@ -7,7 +7,8 @@
 --    call. It counts in full until it has an outcome: the real cost
 --    (cost_events.budget_reservation_id) or a release saying why nothing was
 --    charged (budget_releases). Neither rows nor outcomes can be changed.
---  * notifications.dedup_key: one budget notice per project, kind, period and task.
+--  * notifications.dedup_key: one budget notice per project, kind, period and task
+--    (warnings and stops: also per policy version).
 
 ALTER TABLE projects ADD CONSTRAINT projects_id_organization_key UNIQUE (id, organization_id);
 

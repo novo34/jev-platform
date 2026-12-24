@@ -231,6 +231,21 @@ describe("PLT-017 budget guard", () => {
     expect((await callRows(p)).filter(r => r.outcome === "BLOCKED")).toHaveLength(3);
   });
 
+  it("notifies a stop again after the limits change, once per policy version", async () => {
+    const p = await project({ monthlyLimitChf: 1 });
+    const stop = () => expect(budgets.reserve(scope(p), 50)).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    await stop();
+    await stop();
+    expect(await notices(p)).toHaveLength(1);
+    await budgets.setPolicy(org, p.id, user, {
+      monthlyLimitChf: 2, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 80
+    });
+    await stop();
+    await stop();
+    expect((await notices(p)).map(n => n.kind)).toEqual(["BUDGET_HARD_STOP", "BUDGET_HARD_STOP"]);
+    expect(await audits(p)).toHaveLength(2);
+  });
+
   it("never adds another currency: it blocks", async () => {
     const p = await project({ monthlyLimitChf: 1_000_000 });
     await spend(p, 1, new Date().toISOString(), "USD");

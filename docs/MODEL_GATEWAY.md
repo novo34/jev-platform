@@ -99,7 +99,7 @@ Every provider attempt (first call, retry, cache failover and fallback) is guard
 
 **Stop.** `BUDGET_EXCEEDED` ends the whole execution (no other provider is tried) and is thrown as is, like `BUDGET_POLICY_REQUIRED`, `BUDGET_CURRENCY_UNSUPPORTED` and now `PRICING_REQUIRED` when it is the last failure. Each blocked call is a `BLOCKED` row of `model_provider_calls`.
 
-**Notices.** `BUDGET_WARNING` (projected spend reaches the threshold), `BUDGET_HARD_STOP` and `BUDGET_COST_ABOVE_BOUND` (the real cost, which is recorded, exceeded the reservation). One notification and one audit event per project, kind, period, period start and task; raising a limit does not re-arm a notice within the same period. A missing policy is configuration, not a stop: it only leaves the `BLOCKED` call row.
+**Notices.** `BUDGET_WARNING` (projected spend reaches the threshold), `BUDGET_HARD_STOP` and `BUDGET_COST_ABOVE_BOUND` (the real cost, which is recorded, exceeded the reservation). One notification and one audit event per project, kind, period, period start and task; warnings and stops also per policy version, so after a limit change they are raised again within the same period. A missing policy is configuration, not a stop: it only leaves the `BLOCKED` call row.
 
 **Other currencies.** A `cost_events` row with a positive amount in another currency inside a limited period blocks (`BUDGET_CURRENCY_UNSUPPORTED`): it is never added or ignored. The gateway only writes CHF.
 
