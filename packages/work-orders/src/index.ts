@@ -3,12 +3,13 @@ export {
   WorkOrderService,
   DEFAULT_INTENT_CLARIFY_ROUNDS,
   INTAKE_WORK_TYPE,
+  resolveAmbiguityThreshold,
   MAX_INTENT_CLARIFY_ROUNDS,
   MAX_CLARIFICATION_ANSWERS_LENGTH,
   type ReevaluateBlockedTasksResult,
   type WorkOrderServiceOptions
 } from "./service.js";
-export { IntentAcceptanceService } from "./intent-service.js";
+export { IntentAcceptanceService, lockOrderIntentVersions } from "./intent-service.js";
 export {
   DEFAULT_AMBIGUITY_BLOCK_THRESHOLD,
   isImplementationBlocked,

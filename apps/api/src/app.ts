@@ -7,6 +7,8 @@ import { registerControlRoutes } from "./control.js";
 import type { ProviderRegistry } from "@jev/model-gateway";
 import { registerProviderRoutes } from "./providers.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
+import type { ExecutionPlanServiceOptions } from "@jev/execution-plan";
+import { registerExecutionPlanRoutes } from "./execution-plan.js";
 import { registerWorkOrderRoutes, type WorkOrderRoutesOptions } from "./work-orders.js";
 import { ControlService, type GitHubInstallationFlow, type GitHubOperations } from "@jev/control";
 
@@ -19,6 +21,7 @@ interface BuildApiOptions {
   passwordRecovery?: PasswordRecoveryOptions;
   /** PLT-040 PR 6: injectable intent gateway/targets (tests); default builds the real gateway lazily from env. */
   workOrders?: WorkOrderRoutesOptions;
+  executionPlan?: ExecutionPlanServiceOptions;
 }
 
 export function buildApi(options: BuildApiOptions = {}) {
@@ -50,6 +53,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     });
     registerCacheMetricsRoutes(app, options.pool);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
+    registerExecutionPlanRoutes(app, options.pool, options.executionPlan);
   }
 
   return app;
