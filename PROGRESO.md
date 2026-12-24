@@ -303,6 +303,17 @@ de credenciales. Se conserva la revisión histórica de higiene de PLT-010 en el
 dinámicas requieren inspección de sus consumidores antes de proponer borrados.
 `.claude/agents/` define dos agentes de Claude Code: `lector-proyecto` (solo lectura) y `escritor-codigo`; no forman parte del producto.
 
+2026-12-24, corrección de dependencias vulnerables: vite 7.3.7 a 7.3.8, zod
+4.1.12 a 4.6.7, fast-uri 4.2.2/3.1.8 a 4.2.4/3.1.9 y semver 6.3.1/7.8.5 a
+6.3.2/7.8.6. `npm audit` (raíz y `scripts/`) queda en 0. En local con
+PostgreSQL 18: `npm ci`, typecheck, build, build web y navegador GitHub (6/6)
+correctos. Vitest: db 28, auth 5, projects 9, model-gateway 218, work-orders 119
+(1 omitida), control 133 (más 25 de node:test), queue 6, workspace 56
+(2 omitidas, Docker), staging 122, api 64, worker 55. En paralelo fallaron por
+tiempo de espera un hook de `migrations-concurrency` (db) y una prueba de SQL de
+roles (staging); repetidas en aislado, ambas suites pasan. NOT_RUN: CI, pruebas
+con Docker real y smoke del runtime restringido.
+
 ## Siguiente paso exacto
 
 PLT-040 (Adaptive intent and acceptance runtime), autorizada el 2026-11-19: las 5 PR están fusionadas (#48 a #52, main en `38ad42f`) y staging está desplegado con esa revisión. 1. El operador debe decidir la aceptación de PLT-040 (sigue TODO en Foundation) con las excepciones anotadas en `next_action`; sin ella no se marca DONE ni cambian `last_completed` y `next_task`. 2. Confirmar de forma directa la migración 0032 en staging. 3. La prueba real del generador con proveedor requiere autorización del operador por el gasto. 4. PLT-041 depende de PLT-040. Lo siguiente sobre PLT-052 se conserva a continuación.
