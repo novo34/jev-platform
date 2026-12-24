@@ -81,6 +81,7 @@ describe("migrate under concurrency", () => {
       // No session still holds the migration lock.
       const locks = await pool.query(
         `SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
            AND objid = (hashtextextended('jev:schema-migrations', 0) & 4294967295)::oid`
       );
       expect(locks.rowCount).toBe(0);
