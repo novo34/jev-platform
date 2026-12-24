@@ -156,6 +156,11 @@ jobs:
           docker compose -f docker-compose.staging.yml exec -T postgres psql -U postgres -d jev_staging -Atc "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member OR r.oid=m.roleid WHERE r.rolname='jev_runtime'" | grep -x '0'
           docker compose -f docker-compose.staging.yml exec -T web wget -q -O /dev/null http://127.0.0.1:8080/
           docker compose -f docker-compose.staging.yml exec -T web wget -q -O /dev/null http://127.0.0.1:8080/api/ready
+          # HTTP to HTTPS follows Cloudflare's Cf-Visitor; busybox wget cannot stop at a redirect, so curl.
+          edge() { docker compose -f docker-compose.staging.yml exec -T web curl -s -o /dev/null -w '%{http_code} %header{location}' -H 'Host: jev.iare.io' "$@"; }
+          test "$(edge -H 'Cf-Visitor: {"scheme":"http"}' 'http://127.0.0.1:8080/api/ready?a=1')" = '308 https://jev.iare.io/api/ready?a=1'
+          test "$(edge -H 'Cf-Visitor: {"scheme":"https"}' http://127.0.0.1:8080/)" = '200 '
+          test "$(edge http://127.0.0.1:8080/)" = '200 '
 
   workspace-docker:
     runs-on: ubuntu-latest

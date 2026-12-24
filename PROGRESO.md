@@ -330,8 +330,9 @@ https://jev.nuvurent.com, que todavía está encendido. Desplegado en jev.iare.i
 que implica aplicadas las 32 migraciones (inferido; la base no se consultó). El SHA se infiere del
 despliegue tras la fusión y del comportamiento; no se leyó en el servidor. El operador confirmó que
 `JEV_STAGING_RESET_ORIGIN` y `JEV_STAGING_GITHUB_CALLBACK_URL` apuntan a jev.iare.io. Pendiente:
-redirección de HTTP a HTTPS en Cloudflare antes de introducir claves o contraseñas (`http://jev.iare.io`
-sigue dando 200 sin redirigir), confirmar las URL en la propia GitHub App, login real, correo de
+desplegar y comprobar la redirección de HTTP a HTTPS antes de introducir claves o contraseñas
+(implementada en `deploy/staging/nginx.conf` según `Cf-Visitor`, rama `fix/staging-https`, sin desplegar;
+`http://jev.iare.io` daba 200 sin redirigir), confirmar las URL en la propia GitHub App, login real, correo de
 recuperación real, pasar `JEV_INTENT_MODEL` a la API en `docker-compose.staging.yml` (hoy no se pasa y la
 generación automática queda inactiva), y comparar datos, hacer copia y parar solo el JEV Staging de
 Hostinger. Su VPS aloja también https://demo.staging.nuvurent.com (responde 200 ese día) y el Dokploy que
