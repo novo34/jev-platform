@@ -12,7 +12,7 @@ const configSchema = z.object({
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/),
   clientId: z.string().min(1).max(128),
   clientSecret: z.string().min(16).max(512),
-  callbackUrl: z.url().refine((value) => {
+  callbackUrl: z.url({ abort: true }).refine((value) => {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password &&
       !url.search && !url.hash &&
