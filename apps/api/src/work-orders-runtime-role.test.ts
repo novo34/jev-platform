@@ -7,6 +7,9 @@ import { hashPassword } from "@jev/auth";
 import type { ModelGatewayRequest, ModelGatewayResult } from "@jev/model-gateway";
 import type { IntentModelGateway } from "@jev/work-orders";
 import path from "node:path";
+import {
+  ModelGateway, ModelGatewayError, PricingCatalog, ProviderCredentialStore, ProviderRegistry, plainUsage
+} from "@jev/model-gateway";
 import { buildApi } from "./app.js";
 
 // PLT-040 PR 6 routes end to end under the RESTRICTED runtime role: the API
@@ -122,6 +125,54 @@ describe("work-order routes with the restricted runtime role", () => {
     expect(later.json().contract).toMatchObject({ orderId: ambiguous, version: 1 });
     const audit = await admin.query("SELECT action FROM audit_events WHERE project_id=$1 AND actor_id=$2 ORDER BY created_at", [project, adminUser]);
     expect(audit.rows.map((r) => r.action)).toEqual(["ORDER_CREATED", "INTENT_CLARIFIED", "ACCEPTANCE_CONTRACT_CREATED"]);
+    await app.close();
+  });
+
+  it("budgets work under the restricted role, which cannot lower spend or reservations", async () => {
+    const app = buildApi({ pool: runtime });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email: "rt-admin@test.local", password } });
+    const headers = { authorization: `Bearer ${login.json().token}` };
+    const put = await app.inject({
+      method: "PUT", url: `/projects/${project}/budget`, headers,
+      payload: { monthlyLimitChf: 5000, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 1 }
+    });
+    expect(put.statusCode, put.body).toBe(200);
+    const task = (await admin.query("SELECT id, order_id FROM tasks WHERE project_id=$1 LIMIT 1", [project])).rows[0];
+    const store = new ProviderCredentialStore(runtime, randomBytes(32).toString("base64"));
+    await store.configure(org, "openai", "sk-runtime-budget-secret", adminUser);
+    let reject = false;
+    const gateway = new ModelGateway(runtime, store, new ProviderRegistry().register({
+      provider: "openai",
+      async execute() {
+        if (reject) throw new ModelGatewayError("PROVIDER_HTTP_ERROR", "bad request", false, 400);
+        return { content: "ok", usage: plainUsage(1, 1) };
+      },
+      async health() { return { ok: true }; }
+    }), new PricingCatalog({ "openai:*": { inputPerMillionChf: 1_000_000, outputPerMillionChf: 1_000_000, cacheReadPerMillionChf: 0 } }));
+    const call = (maxOutputTokens: number) => gateway.execute({
+      requestId: randomUUID(), organizationId: org, projectId: project, taskId: task.id, orderId: task.order_id,
+      agentRole: "DEVELOPER", prompt: "runtime", maxOutputTokens, maxRetries: 0, targets: [{ provider: "openai", model: "m" }]
+    });
+    await call(10); // reservation, cost event, warning notification and audit
+    reject = true;
+    await expect(call(10)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" }); // release
+    await expect(call(32_768)).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    const notices = (await app.inject({ method: "GET", url: `/projects/${project}/notifications`, headers })).json().notifications;
+    expect(notices.map((n: { kind: string }) => n.kind).sort()).toEqual(["BUDGET_HARD_STOP", "BUDGET_WARNING"]);
+    const read = await app.inject({ method: "POST", url: `/projects/${project}/notifications/${notices[0].id}/read`, headers });
+    expect(read.statusCode).toBe(204);
+    const budget = (await app.inject({ method: "GET", url: `/projects/${project}/budget`, headers })).json();
+    expect(budget.periods.find((p: { period: string }) => p.period === "MONTH")).toMatchObject({ spentChf: 2, reservedChf: 0 });
+    for (const table of ["cost_events", "budget_reservations", "budget_releases", "budget_policies", "notifications"]) {
+      await expect(runtime.query(`DELETE FROM ${table}`), table).rejects.toMatchObject({ code: "42501" });
+    }
+    for (const sql of [
+      "UPDATE cost_events SET amount = 0", "UPDATE budget_reservations SET amount_chf = 0",
+      "UPDATE budget_policies SET monthly_limit_chf = 1", "UPDATE notifications SET dedup_key = NULL",
+      "UPDATE tasks SET max_cost = 0", "TRUNCATE budget_reservations CASCADE"
+    ]) {
+      await expect(runtime.query(sql), sql).rejects.toMatchObject({ code: "42501" });
+    }
     await app.close();
   });
 });

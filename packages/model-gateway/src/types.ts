@@ -165,6 +165,9 @@ export class ModelGatewayError extends Error {
       | "PROMPT_TOO_LARGE_FOR_TIER"
       | "CACHE_CONFIG_INVALID"
       | "NOT_ESTIMABLE"
+      | "BUDGET_POLICY_REQUIRED"
+      | "BUDGET_EXCEEDED"
+      | "BUDGET_CURRENCY_UNSUPPORTED"
       | "ALL_PROVIDERS_FAILED"
       | "PROVIDER_CIRCUIT_OPEN",
     message: string = code,

@@ -106,6 +106,30 @@ y reglas puras. Decisiones de proyecto ajustables: presupuestos `GENERAL` 12000 
 solo cambia `dependencies` o grupo paralelo con REORDER. El ejemplo `context-pack.json` de Foundation
 cumple el esquema, pero no REQ-CTX-003 (un elemento sin provenance).
 
+Sesión de PLT-017 (guard de presupuesto, 2026-12-24; rama `feat/plt-017-1-presupuestos`,
+sobre `origin/main` `f8e5dae`; cambios locales SIN commit, push ni PR). Migración
+`0034_project_budgets.sql`, `packages/model-gateway/src/budget.ts`, guardia en el gateway antes de
+cada intento y rutas `budget` y `notifications` del API. Diseño y decisiones en
+[MODEL_GATEWAY.md](docs/MODEL_GATEWAY.md#project-budgets-plt-017).
+
+- Cambio de comportamiento: sin política de presupuesto no se llama a ningún proveedor. Tras
+  desplegar `0034` hay que repetir la provisión y fijar un presupuesto por proyecto
+  ([staging](deploy/staging/README.md)).
+- Validaciones locales: `typecheck`, `build`, pruebas de los doce paquetes con PostgreSQL real
+  (db 37, api 89, model-gateway 234, work-orders 158, control 133 y 25, auth 5, projects 9,
+  execution-plan 88, queue 6, workspace 56 y 2 omitidas, staging 121 y 1 omitida, worker 55),
+  `smoke:restricted-runtime` en PostgreSQL 16 en Docker (PASS, 34 migraciones; contenedor borrado)
+  y `git diff --check`. Ninguna llamada real a proveedores.
+- Control: `validate_development_control.py` y `next_task.py --check` sobre Foundation `b023bf9`
+  dan PLT-017 como NEXT_TASK (PLT-041 DONE). El bloque JSON de este archivo sigue en PLT-040 y no
+  se ha tocado en esta sesión: está desactualizado.
+- No comprobado: CI, revisión (Greptile), `docker build`, `npm ci` limpio, navegador (no hay panel
+  web) y staging.
+- Límites: no hay forma por API de liberar una reserva huérfana; las notificaciones son las 100 más
+  recientes sin paginación ni estado por usuario.
+- Siguiente acción: revisar el diff y, con autorización del operador, commit, PR, CI y revisión;
+  antes de desplegar, decidir los límites CHF de cada proyecto.
+
 ## Funcionalidades completadas
 
 | Criterio canónico de PLT-010 | Estado y evidencia |

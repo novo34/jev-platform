@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { ProviderCredentialStore } from "./credentials.js";
 import { PricingCatalog } from "./pricing.js";
+import { BudgetStore } from "./budget.js";
 import { ProviderRegistry } from "./adapters.js";
 import { observedCacheStatus } from "./usage.js";
 import {
@@ -22,7 +23,7 @@ import {
 import type { CostEstimate } from "./pricing.js";
 
 export interface GatewayAlert {
-  code: "COST_NOT_ESTIMABLE" | "PROMPT_UNSTABLE_CONTENT";
+  code: "COST_NOT_ESTIMABLE" | "COST_ABOVE_BUDGET_BOUND" | "PROMPT_UNSTABLE_CONTENT";
   requestId: string;
   organizationId: string;
   provider: ModelProvider;
@@ -35,6 +36,30 @@ export interface GatewayAlert {
 // ever decides tier rejection; it is never used to price a call.
 function estimatePromptTokens(prompt: string): number {
   return Math.ceil(Buffer.byteLength(prompt, "utf8") / 2);
+}
+
+// Sent to the provider when the caller sets no cap, so the reserved bound is real.
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+// Message framing the provider may add on top of the content.
+const INPUT_OVERHEAD_TOKENS = 256;
+
+// Unlike estimatePromptTokens this must never fall short: one token per UTF-8
+// byte of everything sent.
+export function inputTokenUpperBound(prompt: string, built?: BuiltPrompt): number {
+  const blocks = built
+    ? [built.toolsText, ...built.blocks.map(b => b.text)].reduce((n, t) => n + Buffer.byteLength(t ?? "", "utf8"), 0)
+    : 0;
+  return Math.max(Buffer.byteLength(prompt, "utf8"), blocks) + INPUT_OVERHEAD_TOKENS;
+}
+
+// Failures that prove nothing was charged. Everything else (timeout, network,
+// 408/409/429, 5xx, unreadable response) keeps the reservation.
+const REJECTED_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 422]);
+function notChargedReason(error: ModelGatewayError): "NOT_SENT" | "PROVIDER_REJECTED" | undefined {
+  // Adapters raise INVALID_REQUEST only before sending.
+  if (error.code === "INVALID_REQUEST") return "NOT_SENT";
+  return error.code === "PROVIDER_HTTP_ERROR" && error.status !== undefined && REJECTED_STATUSES.has(error.status)
+    ? "PROVIDER_REJECTED" : undefined;
 }
 
 // Cache state decided by the gateway itself (switch off, or cache failover),
@@ -58,6 +83,7 @@ interface CircuitState {
 
 export class ModelGateway {
   private readonly circuits = new Map<string, CircuitState>();
+  private readonly budget: BudgetStore;
 
   constructor(
     private readonly pool: Pool,
@@ -73,7 +99,9 @@ export class ModelGateway {
     // Secret of the tenant_namespace HMAC (JEV_TENANT_NAMESPACE_SECRET, read by
     // the caller, never here). Required only for segmented requests.
     private readonly tenantNamespaceSecret?: string
-  ) {}
+  ) {
+    this.budget = new BudgetStore(pool);
+  }
 
   // Segmented request -> canonical prompt (tenant_namespace per organization and
   // project). Plain `prompt` requests return undefined.
@@ -294,6 +322,8 @@ export class ModelGateway {
       : undefined;
     const timeoutMs = request.timeoutMs ?? 120_000;
     const maxRetries = request.maxRetries ?? 1;
+    const maxOutputTokens = request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+    const inputBound = inputTokenUpperBound(promptText, built);
     // A per-provider retry limit alone does not cap fallback spending.
     let remainingProviderAttempts = 8;
     let previousProvider: ModelProvider | undefined;
@@ -469,15 +499,40 @@ export class ModelGateway {
       let cacheErrorReason: string | undefined;
       let allowedRetries = maxRetries;
 
+      const scope = {
+        organizationId: request.organizationId, projectId: request.projectId, taskId: request.taskId,
+        requestId: request.requestId, provider: target.provider, model: target.model
+      };
+      const boundChf = this.pricing.upperBoundChf(target.provider, target.model, inputBound, maxOutputTokens);
+      let reservationId = "";
+      // Error of a paid attempt that is being retried and has no call row yet.
+      let retrying: ModelGatewayError | undefined;
+
       while (attempts <= allowedRetries && remainingProviderAttempts > 0) {
         attempts += 1;
         remainingProviderAttempts -= 1;
+        try {
+          reservationId = await this.budget.reserve(scope, boundChf);
+        } catch (error) {
+          // A budget stop ends the whole execution: no retry, no fallback.
+          if (error instanceof ModelGatewayError) {
+            if (retrying) await this.recordFailure(
+              request, target.provider, target.model,
+              retrying.code === "PROVIDER_TIMEOUT" ? "TIMEOUT" : "FAILED",
+              attempts - 1, Date.now() - started, previousProvider, retrying.code
+            );
+            await this.recordFailure(
+              request, target.provider, target.model, "BLOCKED", 0, 0, previousProvider, error.code
+            );
+          }
+          throw error;
+        }
         try {
           response = await adapter.execute(apiKey, {
             model: target.model,
             prompt: promptText,
             ...(built ? { built } : {}),
-            maxOutputTokens: request.maxOutputTokens,
+            maxOutputTokens,
             timeoutMs,
             ...(explicitCache ? { cache: { ...cacheOptions, enabled: cacheActive } } : {})
           });
@@ -492,6 +547,9 @@ export class ModelGateway {
                   true
                 );
           lastError = typed;
+          const reason = notChargedReason(typed);
+          // If the release cannot be stored the reservation just keeps counting.
+          if (reason) await this.budget.release(reservationId, reason).catch(() => undefined);
 
           if (cacheActive && !cacheFallbackUsed && remainingProviderAttempts > 0 &&
               isCacheAttributableError(typed)) {
@@ -507,6 +565,7 @@ export class ModelGateway {
               Date.now() - started, previousProvider, typed.code,
               { status: "ERROR", reason: cacheErrorReason }
             );
+            retrying = undefined;
             continue;
           }
 
@@ -521,6 +580,7 @@ export class ModelGateway {
             // Never retry before the server's delay; prefer fallback if it
             // exceeds our bounded per-retry budget.
             if (delayMs <= 5_000) {
+              retrying = typed;
               await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
               continue;
             }
@@ -599,8 +659,22 @@ export class ModelGateway {
         estimate,
         notEstimableReason,
         observedOverride,
-        hashes
+        hashes,
+        reservationId
       );
+      if (estimate && estimate.estimatedCostChf > boundChf) {
+        // The call is already recorded: a failing notice must not turn it into an error.
+        try {
+          await this.budget.costAboveBound(scope, boundChf, estimate.estimatedCostChf);
+          this.onAlert({
+            code: "COST_ABOVE_BUDGET_BOUND", requestId: request.requestId,
+            organizationId: request.organizationId, provider: target.provider, model: target.model,
+            reason: `cost ${estimate.estimatedCostChf} CHF is above the reserved bound ${boundChf} CHF`
+          });
+        } catch {
+          console.error(JSON.stringify({ level: "alert", code: "BUDGET_NOTICE_FAILED", requestId: request.requestId }));
+        }
+      }
       this.success(
         request.organizationId,
         target.provider,
@@ -620,6 +694,7 @@ export class ModelGateway {
       };
     }
 
+    if (lastError instanceof ModelGatewayError && lastError.code === "PRICING_REQUIRED") throw lastError;
     throw new ModelGatewayError(
       "ALL_PROVIDERS_FAILED",
       lastError instanceof Error ? lastError.message : "all providers failed"
@@ -670,7 +745,8 @@ export class ModelGateway {
     estimate: CostEstimate | undefined,
     notEstimableReason: string | undefined,
     cacheOverride?: CacheOverride,
-    hashes?: PrefixHashes
+    hashes?: PrefixHashes,
+    reservationId?: string
   ): Promise<void> {
     const client = await this.pool.connect();
     try {
@@ -721,8 +797,9 @@ export class ModelGateway {
       if (estimate) await client.query(
         `INSERT INTO cost_events (
            organization_id, project_id, order_id, task_id,
-           provider, model, currency, amount, usage
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'CHF', $7, $8::jsonb)`,
+           provider, model, currency, amount, usage, budget_reservation_id, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'CHF', $7, $8::jsonb, $9,
+                   COALESCE((SELECT created_at FROM budget_reservations WHERE id = $9), NOW()))`,
         [
           request.organizationId,
           request.projectId,
@@ -736,7 +813,8 @@ export class ModelGateway {
             ...usage,
             attempts,
             fallbackFrom: fallbackFrom ?? null
-          })
+          }),
+          reservationId ?? null
         ]
       );
       await client.query("COMMIT");

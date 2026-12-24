@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import {
-  AnthropicAdapter, CacheMetricsReader, CachePolicy, ModelGateway, PricingCatalog,
+  AnthropicAdapter, BudgetStore, CacheMetricsReader, CachePolicy, ModelGateway, PricingCatalog,
   ProviderCredentialStore, ProviderRegistry, type GatewayAlert
 } from "./index.js";
 
@@ -88,18 +88,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await pool.query("TRUNCATE task_state_history");
-  for (const t of [A, B, C]) {
-    await pool.query("DELETE FROM model_provider_calls WHERE organization_id = $1", [t.org]);
-    await pool.query("DELETE FROM cost_events WHERE organization_id = $1", [t.org]);
-    await pool.query("DELETE FROM provider_credentials WHERE organization_id = $1", [t.org]);
-    await pool.query("DELETE FROM audit_events WHERE organization_id = $1", [t.org]);
-    await pool.query("DELETE FROM tasks WHERE project_id = $1", [t.project]);
-    await pool.query("DELETE FROM repositories WHERE id = $1", [t.repo]);
-    await pool.query("DELETE FROM projects WHERE id = $1", [t.project]);
-    await pool.query("DELETE FROM users WHERE id = $1", [t.user]);
-    await pool.query("DELETE FROM organizations WHERE id = $1", [t.org]);
-  }
+  // Budget records are append-only (PLT-017): the disposable database keeps its rows.
   await pool.end();
 });
 
@@ -260,6 +249,11 @@ describe("PLT-052 unstable prefix alert between calls of the same task", () => {
   beforeAll(async () => {
     await credentials.configure(A.org, "anthropic", "anthropic-test-secret-1234", A.user);
     await credentials.configure(B.org, "anthropic", "anthropic-test-secret-1234", B.user);
+    for (const t of [A, B]) {
+    await new BudgetStore(pool).setPolicy(t.org, t.project, t.user, {
+      monthlyLimitChf: 99_999_999, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 100
+    });
+    }
   });
 
   it("stores the fingerprint and does not alert on the first call or on an identical prefix", async () => {

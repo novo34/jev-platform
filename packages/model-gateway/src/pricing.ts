@@ -142,6 +142,18 @@ export class PricingCatalog {
     return this.missingRates(provider, model).length === 0;
   }
 
+  // Most a single attempt can cost: every input token at the dearest input or
+  // cache rate plus the whole output cap, rounded up to the accounting scale.
+  upperBoundChf(provider: string, model: string, inputTokens: number, outputTokens: number): number {
+    const rate = this.rateFor(provider, model);
+    if (!rate) throw new ModelGatewayError("PRICING_REQUIRED", `pricing is required: ${provider}/${model}`);
+    const input = Math.max(rate.inputPerMillionChf, ...OPTIONAL_RATE_KEYS.map(key => rate[key] ?? 0));
+    // chf * 1e6 = tokens * rate per million; the 1e-6 absorbs float noise.
+    const micro = Math.ceil(inputTokens * input + outputTokens * rate.outputPerMillionChf - 1e-6);
+    // Above the NUMERIC(14,6) range the reservation insert would fail anyway.
+    return Math.min(micro / 1_000_000, MAX_RECORDED_COST_CHF);
+  }
+
   // Conservative pre-call tier check: true when the configured rate has a
   // prompt ceiling and the estimated prompt exceeds it.
   exceedsTier(provider: string, model: string, estimatedPromptTokens: number): boolean {

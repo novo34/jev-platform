@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 32,
+  assert(expected.size === 35,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -322,7 +322,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -543,7 +543,17 @@ async function validateCheckConstraintSurface(pool) {
     "execution_step_handoffs:execution_step_handoffs_step_id_check",
     "execution_step_handoffs:execution_step_handoffs_authorized_resources_check",
     "execution_step_handoffs:execution_step_handoffs_document_check",
-    "execution_step_handoffs:execution_step_handoffs_columns_match_document_check"
+    "execution_step_handoffs:execution_step_handoffs_columns_match_document_check",
+    // PLT-017 migration 0034 (budgets).
+    "budget_policies:budget_policies_version_check",
+    "budget_policies:budget_policies_monthly_limit_chf_check",
+    "budget_policies:budget_policies_daily_limit_chf_check",
+    "budget_policies:budget_policies_task_limit_chf_check",
+    "budget_policies:budget_policies_warning_threshold_pct_check",
+    "budget_policies:budget_policies_limits_check",
+    "budget_reservations:budget_reservations_amount_chf_check",
+    "budget_releases:budget_releases_reason_check",
+    "cost_events:cost_events_budget_currency_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,

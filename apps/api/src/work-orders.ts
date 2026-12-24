@@ -31,7 +31,7 @@ import { requireAuthenticatedUser } from "./auth.js";
 // The organization and author always come from the session, never the body.
 //
 // SAFE BY DEFAULT: nothing here calls a provider unless the operator configured
-// JEV_INTENT_MODEL, the CHF pricing of that model, the secret key and the tenant
+// JEV_INTENT_MODEL, a budget policy for the project (PLT-017), the CHF pricing of that model, the secret key and the tenant
 // namespace secret. Every missing piece fails with a clear error BEFORE the
 // intake task is created or any call is made. Only POST /projects/:id/work-orders,
 // POST .../orders/:orderId/clarifications and
@@ -53,6 +53,15 @@ class IntentRouteConfigError extends Error {
     super(message);
   }
 }
+
+const BUDGET_MESSAGES: Partial<Record<ModelGatewayError["code"], string>> = {
+  BUDGET_POLICY_REQUIRED:
+    "This project has no budget. An organization ADMIN must set one with PUT /projects/:projectId/budget.",
+  BUDGET_EXCEEDED:
+    "The project budget does not cover the next model call. See GET /projects/:projectId/budget; an ADMIN can change the limits.",
+  BUDGET_CURRENCY_UNSUPPORTED:
+    "The project has recorded costs in a currency other than CHF, so its budget cannot be checked."
+};
 
 function resolveGenerator(pool: Pool, options: WorkOrderRoutesOptions): IntentBriefGenerator {
   const env = options.env ?? process.env;
@@ -134,6 +143,9 @@ function fail(reply: FastifyReply, error: unknown) {
     return reply
       .code(error.code === "INTENT_MODEL_NOT_CONFIGURED" ? 503 : 502)
       .send({ error: error.code, message: error.message });
+  }
+  if (error instanceof ModelGatewayError && BUDGET_MESSAGES[error.code]) {
+    return reply.code(409).send({ error: error.code, message: BUDGET_MESSAGES[error.code] });
   }
   if (error instanceof ModelGatewayError) {
     // Codes only: provider details never leave the gateway.

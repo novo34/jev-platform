@@ -6,6 +6,7 @@ import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./passwo
 import { registerControlRoutes } from "./control.js";
 import type { ProviderRegistry } from "@jev/model-gateway";
 import { registerProviderRoutes } from "./providers.js";
+import { registerBudgetRoutes } from "./budget.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import type { ExecutionPlanServiceOptions } from "@jev/execution-plan";
 import { registerExecutionPlanRoutes } from "./execution-plan.js";
@@ -52,6 +53,7 @@ export function buildApi(options: BuildApiOptions = {}) {
       registry: options.providerRegistry
     });
     registerCacheMetricsRoutes(app, options.pool);
+    registerBudgetRoutes(app, options.pool);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan);
   }

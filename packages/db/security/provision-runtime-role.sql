@@ -95,6 +95,14 @@ BEGIN
   END IF;
 END;
 $jev_blueprint_revoke$;
+DO $jev_budget_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.budget_reservations') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.budget_policies, public.budget_reservations, public.budget_releases,
+      public.notifications FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_budget_revoke$;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM jev_runtime;
 GRANT USAGE ON SCHEMA public TO jev_runtime;
@@ -219,6 +227,17 @@ BEGIN
   END LOOP;
 END;
 $jev_cache_views$;
+-- PLT-017 budgets: append-only, INSERT only (SELECT comes from the schema-wide
+-- grant). The runtime can never delete or lower spend or reservations.
+DO $jev_budget_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.budget_reservations') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.budget_policies, public.budget_reservations, public.budget_releases,
+      public.notifications TO jev_runtime;
+    GRANT UPDATE (status, read_at) ON TABLE public.notifications TO jev_runtime;
+  END IF;
+END;
+$jev_budget_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;
