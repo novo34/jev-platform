@@ -309,6 +309,20 @@ describe("PLT-041 migration 0033 (execution blueprint storage)", () => {
     await revision;
   });
 
+  it("rejects a BLOCKED pack that commits while the handoff waits for the lock", async () => {
+    const { task, id } = await setup();
+    const blocked = pack(task, { version: 2, status: "BLOCKED", block_reason: "missing" }, ["spec"]);
+    await owner.query("BEGIN");
+    await insert("execution_blueprints", blueprint(task, id, 2));
+    await insert("plan_revisions", planRevision(id, 1));
+    await insert("context_packs", blocked);
+    const waiting = expectCode(
+      insert("execution_step_handoffs", handoff(task, id, blocked.id, 2), other), "23514");
+    await waitUntilBlocked(other);
+    await owner.query("COMMIT");
+    await waiting;
+  });
+
   it("is append-only even for the owner, and the runtime role only gets SELECT and INSERT", async () => {
     const { task, id, packId } = await setup();
     await revise(task, id, 1);

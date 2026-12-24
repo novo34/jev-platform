@@ -63,6 +63,15 @@ implementa la PR 6/6 en la rama `claude/wonderful-franklin-jo4edb` (reiniciada d
 
 Sesión de PLT-040 del 2026-11-19 (autorizada por el operador, PR 1 de varias pequeñas). PLT-052 se aceptó como terminada el 2026-11-18; su marca DONE en Foundation está fusionada en la [PR #31 de Foundation](https://github.com/novo34/base-skills_klever/pull/31) (commit `73f6618`, 2026-11-19). Esta sesión implementó la PR 1 (almacenamiento de IntentBrief y AcceptanceContract, [PR #48](https://github.com/novo34/jev-platform/pull/48), `e8c1532`, fusionada): migración `0031`, copia versionada de los esquemas de Foundation, validación con ajv y `IntentAcceptanceService` en `packages/work-orders`. No incluía el bloqueo por ambigüedad (PR 2, [#49](https://github.com/novo34/jev-platform/pull/49), `18ed379`), la integración con órdenes (PR 3, [#50](https://github.com/novo34/jev-platform/pull/50), `a7f4c30`) ni rutas HTTP; después se fusionaron la PR 4 de generación automática ([#51](https://github.com/novo34/jev-platform/pull/51), `8b4d532`) y la PR 5 de aclaración automática y desbloqueo ([#52](https://github.com/novo34/jev-platform/pull/52), `38ad42f`).
 
+Sesión de PLT-041 PR 3 (rama `feat/plt-041-3-servicio`, sin commit): `ExecutionPlanService` en
+`packages/execution-plan` y rutas en `apps/api/src/execution-plan.ts` (blueprint, revisiones,
+workflow, ContextPack y handoff; ninguna ejecuta agentes ni llama a un proveedor). Pendiente:
+lectura de reglas y especificaciones del repositorio (solo está la interfaz `ContextSource`),
+presupuesto (PLT-017), locks y estado de pasos (scheduler), aprobaciones ligadas a la revisión y
+uso de `requestId = handoff_id` por un ejecutor futuro. Sin fuente de política de gates en el
+producto. `github-operations.test.ts` de `control` (sin cambios aquí) falla de forma intermitente
+en local, también a solas con una base nueva. PLT-041 sigue TODO.
+
 Sesión de PLT-041 PR 2 (rama `feat/plt-041-2-reglas`, sin commit): paquete nuevo
 `packages/execution-plan` (`@jev/execution-plan`) con la copia de 6 esquemas de Foundation
 (commit `73f6618`) y reglas puras, sin base de datos ni conexión al producto: blueprint,

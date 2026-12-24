@@ -131,7 +131,7 @@ export interface WorkOrderServiceOptions {
   ambiguityThreshold?: number;
 }
 
-function resolveAmbiguityThreshold(explicit?: number): number {
+export function resolveAmbiguityThreshold(explicit?: number): number {
   let value: number = DEFAULT_AMBIGUITY_BLOCK_THRESHOLD;
   if (explicit !== undefined) {
     value = explicit;

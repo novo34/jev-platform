@@ -271,17 +271,12 @@ $jev$;
 CREATE FUNCTION jev_guard_step_handoff()
 RETURNS trigger LANGUAGE plpgsql
 AS $jev$
+DECLARE
+  pack_status TEXT;
 BEGIN
   -- A snapshot taken before the lock would hide a newer committed revision.
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'execution step handoffs require READ COMMITTED' USING ERRCODE='25001';
-  END IF;
-  -- REQ-CTX-005/008. EXISTS on BLOCKED: a missing pack is left to the foreign key.
-  -- Packs are immutable, so this needs no lock.
-  IF EXISTS (
-    SELECT 1 FROM context_packs c WHERE c.id = NEW.context_pack_id AND c.status = 'BLOCKED'
-  ) THEN
-    RAISE EXCEPTION 'a handoff cannot use a BLOCKED context pack' USING ERRCODE='23514';
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('jev:blueprint:' || NEW.blueprint_id, 0));
   IF EXISTS (
@@ -289,6 +284,15 @@ BEGIN
      WHERE b.blueprint_id = NEW.blueprint_id AND b.revision > NEW.blueprint_revision
   ) THEN
     RAISE EXCEPTION 'stale blueprint revision: a newer revision exists' USING ERRCODE='40001';
+  END IF;
+  -- REQ-CTX-005/008. After the lock, and requiring a visible pack: one that commits
+  -- while this insert waits would otherwise reach the foreign key unchecked.
+  SELECT c.status INTO pack_status FROM context_packs c WHERE c.id = NEW.context_pack_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'the context pack of the handoff does not exist' USING ERRCODE='23503';
+  END IF;
+  IF pack_status <> 'READY' THEN
+    RAISE EXCEPTION 'a handoff requires a READY context pack' USING ERRCODE='23514';
   END IF;
   RETURN NEW;
 END;
