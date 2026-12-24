@@ -195,9 +195,9 @@ https://github.com/settings/apps/new under the authorized owning account.
 | Setting | Value |
 | --- | --- |
 | App name | Proposed: JEV novo34 staging; use the actual unique name/slug GitHub accepts |
-| Homepage URL | https://jev.nuvurent.com |
-| User authorization callback URL | https://jev.nuvurent.com/api/integrations/github/callback |
-| Setup URL | https://jev.nuvurent.com/api/integrations/github/callback |
+| Homepage URL | https://jev.iare.io |
+| User authorization callback URL | https://jev.iare.io/api/integrations/github/callback |
+| Setup URL | https://jev.iare.io/api/integrations/github/callback |
 | Request user authorization during installation | OFF — this implementation performs OAuth after Setup |
 | Expire user authorization tokens | ON |
 | Webhook active / events | OFF / none; this integration does not depend on webhook delivery |
@@ -298,7 +298,7 @@ key. Keys are read on API startup; editing the file alone does not reload the ke
 3. Register the test project/repository and prepare a RUNNING task through the
    existing ProjectRegistryService / WorkOrderService contracts. Record their UUIDs.
    These services, not ad-hoc parallel tables, remain authoritative.
-4. Sign in at https://jev.nuvurent.com. In Settings → GitHub App enter those canonical
+4. Sign in at https://jev.iare.io. In Settings → GitHub App enter those canonical
    project/repository IDs and choose Install/link. Complete GitHub selection and
    user OAuth. Verify final success, persisted linkage, numeric identity and audit.
 5. Connect each writer's identity using the second button. Confirm another tenant,
