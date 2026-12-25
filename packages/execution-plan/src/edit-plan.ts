@@ -48,7 +48,7 @@ const EXECUTION_CONFIG = new Set([
 const fail = (code: EditPlanErrorCode, message: string): never => { throw new EditPlanError(code, message); };
 
 /** JSON.parse keeps the last of two equal keys, so a response with duplicates reads two ways. */
-function hasDuplicateKeys(json: string): boolean {
+export function hasDuplicateKeys(json: string): boolean {
   const tokens = json.match(/"(?:[^"\\]+|\\.)*"|[{}:]/g) ?? [];
   const objects: Set<string>[] = [];
   return tokens.some((token, index) => {
@@ -83,7 +83,7 @@ const hasExactKeys = (value: unknown, keys: string[]): value is Record<string, u
   typeof value === "object" && value !== null && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
-function checkPath(path: string, authorized: readonly string[]): void {
+export function checkPath(path: string, authorized: readonly string[]): void {
   let canonical: string | null = null;
   try { canonical = normalizeResource(path); } catch { /* rejected below */ }
   if (

@@ -144,3 +144,36 @@ export function parseDiffOutput(stdout: string): { changed: string[]; unignored:
     ? { changed, unignored, diff: fields.slice(i + 1).join("\0") }
     : { changed: [], unignored: [], diff: "" };
 }
+
+/**
+ * PLT-015. `sh -c COMMIT_DIFF_SCRIPT sh <base> <head>` over the objects copied right after the clone:
+ * no working tree, no config and no attribute of the repository takes part.
+ */
+export const COMMIT_DIFF_SCRIPT = [
+  "set -euo pipefail",
+  "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1",
+  "git init -q --bare --template= /tmp/repo",
+  "export GIT_DIR=/tmp/repo GIT_ALTERNATE_OBJECT_DIRECTORIES=/base/objects",
+  'g() { git --no-pager -c core.attributesFile=/dev/null -c core.quotePath=false "$@"; }',
+  "printf 'BEGIN\\0'",
+  'g diff-tree -r --raw -z --no-renames "$1" "$2"',
+  "printf 'PATCH\\0'",
+  'g diff --no-renames --no-ext-diff --no-textconv --text "$1" "$2"',
+  "printf '\\0END'"
+].join("\n");
+
+export interface DiffEntry { path: string; status: string; oldMode: string; newMode: string }
+
+/** `BEGIN NUL (:modes shas status NUL path NUL)* PATCH NUL patch NUL END`; null for anything else (e.g. truncated). */
+export function parseCommitDiff(stdout: string): { entries: DiffEntry[]; patch: string } | null {
+  if (!stdout.startsWith("BEGIN\0") || !stdout.endsWith("\0END")) return null;
+  const fields = stdout.slice(6, -4).split("\0");
+  const entries: DiffEntry[] = [];
+  let i = 0;
+  for (; fields[i]?.startsWith(":"); i += 2) {
+    const match = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])/.exec(fields[i]!);
+    if (!match || !fields[i + 1]) return null;
+    entries.push({ path: fields[i + 1]!, status: match[3]!, oldMode: match[1]!, newMode: match[2]! });
+  }
+  return fields[i] === "PATCH" ? { entries, patch: fields.slice(i + 1).join("\0") } : null;
+}
