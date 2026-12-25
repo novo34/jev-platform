@@ -2,6 +2,7 @@ import Fastify from "fastify";
 import type { Pool } from "pg";
 import { createHealthStatus } from "@jev/shared";
 import { registerAuthRoutes } from "./auth.js";
+import { registerAuditRoutes } from "./audit.js";
 import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./password-recovery.js";
 import { registerControlRoutes } from "./control.js";
 import type { ProviderRegistry } from "@jev/model-gateway";
@@ -52,6 +53,7 @@ export function buildApi(options: BuildApiOptions = {}) {
 
   if (options.pool) {
     registerAuthRoutes(app, options.pool);
+    registerAuditRoutes(app, options.pool);
     registerPasswordRecovery(app, options.pool, options.passwordRecovery);
     const control = new ControlService(options.pool, options.githubInstallation, options.githubOperations);
     registerControlRoutes(app, options.pool, control);

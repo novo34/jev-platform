@@ -52,6 +52,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Owner-only teardown: audit history is append-only (PLT-030).
+  await pool.query(`ALTER TABLE audit_events DISABLE TRIGGER USER;
+    DELETE FROM audit_events WHERE organization_id IN ('${organizationId}', '${otherOrganizationId}');
+    ALTER TABLE audit_events ENABLE TRIGGER USER`);
   await pool.query("DELETE FROM project_memberships WHERE user_id IN ($1, $2, $3)", [
     adminId,
     developerId,

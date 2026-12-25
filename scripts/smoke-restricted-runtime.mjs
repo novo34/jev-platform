@@ -102,6 +102,14 @@ try {
   ensure(topology.privilege_checks === "4/4 PASS", "privilege diagnostic failed");
   const githubSecurityChecks = await verifyGitHubLedgerSecurity(admin, runtimeURL.toString());
   console.log(`GitHub SQL security: ${githubSecurityChecks} denials and ACL checks passed`);
+  // PLT-030: any way of rewriting audit history fails the release gate.
+  await admin.query("GRANT UPDATE (result) ON public.audit_events TO jev_runtime");
+  try {
+    await assert.rejects(verifyDatabaseTopology({ runtimeUrl: runtimeURL.toString(), migrationUrl: adminURL.toString() }),
+      /audit_events privileges drifted/);
+  } finally {
+    await admin.query("REVOKE UPDATE (result) ON public.audit_events FROM jev_runtime");
+  }
   // PLT-010: the release gate accepts only the eight canonical GitHub CHECKs.
   // Test missing, weakened and NOT VALID constraints independently of the ledger.
   const githubChecks = (await admin.query(`

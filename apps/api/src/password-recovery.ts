@@ -127,19 +127,40 @@ export function registerPasswordRecovery(
     const tokenHash = digest(token);
     // Unknown or expired links are rejected before scrypt, so random tokens
     // cost one indexed lookup and cannot consume the hashing budget.
-    const live = await pool.query(
-      "SELECT 1 FROM password_reset_tokens WHERE token_hash = $1 AND expires_at > clock_timestamp()",
+    const live = await pool.query<{ user_id: string }>(
+      "SELECT user_id FROM password_reset_tokens WHERE token_hash = $1 AND expires_at > clock_timestamp()",
       [tokenHash]
     );
     if (!live.rowCount) return reply.code(400).send({ error: "INVALID_RESET_TOKEN" });
     if (!admitToken(tokenHash) || !admitHashing("global")) {
       return reply.code(429).send({ error: "RATE_LIMITED" });
     }
-    const result = await pool.query<{ applied: boolean }>(
-      "SELECT jev_consume_password_reset($1::text, $2::text) AS applied",
-      [tokenHash, hashPassword(password)]
-    );
-    if (!result.rows[0]?.applied) return reply.code(400).send({ error: "INVALID_RESET_TOKEN" });
-    return reply.code(204).send();
+    const passwordHash = hashPassword(password);
+    const client = await pool.connect();
+    try {
+      // PLT-030: the password change and its audit event commit together.
+      await client.query("BEGIN");
+      const result = await client.query<{ applied: boolean }>(
+        "SELECT jev_consume_password_reset($1::text, $2::text) AS applied",
+        [tokenHash, passwordHash]
+      );
+      const applied = result.rows[0]?.applied === true;
+      if (applied) {
+        await client.query(
+          `INSERT INTO audit_events (organization_id, actor_type, actor_id, action, target_type, target_id, result)
+           SELECT organization_id, 'USER', id::text, 'AUTH_PASSWORD_RESET', 'USER', id::text, 'SUCCESS'
+             FROM users WHERE id = $1`,
+          [live.rows[0].user_id]
+        );
+      }
+      await client.query("COMMIT");
+      if (!applied) return reply.code(400).send({ error: "INVALID_RESET_TOKEN" });
+      return reply.code(204).send();
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   });
 }
