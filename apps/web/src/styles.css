@@ -17,7 +17,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -79,7 +80,8 @@ label {
   font-size: 0.92rem;
 }
 
-input {
+input,
+select {
   width: 100%;
   border: 1px solid #cbd5e1;
   border-radius: 0.7rem;
@@ -88,7 +90,8 @@ input {
   color: #0f172a;
 }
 
-input:focus {
+input:focus,
+select:focus {
   outline: 2px solid #0f172a;
   outline-offset: 1px;
 }
@@ -411,4 +414,45 @@ pre.reason {
   overflow-wrap: anywhere;
   max-height: 16rem;
   overflow: auto;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.costs {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 0.75rem;
+}
+
+.costs th,
+.costs td {
+  padding: 0.5rem 0.25rem;
+  border-top: 1px solid #e2e8f0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.costs td {
+  text-align: right;
+}
+
+.costs thead th:not(:first-child) {
+  text-align: right;
+}
+
+.costs tfoot {
+  font-weight: 800;
+}
+
+.counts {
+  padding-left: 1.25rem;
+}
+
+.counts li {
+  margin-bottom: 0.35rem;
 }

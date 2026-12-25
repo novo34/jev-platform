@@ -4,10 +4,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
+async function request(path: string, options: RequestInit): Promise<Response> {
   const response = await fetch(`/api${path}`, {
     ...options,
     credentials: "same-origin",
@@ -25,6 +22,21 @@ export async function api<T>(
       typeof body.error === "string" ? body.error : undefined);
   }
 
+  return response;
+}
+
+// For downloads: the session cookie only works with the header above, so a plain link cannot.
+export async function apiText(path: string): Promise<string> {
+  // text() would drop the BOM that makes spreadsheets read UTF-8.
+  const bytes = await (await request(path, {})).arrayBuffer();
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+}
+
+export async function api<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const response = await request(path, options);
   if (response.status === 204) {
     return undefined as T;
   }

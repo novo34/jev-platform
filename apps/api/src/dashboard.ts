@@ -13,10 +13,10 @@ export const PROJECT_LIMIT = 100;
 export const LIST_LIMIT = 20;
 
 // $1 organization, $2 user, $3 is ADMIN.
-const SCOPE = `p.organization_id = $1 AND ($3::boolean OR EXISTS (
+export const SCOPE = `p.organization_id = $1 AND ($3::boolean OR EXISTS (
   SELECT 1 FROM project_memberships m WHERE m.project_id = p.id AND m.user_id = $2))`;
 // The intake order is JEV's own bookkeeping, not work somebody asked for.
-const REAL_ORDER = "o.work_type <> 'SYSTEM_INTAKE'";
+export const REAL_ORDER = "o.work_type <> 'SYSTEM_INTAKE'";
 const RUNNING = "'RUNNING','VERIFYING','STAGING'";
 const PROBLEM = "'BLOCKED','FAILED','CHANGES_REQUESTED'";
 // Stored URLs become links, so only web addresses leave the server.

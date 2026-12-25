@@ -48,6 +48,23 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-023, Cost Center e informes (rama `feat/plt-023-costes`, sobre `0391c90`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, tablas, permisos ni
+  dependencias nuevas.
+- Hecho: `GET /costs` (por proyecto, orden, tarea, proveedor, modelo, día o mes), `GET /costs.csv` y
+  `GET /projects/:projectId/report`, sobre `cost_events` y datos canónicos, con la visibilidad del panel y fechas
+  UTC; pantalla «Costes». Contrato en [docs/COSTS.md](docs/COSTS.md).
+- Límites: reservas abiertas y llamadas sin precio no son costes; el presupuesto sigue en hora de Zúrich; el CSV se
+  rechaza por encima de 20000 filas.
+- Evidencia local (PostgreSQL desechable, sin paralelismo de ficheros): api 152, navegador 12 (Chrome, API
+  simulada), build, typecheck, `check-secrets` y `git diff --check`.
+- No comprobado: datos reales, despliegue, rendimiento con volumen grande, apertura del CSV en una hoja de cálculo,
+  revisión visual manual ni las suites de paquetes no tocados. Sin CI, Greptile ni revisión independiente.
+- Reanudación: revisión independiente y PR con CI y Greptile sobre su SHA.
+
+### Sesión anterior
+
 PLT-014, el agente retoma una tarea devuelta (rama `feat/plt-014-rehacer`, sobre `0391c90`),
 2026-12-25.
 
