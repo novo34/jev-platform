@@ -54,7 +54,7 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
           ${TASKS} AND t.status IN (${statuses})
          ORDER BY t.updated_at DESC, t.id`;
 
-      const [summary, projects, orders, running, problems, approvals, staging, attention, month] = await Promise.all([
+      const [summary, projects, orders, running, problems, approvals, verified, staging, attention, month] = await Promise.all([
         pool.query(
           `SELECT count(*)::int AS total, (count(*) FILTER (WHERE p.status = 'ACTIVE'))::int AS active,
                   (count(*) FILTER (WHERE NOT EXISTS (
@@ -86,6 +86,7 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
         list(taskList(PROBLEM, `, ${count("BLOCKED")} AS blocked, ${count("FAILED")} AS failed,
           ${count("CHANGES_REQUESTED")} AS "changesRequested"`), ["total", "blocked", "failed", "changesRequested"]),
         list(taskList("'AWAITING_HUMAN'", "")),
+        list(taskList("'VERIFIED'", "")),
         // The latest deployment of each staging environment.
         list(
           `SELECT l.id, l."projectId", l."projectName", l."taskId", l.environment, l.status, l.revision, l.url,
@@ -128,7 +129,7 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
           ...summary.rows[0],
           items: projects.rows.map((p) => ({ ...p, budget: overview.get(p.id as string)! }))
         },
-        orders, running, problems, approvals, staging
+        orders, running, problems, approvals, verified, staging
       });
     } catch (error) {
       if (error instanceof AuthError) {

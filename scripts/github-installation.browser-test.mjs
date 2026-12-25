@@ -43,7 +43,7 @@ const emptyDashboard = {
   attention: { critical: 0, warning: 0, info: 0 },
   costs: { spentChf: 0, reservedChf: 0, foreignCurrencyEvents: 0 },
   projects: { total: 0, active: 0, withoutBudget: 0, items: [] },
-  orders: { ...none, blocked: 0 }, running: none, approvals: none,
+  orders: { ...none, blocked: 0 }, running: none, approvals: none, verified: none,
   problems: { ...none, blocked: 0, failed: 0, changesRequested: 0 },
   staging: { ...none, ready: 0, failed: 0 }
 };
@@ -346,6 +346,53 @@ test("browser reviews a task: stale decision, required comment, disabled product
     expired = true;
     await page.getByRole("button", { name: "Actualizar" }).click();
     await page.getByRole("status").filter({ hasText: "sesión ha caducado" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser sends a verified task to staging at 375 px and follows it until it fails", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "99999999-9999-4999-8999-999999999999", projectId = "11111111-1111-4111-8111-111111111111";
+  const commands = [], errors = [];
+  let status = "VERIFIED", stagingRun = null, sendable = { allowed: false, reasons: ["ADMIN_REQUIRED"] };
+  page.on("pageerror", (error) => errors.push(error.message));
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const task = () => ({ id: taskId, projectId, projectName: "Proyecto", title: "Tarea verificada", status, risk: "R1",
+    criteria: [], objective: null, updatedAt: "2026-01-02T03:04:05.000Z" });
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, verified: { total: 1, items: [task()] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
+      task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
+      decisions: [], stagingRun,
+      actions: { sendToStaging: { ...sendable, commitSha: "b".repeat(40) }, approve: closed, requestChanges: closed,
+        reject: closed, merge: closed } } });
+    if (pathname === "/api/control/commands") {
+      commands.push(route.request().postDataJSON());
+      status = "STAGING"; stagingRun = { status: "RUNNING", reason: null };
+      return route.fulfill({ json: { ok: true, data: {} } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea verificada" }).click();
+    await page.getByText("Solo un ADMIN puede integrar en la rama de staging.").waitFor();
+    assert.ok(await page.getByRole("button", { name: "Enviar a staging" }).isDisabled());
+    sendable = { allowed: true, reasons: [] };
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await page.getByRole("button", { name: "Enviar a staging" }).click();
+    assert.equal(commands.length, 0);
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByText("Desplegando en staging…").waitFor();
+    assert.deepEqual(commands, [{ action: "SEND_TO_STAGING", projectId, targetId: taskId, payload: { commitSha: "b".repeat(40) } }]);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    status = "FAILED"; stagingRun = { status: "SUCCEEDED", reason: "healthCheck: health_status_503" };
+    await page.getByText("healthCheck: health_status_503").waitFor({ timeout: 15_000 }); // polled, no click
+    await page.getByText("Desde aquí no se puede reintentar").waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

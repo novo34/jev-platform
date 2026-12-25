@@ -94,8 +94,13 @@ export async function loadProjectStagingConfig(
   };
 }
 
+/** Transport and timing only (tests use it to stay off the network). */
+export type DokployAdapterOverrides = Partial<Pick<DokployStagingConfig, "fetchImpl" | "pollIntervalMs" | "deployTimeoutMs">>;
+
 /** Builds the Dokploy adapter for one project config with an injected (already authenticated) client. */
-export function createDokployAdapterFactory(client: DokployClient): (config: ProjectStagingConfig) => StagingProviderAdapter {
+export function createDokployAdapterFactory(
+  client: DokployClient, overrides: DokployAdapterOverrides = {}
+): (config: ProjectStagingConfig) => StagingProviderAdapter {
   return (config) => {
     const { settings, request } = config;
     const options: DokployStagingConfig = {
@@ -116,7 +121,8 @@ export function createDokployAdapterFactory(client: DokployClient): (config: Pro
       migrationCommand: settings.migrationCommand,
       seedCommand: settings.seedCommand,
       healthPath: settings.healthPath,
-      e2eRoutes: settings.e2eRoutes
+      e2eRoutes: settings.e2eRoutes,
+      ...overrides
     };
     return new DokployStagingAdapter(options);
   };

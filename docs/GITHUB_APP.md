@@ -84,6 +84,8 @@ production/staging branch targets are rejected.
 
 Code writes require RUNNING; merge requires APPROVED.
 
+The product reaches it through `SEND_TO_STAGING` ([STAGING_SEND.md](STAGING_SEND.md)), which does not relax it.
+
 GITHUB_INTEGRATE_STAGING (PLT-012) merges the task branch into the repository
 staging_branch through `POST /repos/{owner}/{repo}/merges` (base=staging_branch,
 head=exact SHA) with a single-repository `contents: write` installation token.

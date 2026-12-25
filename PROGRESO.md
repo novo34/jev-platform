@@ -48,6 +48,28 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-013, envío a staging de una tarea verificada (rama `feat/plt-013-staging`, sobre `cf6f101`, pila de PR aún sin
+fusionar), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora. Una tarea `VERIFIED` firmada no avanzaba: `STAGING_DEPLOY` no estaba
+  registrado ni se encolaba. No cambia `next_task`. Sin migración, permisos ni dependencias nuevas; producción intacta.
+- Hecho: comando `SEND_TO_STAGING` (integra por `GITHUB_INTEGRATE_STAGING`, pasa a `STAGING` y encola de forma
+  idempotente), worker de staging apagado por defecto (`JEV_STAGING_DEPLOYER=1`, cola `staging`), transiciones a
+  `AWAITING_HUMAN`/`FAILED`/`BLOCKED` con recuperación, botón y estado en la revisión y lista «Listas para staging» en
+  el panel. Corregido: un ajuste de staging ausente anulaba el valor por defecto del adaptador (puerto del dominio).
+  Flujo, activación y límites en [docs/STAGING_SEND.md](docs/STAGING_SEND.md).
+- Límites: integrar sigue exigiendo ADMIN aunque el comando pida `project:write`; una tarea `FAILED` o `BLOCKED` por el
+  despliegue no se puede reintentar desde el producto; `docker-compose.staging.yml` no da al worker salida de red.
+- Evidencia local (PostgreSQL 16, sin paralelismo de ficheros): worker 164 (2 de Docker omitidas), api 146,
+  control 181, staging 121 (1 omitida), execution-plan 160 (4 omitidas), db 42, queue 6, navegador 11, build,
+  typecheck, `check-secrets`, `git diff --check` y `check-progress`. GitHub y Dokploy simulados, firmante real con clave desechable.
+- No comprobado: GitHub y Dokploy reales, proveedor, Docker, despliegue ni las suites no afectadas. Sin CI, Greptile ni
+  revisión independiente.
+- Reanudación: revisión independiente, fusionar antes la pila previa, PR con CI y Greptile sobre su SHA y, con
+  autorización del operador, dar red al worker y configurar las variables según `docs/STAGING_SEND.md`.
+
+### Sesión anterior
+
 PLT-013, productor de la firma de verificación técnica (rama `feat/plt-013-circuito`, sobre `409779b` de la PR #78,
 aún sin fusionar), 2026-12-25.
 

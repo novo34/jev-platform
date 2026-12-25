@@ -64,9 +64,8 @@ export function parseStagingPayload(payload: unknown): StagingJobPayload {
 }
 
 /**
- * Handler for `STAGING_DEPLOY`. Not registered by `server.ts`; call
- * `stagingHandlers(deps)` and merge the result into `WorkerRuntimeOptions.handlers`
- * on activation (needs the Dokploy API key and the staging base domain; R4).
+ * Handler for `STAGING_DEPLOY`. `loadStagingDeployer` (staging-runner.ts) registers it,
+ * with the task transitions, when JEV_STAGING_DEPLOYER=1.
  *
  * Outcome model:
  * - READY and FAILED are definitive deployment outcomes: the job completes and the

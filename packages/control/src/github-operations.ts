@@ -310,6 +310,24 @@ export class GitHubOperations {
     return reasons;
   }
 
+  /**
+   * Read only, for a typed refusal before GITHUB_INTEGRATE_STAGING: the branch moved or the signed evidence
+   * does not hold. It authorizes nothing; the integration repeats both checks under lock.
+   */
+  async integrationRefusal(command: ControlCommand, context: ControlContext, taskId: string,
+    pullRequestNumber: number, commitSha: string): Promise<"SHA_MOVED" | "NOT_SIGNED" | null> {
+    const scope = await this.scope(this.pool, command, context);
+    const branch = await this.task(this.pool, command, scope, taskId, "VERIFIED");
+    if ((await this.app.branch(scope, branch)).commit.sha !== commitSha) return "SHA_MOVED";
+    try {
+      await this.verificationAssertion(this.pool, scope, command.projectId, taskId, pullRequestNumber, commitSha);
+    } catch (error) {
+      if (error instanceof GitHubError && error.code === "GITHUB_FORBIDDEN") return "NOT_SIGNED";
+      throw error;
+    }
+    return null;
+  }
+
   /** Signed independent verification for the task's current cycle; merges read it under the project lock. */
   private async verificationAssertion(db: Pool | PoolClient, scope: Pick<Scope, "organizationId" | "repositoryKey" | "fullName">, projectId: string, taskId: string,
     pullRequestNumber: number, commitSha: string): Promise<() => void> {

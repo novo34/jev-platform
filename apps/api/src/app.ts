@@ -34,6 +34,8 @@ interface BuildApiOptions {
   developerRunner?: boolean;
   /** PLT-015: lets the API queue verifications. Off by default. */
   verifierRunner?: boolean;
+  /** Lets the API send tasks to staging. Off by default. */
+  stagingDeployer?: boolean;
   /** Where the JSON log lines go (tests). Default: stdout. */
   logStream?: { write(line: string): void };
 }
@@ -104,7 +106,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerAuthRoutes(app, options.pool);
     registerAuditRoutes(app, options.pool);
     registerPasswordRecovery(app, options.pool, options.passwordRecovery);
-    const control = new ControlService(options.pool, options.githubInstallation, options.githubOperations);
+    const control = new ControlService(options.pool, options.githubInstallation, options.githubOperations,
+      options.stagingDeployer);
     registerControlRoutes(app, options.pool, control);
     registerProviderRoutes(app, options.pool, {
       encryptionKey: options.providerEncryptionKey,
@@ -114,7 +117,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
     registerDashboardRoutes(app, options.pool);
-    registerReviewRoutes(app, options.pool, options.githubOperations);
+    registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined);

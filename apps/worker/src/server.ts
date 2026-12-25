@@ -5,6 +5,7 @@ import { assertNoSigningKey } from "@jev/shared";
 import { buildWorkerHealthServer } from "./app.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
 import { WorkerRuntime } from "./runtime.js";
+import { loadStagingDeployer } from "./staging-runner.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
 
 assertNoSigningKey(process.env);
@@ -21,8 +22,9 @@ if (process.env.JEV_DEVELOPER_RUNNER === "1" && process.env.JEV_VERIFIER_RUNNER 
 // Undefined unless its flag is 1; an incomplete configuration stops the start here.
 const developer = await loadDeveloperRunner(process.env, pool);
 const verifier = await loadVerifierRunner(process.env, pool);
+const staging = await loadStagingDeployer(process.env, pool);
 const app = buildWorkerHealthServer();
-const runtime = new WorkerRuntime(queue, { workerId, log: app.log, ...developer, ...verifier });
+const runtime = new WorkerRuntime(queue, { workerId, log: app.log, ...developer, ...verifier, ...staging });
 
 app.get("/ready", async (_request, reply) => {
   if (!runtime.isRunning) return reply.code(503).send({ status: "unavailable" });

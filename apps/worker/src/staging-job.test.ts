@@ -163,10 +163,8 @@ describe("staging job handler", () => {
     expect(mid.statuses).toEqual(["BLOCKED"]);
   });
 
-  it("exposes the handler under STAGING_DEPLOY and is not registered by server.ts", async () => {
+  it("exposes the handler under STAGING_DEPLOY", async () => {
     const handlers = stagingHandlers({ integratedRevision: async () => SHA, configProvider: async () => config, adapterFactory: () => ({}) as StagingProviderAdapter, registry: { begin: async () => ({ deploymentId: "d", environmentId: "e" }), finish: async () => undefined } });
     expect(Object.keys(handlers)).toEqual(["STAGING_DEPLOY"]);
-    const { readFile } = await import("node:fs/promises");
-    expect(await readFile(new URL("./server.ts", import.meta.url), "utf8")).not.toMatch(/staging/i);
   });
 });
