@@ -5,6 +5,7 @@ import { decideReview } from "./review.js";
 import { GitHubError } from "./github-app.js";
 import type { GitHubInstallationFlow } from "./github-installation.js";
 import type { GitHubOperations } from "./github-operations.js";
+import { sendToStaging } from "./staging.js";
 import {
   CONTROL_ACTIONS,
   GITHUB_ACTIONS,
@@ -24,6 +25,8 @@ const ACTION_POLICY: Record<ControlAction, ActionPolicy> = {
   START_GITHUB_INSTALLATION: { permission: "project:admin", mutating: true },
   CONNECT_GITHUB_IDENTITY: { permission: "project:write", mutating: true },
   REVIEW_TASK: { permission: "project:admin", mutating: true },
+  // Integrating still requires project:admin and a current ADMIN (GITHUB_INTEGRATE_STAGING).
+  SEND_TO_STAGING: { permission: "project:write", mutating: true },
   GITHUB_READ_REPOSITORY: { permission: "project:read", mutating: false },
   GITHUB_READ_PR: { permission: "project:read", mutating: false },
   GITHUB_READ_CHECKS: { permission: "project:read", mutating: false },
@@ -60,7 +63,9 @@ function mapAuthorizationError(error: unknown): never {
 
 export class ControlService {
   constructor(private readonly pool: Pool, private readonly githubInstallation?: GitHubInstallationFlow,
-    private readonly githubOperations?: GitHubOperations) {}
+    private readonly githubOperations?: GitHubOperations,
+    /** JEV_STAGING_DEPLOYER=1: a deployment worker exists. Off by default. */
+    private readonly stagingDeployer = false) {}
 
   async completeGitHubInstallation(input: Parameters<GitHubInstallationFlow["callback"]>[1], correlationId: string) {
     if (!this.githubInstallation) throw new GitHubError("GITHUB_INVALID_CONFIGURATION");
@@ -110,6 +115,19 @@ export class ControlService {
           code: error instanceof GitHubError ? error.code : "GITHUB_UNAVAILABLE"
         });
         throw error instanceof GitHubError ? error : new GitHubError("GITHUB_UNAVAILABLE");
+      }
+    }
+
+    if (command.action === "SEND_TO_STAGING") {
+      try {
+        const data = await sendToStaging(this.pool, this.githubOperations, this.stagingDeployer, command, context,
+          (integration) => this.execute<{ sha: string }>(integration, context));
+        return { ok: true, commandId: command.commandId, action: command.action, data: data as T };
+      } catch (error) {
+        await recordAudit(this.pool, context, command, "FAILED", {
+          reason: error instanceof Error ? error.message : "send_to_staging_failed"
+        });
+        throw error;
       }
     }
 

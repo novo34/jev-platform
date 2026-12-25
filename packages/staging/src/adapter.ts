@@ -101,7 +101,8 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
       httpTimeoutMs: 10_000,
       pollIntervalMs: 2_000,
       deployTimeoutMs: 600_000,
-      ...config
+      // An absent setting arrives as `undefined` from the factory and must not erase a default.
+      ...(Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined)) as unknown as DokployStagingConfig)
     };
   }
 

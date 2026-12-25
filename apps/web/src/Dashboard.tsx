@@ -33,6 +33,7 @@ interface DashboardData {
   running: Page<Task>;
   problems: Page<Task> & { blocked: number; failed: number; changesRequested: number };
   approvals: Page<Task>;
+  verified: Page<Task>;
   staging: Page<{
     id: string; projectId: string; projectName: string; taskId: string | null; environment: string;
     status: string; revision: string; url: string | null; createdAt: string;
@@ -184,12 +185,14 @@ const taskRow = (task: Task) => (
   <li key={task.id} id={`task-${task.id}`} tabIndex={-1}>
     <div className="row-heading"><h3>{task.title}</h3><Badge state={task.status} /></div>
     <p className="muted small">{task.projectName} · Riesgo {task.risk} · {when(task.updatedAt)}</p>
+    {["VERIFIED", "STAGING", "BLOCKED", "FAILED"].includes(task.status)
+      ? <p className="small">{reviewLink(task.id, task.title)}</p> : null}
   </li>
 );
 
 // The first element of the notice that the panel is showing.
 function destination(notice: Notification, data: DashboardData): string | undefined {
-  const tasks = [...data.approvals.items, ...data.problems.items, ...data.running.items];
+  const tasks = [...data.approvals.items, ...data.verified.items, ...data.problems.items, ...data.running.items];
   if (notice.target.type === "STAGING_REVIEW" && data.staging.items.some((d) => d.id === notice.target.id)) {
     return `deployment-${notice.target.id}`;
   }
@@ -305,6 +308,8 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
               <p className="small">{reviewLink(task.id, task.title)}</p>
             </li>
           )} />
+        <Section id="verified" title="Listas para staging" page={data.verified}
+          empty="No hay tareas verificadas pendientes de enviar." render={taskRow} />
         <Section id="problems" title="Tareas bloqueadas o con problemas" page={data.problems}
           empty="No hay tareas bloqueadas, fallidas ni con cambios solicitados." render={taskRow} />
         <Section id="running" title="Tareas en marcha" page={data.running}

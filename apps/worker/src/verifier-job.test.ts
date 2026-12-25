@@ -20,6 +20,9 @@ import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type Pre
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildSignerServer, createSignerPool, loadSignerConfig } from "./signer.js";
 import { loadSignerClient, type VerificationSigner } from "./signer-client.js";
+import { QueueService } from "@jev/queue";
+import { WorkerRuntime } from "./runtime.js";
+import { loadStagingDeployer, parseStagingRepositories } from "./staging-runner.js";
 import { createVerifierRunHandler } from "./verifier-job.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
 
@@ -610,6 +613,257 @@ describe("signed technical verification", () => {
       { action: "GITHUB_INTEGRATE_STAGING", commandId: randomUUID(), projectId: project, targetId: repository, payload: { taskId, headSha } },
       { actor: operator, correlationId: randomUUID() });
   }
+
+  // The rest of the circuit: VERIFIED with a real signature -> integrated -> deployed -> approvable.
+  describe("send to staging", () => {
+    const STAGING = "https://demo.staging.jev.test";
+    // Outside this package's rootDir, so not statically typed: the real API and the Dokploy mock.
+    const outside = (file: string) => import(/* @vite-ignore */ fileURLToPath(new URL(file, import.meta.url))) as Promise<any>;
+    let api: any, mock: any, deployer: NonNullable<Awaited<ReturnType<typeof loadStagingDeployer>>>;
+    let publicSite: (signal: AbortSignal | null | undefined) => Response | Promise<Response>;
+    const tokens: Record<string, string> = {};
+    const env = () => ({
+      JEV_STAGING_DEPLOYER: "1", JEV_STAGING_DOKPLOY_URL: mock.url, JEV_STAGING_DOKPLOY_API_KEY: "dk-test-key-123456",
+      JEV_STAGING_BASE_DOMAIN: "jev.test", JEV_STAGING_DOKPLOY_ENVIRONMENT_ID: "env_1",
+      JEV_STAGING_REPOSITORIES_JSON: JSON.stringify({ [repoName]: {} })
+    });
+    const load = async (over: Record<string, string> = {}) => (await loadStagingDeployer({ ...env(), ...over }, runtime,
+      { pollIntervalMs: 1, fetchImpl: async (_url, init) => publicSite(init?.signal) }))!;
+
+    beforeAll(async () => {
+      const { MockDokploy } = await outside("../../../packages/staging/src/mock-dokploy.js");
+      const { buildApi } = await outside("../../api/src/app.js");
+      mock = new MockDokploy("dk-test-key-123456");
+      await mock.start();
+      api = buildApi({ pool: runtime, stagingDeployer: true, githubOperations: new GitHubOperations(runtime,
+        new GitHubAppClient({ appId: "123", privateKey: appKey }, { fetch: fakeGitHub }), undefined, trust) });
+      await admin.query("UPDATE repositories SET staging_url=$2, staging_database_enabled=true WHERE id=$1", [repository, STAGING]);
+      for (const who of ["ADMIN", "DEVELOPER", "AUDITOR"]) {
+        const id = randomUUID(), mail = `${who}-${id}@run.test`;
+        await admin.query("INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES($1,$2,$3,$4,$4,$5)",
+          [id, org, mail, who, hashPassword(password)]);
+        if (who !== "ADMIN") await admin.query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,$3)", [project, id, who]);
+        else await admin.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,$3,'sender')",
+          [org, id, installationId + 2]);
+        tokens[who] = (await api.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email: mail, password } })).json().token;
+      }
+      tokens.OTHER = (await api.inject({ method: "POST", url: "/auth/login",
+        payload: { organizationId: foreignOrg, email: foreignEmail, password } })).json().token;
+      deployer = await load();
+    });
+    afterAll(async () => { await api?.close(); await mock?.stop(); });
+    beforeEach(() => { publicSite = () => new Response("ok"); mock.deployStatuses = ["done"]; mock.calls.length = 0; });
+
+    const auth = (who: string) => ({ authorization: `Bearer ${tokens[who]}` });
+    const review = async (taskId: string, who = "ADMIN") =>
+      (await api.inject({ method: "GET", url: `/tasks/${taskId}/review`, headers: auth(who) })).json();
+    const send = (taskId: string, who = "ADMIN", commitSha = prHead) => api.inject({ method: "POST", url: "/control/commands",
+      headers: auth(who), payload: { action: "SEND_TO_STAGING", projectId: project, targetId: taskId, payload: { commitSha } } });
+    const refused = async (response: Promise<any>, status: number, message: string) => {
+      const got = await response;
+      expect([got.statusCode, got.json().error?.message]).toEqual([status, message]);
+    };
+    const jobs = async (taskId: string) => (await admin.query(
+      "SELECT status, result, last_error, payload FROM jobs WHERE task_id=$1 AND job_type='STAGING_DEPLOY' ORDER BY created_at", [taskId])).rows;
+    const merges = () => githubCalls.filter((call) => call === "POST /merges").length;
+    async function work(worker = deployer, attempts = 1) {
+      const runtimeWorker = new WorkerRuntime(new QueueService(runtime), { workerId: `stg-${randomUUID()}`, ...worker,
+        pollIntervalMs: 3_600_000 });
+      await runtimeWorker.start();
+      try {
+        for (let i = 0; i < attempts; i++) {
+          await admin.query("UPDATE jobs SET available_at=NOW() WHERE queue='staging' AND status='QUEUED'");
+          await runtimeWorker.pollOnce();
+        }
+      } finally { await runtimeWorker.stop(); }
+    }
+    const signed = async () => (await run()).taskId;
+    const reason = async (taskId: string) => (await review(taskId)).stagingRun.reason as string;
+
+    it("integrates, deploys and leaves the task approvable; a double click duplicates nothing", async () => {
+      const taskId = await signed();
+      const panel = await api.inject({ method: "GET", url: "/dashboard", headers: auth("ADMIN") });
+      expect(panel.json().verified.items.map((item: { id: string }) => item.id)).toContain(taskId);
+      expect((await review(taskId)).actions.sendToStaging).toEqual({ allowed: true, reasons: [], commitSha: prHead });
+      const both = await Promise.all([send(taskId), send(taskId)]);
+      expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+      await refused(send(taskId), 409, "STAGING_IN_PROGRESS");
+      expect([merges(), (await jobs(taskId)).length, await taskStatus(taskId)]).toEqual([1, 1, "STAGING"]);
+      await work();
+      expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["SUCCEEDED", "AWAITING_HUMAN"]);
+      const view = await review(taskId);
+      expect(view).toMatchObject({ staging: { status: "READY", url: STAGING, revision: "9".repeat(40) }, commitSha: prHead,
+        actions: { approve: { allowed: true } } });
+      const approved = await api.inject({ method: "POST", url: "/control/commands", headers: auth("ADMIN"), payload: {
+        action: "REVIEW_TASK", projectId: project, targetId: taskId,
+        payload: { decision: "APPROVED", deploymentId: view.staging.id, commitSha: prHead } } });
+      expect([approved.statusCode, await taskStatus(taskId)]).toEqual([200, "APPROVED"]);
+      expect(await one("SELECT count(*)::int AS n FROM audit_events WHERE target_id=$1 AND action='SEND_TO_STAGING' AND result='SUCCESS'",
+        [taskId])).toEqual({ n: 1 });
+    });
+
+    it("refuses with a typed reason and touches neither GitHub nor the queue", async () => {
+      const taskId = await signed();
+      const head = prHead;
+      await refused(send(taskId, "AUDITOR"), 403, "project action is not permitted");
+      await refused(send(taskId, "DEVELOPER"), 403, "ADMIN_REQUIRED");
+      expect((await send(taskId, "OTHER")).statusCode).toBe(403);
+      await refused(send(taskId, "ADMIN", "e".repeat(40)), 409, "REVIEW_STALE");
+      prHead = "e".repeat(40);
+      await refused(send(taskId, "ADMIN", head), 409, "SHA_MOVED");
+      prHead = head;
+      await admin.query("UPDATE repositories SET staging_database_enabled=false WHERE id=$1", [repository]);
+      await refused(send(taskId), 409, "STAGING_NOT_CONFIGURED");
+      await admin.query("UPDATE repositories SET staging_database_enabled=true WHERE id=$1", [repository]);
+      await admin.query("UPDATE projects SET status='PAUSED' WHERE id=$1", [project]);
+      await refused(send(taskId), 409, "PROJECT_NOT_ACTIVE");
+      await admin.query("UPDATE projects SET status='ACTIVE' WHERE id=$1", [project]);
+
+      const { buildApi } = await outside("../../api/src/app.js");
+      const off = buildApi({ pool: runtime });
+      await refused(off.inject({ method: "POST", url: "/control/commands", headers: auth("ADMIN"), payload: {
+        action: "SEND_TO_STAGING", projectId: project, targetId: taskId, payload: { commitSha: head } } }), 503, "STAGING_DISABLED");
+      await off.close();
+
+      const unsigned = await scenario();
+      await admin.query("SELECT jev_transition_task($1,'VERIFIED','USER',$2,'test','{}'::jsonb)", [unsigned, userId]);
+      await refused(send(unsigned), 409, "NOT_SIGNED");
+      expect([merges(), (await jobs(taskId)).length, (await jobs(unsigned)).length, await taskStatus(taskId)]).toEqual([0, 0, 0, "VERIFIED"]);
+    });
+
+    it("resumes after a cut between integrating and queueing without integrating again", async () => {
+      const taskId = await signed();
+      await integrate(taskId);
+      expect(merges()).toBe(1);
+      // Already integrated: project:write is enough to queue it.
+      expect((await send(taskId, "DEVELOPER")).statusCode).toBe(200);
+      expect([merges(), (await jobs(taskId)).length]).toEqual([1, 1]);
+      await work();
+      expect(await taskStatus(taskId)).toBe("AWAITING_HUMAN");
+    });
+
+    it("does not leave a READY deployment behind when the worker dies before the transition", async () => {
+      const finishedDeployment = async (taskId: string, status: "READY" | "FAILED" = "READY") => {
+        expect((await send(taskId)).statusCode).toBe(200);
+        const { PgDeploymentRegistry } = await import("@jev/staging");
+        const registry = new PgDeploymentRegistry(runtime);
+        const revision = (await jobs(taskId))[0].payload.revision;
+        const begun = await registry.begin({ revision, request: { projectId: project, repositoryId: repository, taskId,
+          repository: repoName, sourceBranch: prBranch, stagingBranch: "staging", stagingUrl: STAGING, databaseRef: "demo_staging",
+          environmentKind: "PERMANENT_STAGING", secretRefs: [] } });
+        await registry.finish({ projectId: project, deploymentId: begun.deploymentId, status });
+        expect(await taskStatus(taskId)).toBe("STAGING");
+      };
+      // Retried by the queue: no second deployment.
+      const retried = await signed();
+      await finishedDeployment(retried);
+      await work();
+      expect([await taskStatus(retried), mock.calls.length]).toEqual(["AWAITING_HUMAN", 0]);
+      // Attempts exhausted: the recovery sweep finishes it.
+      const lost = await signed();
+      await finishedDeployment(lost);
+      await admin.query("UPDATE jobs SET status='FAILED', last_error='worker_lost' WHERE task_id=$1 AND job_type='STAGING_DEPLOY'", [lost]);
+      await deployer.onRecovery!();
+      expect(await taskStatus(lost)).toBe("AWAITING_HUMAN");
+      // A failure is as definitive: recovering it neither deploys nor contradicts the task.
+      const failed = await signed();
+      await finishedDeployment(failed, "FAILED");
+      await work();
+      expect([await taskStatus(failed), (await jobs(failed))[0].status, mock.calls.length]).toEqual(["FAILED", "SUCCEEDED", 0]);
+      // Died after the transition: the job comes back for a task that already left STAGING.
+      await admin.query("UPDATE jobs SET status='QUEUED', available_at=NOW() WHERE task_id=$1 AND job_type='STAGING_DEPLOY'", [failed]);
+      expect((await review(failed)).actions.sendToStaging.reasons).toEqual(["STAGING_IN_PROGRESS"]);
+      await work();
+      expect([await taskStatus(failed), mock.calls.length]).toEqual(["FAILED", 0]);
+      expect((await review(failed)).actions.sendToStaging.allowed).toBe(true);
+    });
+
+    it("needs one pooled connection at a time to queue an integrated commit", async () => {
+      const taskId = await signed();
+      await integrate(taskId);
+      const { buildApi } = await outside("../../api/src/app.js");
+      const single = createDatabasePool({ connectionString: runtimeUrl, max: 1 });
+      const small = buildApi({ pool: single, stagingDeployer: true });
+      try {
+        const response = await small.inject({ method: "POST", url: "/control/commands", headers: auth("DEVELOPER"),
+          payload: { action: "SEND_TO_STAGING", projectId: project, targetId: taskId, payload: { commitSha: prHead } } });
+        expect([response.statusCode, await taskStatus(taskId)]).toEqual([200, "STAGING"]);
+      } finally { await small.close(); await single.end().catch(() => undefined); }
+      await work();
+    });
+
+    it("moves a failed deployment to FAILED with a readable reason", async () => {
+      const taskId = await signed();
+      publicSite = () => new Response("down", { status: 503 });
+      await send(taskId);
+      await work();
+      expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["SUCCEEDED", "FAILED"]);
+      expect(await reason(taskId)).toBe("healthCheck: health_status_503");
+      // The same SHA can be deployed again, without another integration and without ADMIN.
+      publicSite = () => new Response("ok");
+      const before = merges();
+      expect((await send(taskId, "DEVELOPER")).statusCode).toBe(200);
+      expect(await taskStatus(taskId)).toBe("STAGING");
+      await work();
+      const [first, second] = await jobs(taskId);
+      expect([merges(), second.payload, await taskStatus(taskId)]).toEqual([before, first.payload, "AWAITING_HUMAN"]);
+      expect((await review(taskId)).actions.approve.allowed).toBe(true);
+    });
+
+    it("never sends to staging a task that failed outside staging", async () => {
+      const taskId = await signed();
+      publicSite = () => new Response("down", { status: 503 });
+      await send(taskId);
+      await work();
+      for (const status of ["RUNNING", "FAILED"]) {
+        await admin.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [taskId, status, userId]);
+      }
+      await refused(send(taskId), 409, "TASK_NOT_VERIFIED");
+      await expect(runtime.query("SELECT jev_transition_task($1,'STAGING','USER',$2,'test','{}'::jsonb)", [taskId, userId]))
+        .rejects.toThrow(/illegal task status transition/);
+    });
+
+    it("keeps STAGING while attempts remain and blocks on the last one", async () => {
+      const taskId = await signed();
+      // A prebuilt image that cannot prove its revision is degraded, hence BLOCKED.
+      const image = await load({ JEV_STAGING_REPOSITORIES_JSON: JSON.stringify({ [repoName]: { appImage: `app@sha256:${"a".repeat(64)}` } }) });
+      await send(taskId);
+      await work(image, 2);
+      expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["QUEUED", "STAGING"]);
+      await work(image, 1);
+      expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["FAILED", "BLOCKED"]);
+      expect(await reason(taskId)).toMatch(/^staging deployment blocked \(degraded/);
+      expect((await send(taskId)).statusCode).toBe(200);
+      await work();
+      expect(await taskStatus(taskId)).toBe("AWAITING_HUMAN");
+    });
+
+    it("keeps STAGING on a worker configuration mistake, so sending again retries the same SHA", async () => {
+      const taskId = await signed();
+      await send(taskId);
+      await work(await load({ JEV_STAGING_REPOSITORIES_JSON: JSON.stringify({ "other/repo": {} }) }), 3);
+      expect([(await jobs(taskId))[0].status, await taskStatus(taskId), mock.calls.length]).toEqual(["FAILED", "STAGING", 0]);
+      expect(await reason(taskId)).toBe("staging configuration unavailable (repository_not_configured)");
+      expect((await review(taskId)).actions.sendToStaging.allowed).toBe(true);
+      expect((await send(taskId)).statusCode).toBe(200);
+      await work();
+      expect([merges(), (await jobs(taskId)).length, await taskStatus(taskId)]).toEqual([1, 2, "AWAITING_HUMAN"]);
+    });
+
+    it("is off by default, never shares a runner or the signing key, and reads strict settings", async () => {
+      expect(await loadStagingDeployer({}, runtime)).toBeUndefined();
+      await expect(load({ JEV_DEVELOPER_RUNNER: "1" })).rejects.toThrow(/runner/);
+      await expect(load({ JEV_VERIFIER_RUNNER: "1" })).rejects.toThrow(/runner/);
+      await expect(load({ JEV_VERIFICATION_SIGNING_KEY_FILE: "x" })).rejects.toThrow(/signer process/);
+      await expect(load({ JEV_STAGING_DOKPLOY_API_KEY: "" })).rejects.toThrow(/missing JEV_STAGING_DOKPLOY_API_KEY/);
+      await expect(load({ JEV_STAGING_DOKPLOY_URL: "http://dokploy.example" })).rejects.toThrow(/https/);
+      for (const bad of [{ "a/b": { secretValues: {} } }, { "a/b": { appPort: "3000" } }, { "a/b": { secretRefs: ["SMTP"] } }, {}]) {
+        expect(() => parseStagingRepositories(JSON.stringify(bad), {})).toThrow(/JEV_STAGING_REPOSITORIES_JSON/);
+      }
+      expect(parseStagingRepositories('{"A/b":{"secretRefs":["SMTP"]}}', { JEV_STAGING_SECRET_SMTP: "s" }).get("a/b")!.secretValues)
+        .toEqual({ SMTP: "s" });
+    });
+  });
 
   it("produces a signature the real validator accepts and staging integration uses", async () => {
     const { taskId, runId, result, record } = await run();

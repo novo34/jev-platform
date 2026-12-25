@@ -1,7 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
-import { decisionBlockers, readReviewState, type GitHubOperations, type ReviewState } from "@jev/control";
+import {
+  decisionBlockers, readReviewState, readStagingSendState, stagingBlockers,
+  type GitHubOperations, type ReviewState, type StagingSendState
+} from "@jev/control";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
@@ -80,7 +83,18 @@ async function mergeAction(pool: Pool, operations: GitHubOperations | undefined,
   return { allowed: reasons.length === 0, reasons };
 }
 
-export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operations?: GitHubOperations): void {
+/** Progress of the latest deployment job. Only messages the staging job wrote (already redacted) leave. */
+function stagingRun(job: StagingSendState["job"]) {
+  if (!job) return null;
+  const failed = typeof job.result?.failedStage === "string" ? job.result.failedStage : null;
+  const stages = Array.isArray(job.result?.stages) ? job.result.stages as Array<{ stage: string; detail: string }> : [];
+  const detail = stages.find((stage) => stage.stage === failed)?.detail;
+  const error = job.lastError && /^(invalid )?staging /.test(job.lastError) ? job.lastError : null;
+  return { status: job.status, reason: failed ? `${failed}${detail ? `: ${detail}` : ""}` : error };
+}
+
+export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operations?: GitHubOperations,
+  stagingDeployer = false): void {
   app.get<{ Params: { taskId: string } }>(
     "/tasks/:taskId/review",
     { schema: { params: { type: "object", required: ["taskId"],
@@ -98,7 +112,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
              FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN orders o ON o.id = t.order_id
             WHERE t.id::text = lower($1) AND p.organization_id = $2`, [taskId, actor.organizationId])).rows[0];
         if (!task) return notFound();
-        const may = (permission: "project:read" | "project:admin") =>
+        const may = (permission: "project:read" | "project:write" | "project:admin") =>
           authorizeProject(pool, actor, task.projectId, permission).then(() => true, (error: unknown) => {
             if (error instanceof AuthError) return false;
             throw error;
@@ -107,6 +121,8 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
         if (!await may("project:read")) return notFound();
 
         const state = (await readReviewState(pool, task.projectId, task.id))!;
+        const send = (await readStagingSendState(pool, actor.id, task.projectId, task.id))!;
+        const sendReasons = stagingBlockers(send, actor, await may("project:write"), stagingDeployer, operations !== undefined);
         const canDecide = await may("project:admin");
         const action = (decision: "APPROVED" | "CHANGES_REQUESTED" | "REJECTED") => {
           const reasons = [...(canDecide ? [] : ["ROLE_NOT_ALLOWED"]), ...decisionBlockers(state, decision)];
@@ -129,11 +145,13 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           staging: state.deployment && { ...state.deployment, stages: Array.isArray(stages)
             ? stages.map((s: { stage: string; status: string }) => ({ stage: s.stage, status: s.status })) : null },
           commitSha: state.commitSha,
+          stagingRun: stagingRun(send.job),
           pullRequest: state.pullRequest,
           changes: await changedFiles(pool, task.id),
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           actions: {
+            sendToStaging: { allowed: sendReasons.length === 0, reasons: sendReasons, commitSha: send.commitSha },
             approve: action("APPROVED"), requestChanges: action("CHANGES_REQUESTED"), reject: action("REJECTED"),
             merge: await mergeAction(pool, operations, actor, task.projectId, task.id, state)
           }

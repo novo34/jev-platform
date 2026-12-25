@@ -13,6 +13,7 @@ interface ReviewData {
   staging: { id: string; status: string; url: string | null; revision: string; createdAt: string; environment: string;
     newerRevision: string | null; stages: Array<{ stage: string; status: string }> | null } | null;
   commitSha: string | null;
+  stagingRun: { status: string; reason: string | null } | null;
   pullRequest: { number: number; url: string } | null;
   changes: { complete: boolean; files: Array<{ path: string; deleted: boolean }> } | null;
   report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
@@ -20,7 +21,7 @@ interface ReviewData {
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
-  actions: { approve: Action; requestChanges: Action; reject: Action; merge: Action };
+  actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action; merge: Action };
 }
 
 const REASON: Record<string, string> = {
@@ -44,7 +45,17 @@ const REASON: Record<string, string> = {
     "JEV todavía no tiene un componente que la produzca.",
   REVIEW_STALE: "El despliegue o el commit cambiaron desde que cargaste la página.",
   COMMENT_REQUIRED: "Escribe un comentario.",
-  GITHUB_CONFLICT: "GitHub informa de un conflicto o de una operación ya en curso."
+  GITHUB_CONFLICT: "GitHub informa de un conflicto o de una operación ya en curso.",
+  STAGING_DISABLED: "El envío a staging está desactivado en el servidor.",
+  STAGING_IN_PROGRESS: "Ya hay un despliegue de staging en curso en este repositorio.",
+  STAGING_NOT_CONFIGURED: "El repositorio no tiene staging configurado (rama, URL y base de datos de pruebas).",
+  PROJECT_NOT_ACTIVE: "El proyecto está en pausa.",
+  TASK_NOT_VERIFIED: "La tarea ya no está verificada y pendiente de envío.",
+  NOT_SIGNED: "La tarea no tiene una verificación firmada vigente para este commit. Sin firma no se puede integrar.",
+  SHA_MOVED: "La rama de la tarea ha cambiado desde la verificación: ese commit ya no es el último.",
+  GITHUB_FORBIDDEN: "GitHub o el servidor han rechazado la integración: revisa la firma, la rama de staging y tus permisos.",
+  GITHUB_UNAVAILABLE: "GitHub no responde. Vuelve a intentarlo: no se duplica nada.",
+  GITHUB_RATE_LIMITED: "GitHub limita las peticiones. Espera unos minutos y vuelve a intentarlo."
 };
 const DECISION: Record<Decision, string> = { APPROVED: "Aprobar", CHANGES_REQUESTED: "Pedir cambios", REJECTED: "Rechazar" };
 const DONE: Record<Decision, string> = { APPROVED: "Aprobada", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazada" };
@@ -54,6 +65,11 @@ const VERDICT: Record<string, string> = { PASSED: "Superada", PASS: "Superada", 
   ABSENT: "Ausente", SATISFIED: "Cumplido", NOT_SATISFIED: "No cumplido", UNVERIFIABLE: "No se pudo comprobar" };
 const verdict = (code: string) => VERDICT[code] ?? code;
 const why = (code: string) => REASON[code] ?? code;
+// Who may send is not who may decide: the generic role texts would mislead here.
+const whySend = (code: string) => code === "ADMIN_REQUIRED" ? "Solo un ADMIN puede integrar en la rama de staging."
+  : code === "ROLE_NOT_ALLOWED" ? "Tu rol no puede enviar tareas de este proyecto a staging." : why(code);
+const deploying = (data?: ReviewData) =>
+  data?.task.status === "STAGING" && ["QUEUED", "RUNNING"].includes(data.stagingRun?.status ?? "");
 const item = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
 
 const List = ({ values }: { values: unknown[] }) =>
@@ -72,7 +88,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<Decision | "MERGE">();
+  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING">();
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -91,14 +107,24 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   }, [taskId, onExpired]);
 
   useEffect(() => { setData(undefined); setError(""); setNotice(""); heading.current?.focus(); void load(); }, [load]);
+  // Follows the deployment until the task leaves STAGING or its job ends.
+  const running = deploying(data);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void load(), 5000);
+    return () => clearInterval(timer);
+  }, [running, load]);
   useEffect(() => { if (pending) dialog.current?.showModal(); else dialog.current?.close(); }, [pending]);
 
   async function confirm(event: FormEvent) {
     event.preventDefault();
     if (!data || !pending) return;
-    if (pending !== "APPROVED" && pending !== "MERGE" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
+    if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
     setBusy(true); setError(""); setNotice("");
-    const command = pending === "MERGE"
+    const command = pending === "STAGING"
+      ? { action: "SEND_TO_STAGING", projectId: data.task.projectId, targetId: data.task.id,
+          payload: { commitSha: data.actions.sendToStaging.commitSha } }
+      : pending === "MERGE"
       ? { action: "GITHUB_MERGE_PR", projectId: data.task.projectId, targetId: data.repository!.id,
           payload: { taskId: data.task.id, number: data.pullRequest!.number, approvedSha: data.commitSha } }
       : { action: "REVIEW_TASK", projectId: data.task.projectId, targetId: data.task.id,
@@ -106,11 +132,14 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
             ...(comment.trim() ? { comment: comment.trim() } : {}) } };
     try {
       await api("/control/commands", { method: "POST", body: JSON.stringify(command) });
-      setNotice(pending === "MERGE" ? "Pull request fusionada." : `Decisión registrada: ${DONE[pending]}.`);
+      setNotice(pending === "STAGING" ? "Enviada a staging."
+        : pending === "MERGE" ? "Pull request fusionada." : `Decisión registrada: ${DONE[pending]}.`);
       setComment("");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) return onExpired();
-      setError(caught instanceof ApiError && caught.status === 409
+      setError(pending === "STAGING"
+        ? `No se ha enviado: ${caught instanceof ApiError ? whySend(caught.message) : "no hay conexión con el servidor."}`
+        : caught instanceof ApiError && caught.status === 409
         ? `No se ha aplicado: ${why(caught.message)} Se muestra la situación actual.`
         : pending === "MERGE" ? "El servidor ha rechazado la fusión: falta evidencia o GitHub no la permite."
           : caught instanceof ApiError && caught.status === 403 ? why("ROLE_NOT_ALLOWED")
@@ -146,6 +175,29 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
           {data.task.criteria.length ? <List values={data.task.criteria} />
             : <p className="muted">La tarea no tiene criterios registrados.</p>}
         </Panel>
+
+        {["VERIFIED", "STAGING"].includes(data.task.status) || (data.stagingRun && ["BLOCKED", "FAILED"].includes(data.task.status))
+          ? <Panel id="send" title="Envío a staging">
+            <div role="status">
+              {running ? <p>{data.stagingRun!.status === "QUEUED" ? "En cola para desplegar…" : "Desplegando en staging…"}</p> : null}
+            </div>
+            {data.stagingRun?.reason ? <p className="error">
+              {data.task.status === "BLOCKED" ? "Motivo del bloqueo" : data.task.status === "FAILED" ? "Motivo del fallo"
+                : "El último intento no terminó"}: <code>{data.stagingRun.reason}</code>
+            </p> : null}
+            {running ? null : <>
+              <button type="button" className="primary" disabled={busy || !data.actions.sendToStaging.allowed}
+                aria-describedby={data.actions.sendToStaging.allowed ? undefined : "why-send"}
+                onClick={() => { setError(""); setNotice(""); setPending("STAGING"); }}>
+                {data.task.status !== "VERIFIED" ? "Reintentar envío a staging" : "Enviar a staging"}
+              </button>
+              {data.actions.sendToStaging.allowed ? <p className="muted small">
+                Integra el commit verificado en la rama de staging y lo despliega. No toca producción.
+              </p> : <ul id="why-send" className="muted small">
+                {data.actions.sendToStaging.reasons.map((code) => <li key={code}>{whySend(code)}</li>)}
+              </ul>}
+            </>}
+          </Panel> : null}
 
         <Panel id="staging" title="Staging">
           {staging ? <>
@@ -240,11 +292,12 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
         <dialog ref={dialog} aria-labelledby="confirm-title" onClose={() => setPending(undefined)}>
           {pending ? <form onSubmit={confirm}>
             <h2 id="confirm-title">
-              {pending === "MERGE" ? "Fusionar a producción" : `${DECISION[pending]}: ${data.task.title}`}
+              {pending === "MERGE" ? "Fusionar a producción" : pending === "STAGING" ? `Enviar a staging: ${data.task.title}`
+                : `${DECISION[pending]}: ${data.task.title}`}
             </h2>
-            <p className="small">Commit <code>{data.commitSha ?? "no consta"}</code></p>
+            <p className="small">Commit <code>{(pending === "STAGING" ? data.actions.sendToStaging.commitSha : data.commitSha) ?? "no consta"}</code></p>
             {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
-            {pending !== "MERGE" ? <label>
+            {pending !== "MERGE" && pending !== "STAGING" ? <label>
               {pending === "APPROVED" ? "Comentario (opcional)" : "Comentario (obligatorio)"}
               <textarea rows={4} maxLength={2000} value={comment} required={pending !== "APPROVED"}
                 onChange={(event) => setComment(event.target.value)} />
