@@ -25,6 +25,7 @@ import { WorkerRuntime } from "./runtime.js";
 import { loadStagingDeployer, parseStagingRepositories } from "./staging-runner.js";
 import { createVerifierRunHandler } from "./verifier-job.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
+import { loadRunCredentials } from "./run-credentials.js";
 
 // PLT-015 end to end: real database (as the restricted role), services, gateway, control path and
 // workspace executor. Only the provider, GitHub and the Docker daemon are fakes.
@@ -251,6 +252,29 @@ describe("verifier run", () => {
     )).rows.map((row) => `${row.actor_type} ${row.action}`);
     expect(rows).toEqual(expect.arrayContaining(
       ["USER GITHUB_READ_PR", "USER GITHUB_READ_CHECKS", "AGENT verification.started", "AGENT verification.finished"]));
+  });
+
+  it("gets the provider key of its own job from the real API endpoint (PLT-032)", async () => {
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    const runnerSecret = randomBytes(32).toString("hex");
+    const api = (await import(source)).buildApi({ pool: runtime, providerEncryptionKey: encryptionKey, runnerSecret });
+    try {
+      const credentials = (await loadRunCredentials(
+        { JEV_RUNNER_API_URL: await api.listen({ port: 0, host: "127.0.0.1" }), JEV_RUNNER_SECRET: runnerSecret }, []))!;
+      const taskId = await scenario();
+      const id = taskId;
+      const queued = await runs.enqueue(actor, project, id);
+      const job = await claim(queued.id);
+      await new QueueService(runtime).registerWorker("ver-test");
+      const gateway = new ModelGateway(runtime, credentials.store, providers, pricing,
+        undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests");
+      const result = await credentials.scope(handler({ gateway }))(job, { signal: new AbortController().signal, workerId: "ver-test" });
+      expect(result).toMatchObject({ status: "SUCCEEDED", verdict: "PASSED" });
+      expect((await one("SELECT evidence FROM audit_events WHERE task_id=$1 AND action='PROVIDER_CREDENTIAL_DELIVERED'", [id])).evidence)
+        .toMatchObject({ jobType: "VERIFIER_RUN", runId: queued.id });
+    } finally {
+      await api.close();
+    }
   });
 
   it("passes only with every criterion proven, records evidence and cost and approves nothing", async () => {
@@ -1088,11 +1112,13 @@ describe("verifier activation", () => {
     await writeFile(file, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }));
     try {
       const loaded = await loadVerifierRunner({
-        JEV_VERIFIER_RUNNER: "1", JEV_SECRET_ENCRYPTION_KEY: encryptionKey, JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
+        JEV_VERIFIER_RUNNER: "1", JEV_RUNNER_API_URL: "http://api.invalid", JEV_RUNNER_SECRET: "r".repeat(32), JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
         JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
         JEV_VERIFIER_PROVIDER: "anthropic", JEV_VERIFIER_MODEL: "test-model", JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
       }, runtime, new FakeDockerCli());
       expect([loaded!.queue, Object.keys(loaded!.handlers!)]).toEqual(["verifier", ["VERIFIER_RUN"]]);
+      await expect(loadVerifierRunner({ JEV_VERIFIER_RUNNER: "1", JEV_SECRET_ENCRYPTION_KEY: encryptionKey }, runtime))
+        .rejects.toThrow(/never holds JEV_SECRET_ENCRYPTION_KEY/);
     } finally {
       await rm(file, { force: true });
     }

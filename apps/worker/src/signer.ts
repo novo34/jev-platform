@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, sign, timingSafeEqual, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import Fastify from "fastify";
 import type { Pool, PoolConfig } from "pg";
@@ -7,7 +7,7 @@ import { GITHUB_VERIFICATION_DOMAIN } from "@jev/control";
 import {
   ExecutionPlanService, ExecutionPlanServiceError, VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE
 } from "@jev/execution-plan";
-import { LOG_OPTIONS } from "@jev/shared";
+import { LOG_OPTIONS, bearerMatcher } from "@jev/shared";
 import { loadSignerSecret } from "./signer-client.js";
 import { requiredTypes, type Evidence, type Judged } from "./verification-checks.js";
 
@@ -20,7 +20,8 @@ export const SIGNATURE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 /** Variables of a runner or of the API: a process holding any of them is not an independent signer. */
 const FORBIDDEN = ["JEV_DEVELOPER_RUNNER", "JEV_VERIFIER_RUNNER", "JEV_SECRET_ENCRYPTION_KEY",
-  "JEV_SECRET_ENCRYPTION_KEY_PREVIOUS", "JEV_GITHUB_APP_PRIVATE_KEY_FILE", "JEV_GITHUB_CLIENT_SECRET"];
+  "JEV_SECRET_ENCRYPTION_KEY_PREVIOUS", "JEV_GITHUB_APP_PRIVATE_KEY_FILE", "JEV_GITHUB_CLIENT_SECRET",
+  "JEV_RUNNER_SECRET", "JEV_RUNNER_SECRET_FILE"];
 
 export interface SignerConfig { privateKey: KeyObject; keyId: string; issuer: string; secret: string }
 
@@ -156,8 +157,6 @@ export async function signVerification(pool: Pool, config: SignerConfig, runId: 
   return { report, technicalVerification: { payload: payload.toString("base64url"), signature: signature.toString("base64url") } };
 }
 
-const digest = (text: string) => createHash("sha256").update(text).digest();
-
 /** Read-only sessions. Defense in depth, not a boundary: the session can switch it off; grants are the boundary. */
 export const createSignerPool = (config?: PoolConfig): Pool => createDatabasePool({
   ...config, onConnect: async (client) => { await client.query("SET default_transaction_read_only = on"); }
@@ -167,9 +166,9 @@ export const createSignerPool = (config?: PoolConfig): Pool => createDatabasePoo
 export function buildSignerServer(pool: Pool, config: SignerConfig) {
   const app = Fastify({ logger: LOG_OPTIONS, bodyLimit: 1024 });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: "NOT_FOUND" }));
-  const expected = digest(`Bearer ${config.secret}`);
+  const authorized = bearerMatcher(config.secret);
   app.addHook("onRequest", async (request, reply) => {
-    if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected)) {
+    if (!authorized(request.headers.authorization)) {
       return reply.code(401).send({ error: "UNAUTHORIZED" });
     }
   });

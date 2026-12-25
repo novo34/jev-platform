@@ -48,6 +48,28 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-032, credenciales acotadas para los runners (rama `feat/plt-032-secretos-acotados`, sobre `47f9b12`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; cierra el criterio pendiente «workers receive only scoped secrets».
+  No cambia `next_task`. Sin migración, roles, permisos ni dependencias nuevas; `docker-compose.staging.yml` intacto.
+- Hecho: `POST /internal/runs/:jobId/credential` en la API (solo con `JEV_RUNNER_SECRET`, 404 sin él) entrega la clave
+  de un proveedor para un job en ejecución y audita cada entrega. Los runners la piden en cada llamada al modelo y se
+  niegan a arrancar con `JEV_SECRET_ENCRYPTION_KEY` o `_PREVIOUS`; nginx de staging responde 404 a `/api/internal`.
+  Contrato y activación en [docs/MODEL_GATEWAY.md](docs/MODEL_GATEWAY.md#runner-credentials-plt-032).
+- Límites: con el rol `jev_runtime` compartido, un runner comprometido con el secreto puede falsificar un job y pedir
+  la clave de cualquier organización, una a una y con auditoría; sigue leyendo el material cifrado, inútil sin la clave
+  maestra. La clave privada de la GitHub App sigue en el runner y alcanza todas las instalaciones de la App.
+- Evidencia local (PostgreSQL, sin paralelismo de ficheros): worker 174 (2 de Docker omitidas), api 146,
+  model-gateway 239, build, typecheck, `check-secrets`, `git diff --check` y `check-progress`; `nginx -t` y 404 de
+  `/api/internal` comprobados con la imagen `nginx-unprivileged:1.27-alpine`. Proveedor, GitHub y Docker del runner
+  simulados; API real por HTTP en local.
+- No comprobado: proveedor, GitHub ni Docker reales, despliegue, red entre hosts ni las suites no afectadas. Sin CI,
+  Greptile ni revisión independiente.
+- Reanudación: revisión independiente, fusionar antes la pila previa, PR con CI y Greptile sobre su SHA. Activar un
+  runner requiere autorización del operador; decidir antes si necesita un rol de base de datos propio.
+
+### Sesión anterior
+
 PLT-013, envío a staging de una tarea verificada (rama `feat/plt-013-staging`, sobre `cf6f101`, pila de PR aún sin
 fusionar), 2026-12-25.
 

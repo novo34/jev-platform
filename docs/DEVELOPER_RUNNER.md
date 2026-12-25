@@ -55,13 +55,17 @@ provider, GitHub and the npm registry, and:
 | --- | --- |
 | `JEV_DEVELOPER_PROVIDER`, `JEV_DEVELOPER_MODEL` | No default |
 | `JEV_MODEL_PRICING_JSON` | Must price that model |
-| `JEV_SECRET_ENCRYPTION_KEY` | Same as the API; decrypts the organization's provider credential |
+| `JEV_RUNNER_API_URL` | Internal address of the API, never the public one |
+| `JEV_RUNNER_SECRET` or `JEV_RUNNER_SECRET_FILE` | Same as the API, 32 characters or more |
 | `JEV_TENANT_NAMESPACE_SECRET` | Prompt tenant namespace |
 | `JEV_GITHUB_APP_ID`, `JEV_GITHUB_APP_PRIVATE_KEY_FILE` | Same App as the API |
 | `JEV_PROMPT_CACHE*` | Optional, as in `docs/MODEL_GATEWAY.md` |
 
-An incomplete configuration stops the worker at start. The runner holds the GitHub App key and the
-encryption key; neither they nor the installation tokens enter the task container (the clone token
+An incomplete configuration stops the worker at start, and so does `JEV_SECRET_ENCRYPTION_KEY` (or
+`_PREVIOUS`): the provider key comes from the API, one running job at a time
+([runner credentials](MODEL_GATEWAY.md#runner-credentials-plt-032), including what this does not protect).
+The API needs `JEV_RUNNER_SECRET` too. The runner still holds the GitHub App key; neither it, the provider
+key nor the installation tokens enter the task container (the clone token
 goes to the clone helper on stdin only).
 
 Also required: migration `0037` and both provisioning scripts, a budget policy and provider credential

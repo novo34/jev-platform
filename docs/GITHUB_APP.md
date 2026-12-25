@@ -613,7 +613,8 @@ The pre-existing project → actor/membership → session lock order is unchange
 [verifier runner](VERIFIER_RUNNER.md). It is its own process, started by nobody else and off by default
 (`docker-compose.staging.yml` does not include it). Only it holds the private key. It runs no repository code,
 Docker or model, and refuses to start with `JEV_DEVELOPER_RUNNER`, `JEV_VERIFIER_RUNNER`,
-`JEV_SECRET_ENCRYPTION_KEY` (or `_PREVIOUS`), `JEV_GITHUB_APP_PRIVATE_KEY_FILE` or `JEV_GITHUB_CLIENT_SECRET`. The API
+`JEV_SECRET_ENCRYPTION_KEY` (or `_PREVIOUS`), `JEV_GITHUB_APP_PRIVATE_KEY_FILE`, `JEV_GITHUB_CLIENT_SECRET` or
+`JEV_RUNNER_SECRET` (or `_FILE`). The API
 and the workers refuse to start with `JEV_VERIFICATION_SIGNING_KEY_FILE`.
 
 Order of a passing verification:

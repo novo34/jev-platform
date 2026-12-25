@@ -1,14 +1,10 @@
-import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { loadSharedSecret } from "@jev/shared";
 import { RunError } from "./developer-job.js";
 
 /** The shared secret of signer and verifier worker, from the variable or its file. */
-export async function loadSignerSecret(env: Record<string, string | undefined>): Promise<string | undefined> {
-  const file = env.JEV_VERIFICATION_SIGNER_SECRET_FILE;
-  const secret = (file ? await readFile(file, "utf8") : env.JEV_VERIFICATION_SIGNER_SECRET)?.trim();
-  if (secret && secret.length < 32) throw new Error("JEV_VERIFICATION_SIGNER_SECRET needs at least 32 characters");
-  return secret || undefined;
-}
+export const loadSignerSecret = (env: Record<string, string | undefined>) =>
+  loadSharedSecret(env, "JEV_VERIFICATION_SIGNER_SECRET");
 
 export class SignerError extends RunError {
   constructor(code: "SIGNER_UNAVAILABLE" | "SIGNATURE_REFUSED", readonly reason?: string) {

@@ -44,6 +44,26 @@ PLT-032 (migration `0041`):
 2. Run `reencrypt-credentials` with the new key in `JEV_SECRET_ENCRYPTION_KEY` and the old one in `JEV_SECRET_ENCRYPTION_KEY_PREVIOUS`, both set through the environment, never on the command line. In staging, with `JEV_STAGING_ENCRYPTION_KEY` already changed and `JEV_SECRET_ENCRYPTION_KEY_PREVIOUS` exported in the shell: `docker compose -f docker-compose.staging.yml run --rm --no-deps -e JEV_ENTRYPOINT=reencrypt -e JEV_SECRET_ENCRYPTION_KEY_PREVIOUS api`. Locally: `node apps/api/dist/reencrypt-credentials.js`.
 3. It re-seals every organization's credentials in one transaction (all or nothing), audits each one and prints only the count. Start the services and discard the old key.
 
+## Runner credentials (PLT-032)
+
+Only the API holds `JEV_SECRET_ENCRYPTION_KEY`. The developer and verifier runners refuse to start with it (or `_PREVIOUS`) and ask the API for the provider key of one running job before every model call; they keep no copy.
+
+- Off by default. `POST /internal/runs/:jobId/credential` exists only when the API has `JEV_RUNNER_SECRET` or `JEV_RUNNER_SECRET_FILE` (32 characters or more); otherwise 404. The runner needs the same secret and `JEV_RUNNER_API_URL`. Do not reuse the signer's secret.
+- The secret goes as `Authorization: Bearer`, compared in constant time. The body is `{"workerId"}`; nothing else in it is read. Organization and provider come from the job's open run.
+- Delivered only for a `DEVELOPER_RUN` or `VERIFIER_RUN` job that is `RUNNING`, locked by that worker with a heartbeat in the last 60 seconds, with its run `RUNNING` and the project `ACTIVE`. Each delivery is audited first (`PROVIDER_CREDENTIAL_DELIVERED`, without the key); the response has `Cache-Control: no-store`.
+- Refusals: `401 UNAUTHORIZED`; `409 REFUSED` with `JOB_NOT_FOUND`, `JOB_NOT_RUNNING`, `WORKER_MISMATCH`, `LEASE_EXPIRED`, `RUN_NOT_OPEN`, `PROJECT_NOT_ACTIVE` or `CREDENTIAL_MISSING` (logged); `503 UNAVAILABLE`.
+- With the API unreachable the runner retries after 2, 10 and 30 s, then records a `BLOCKED` call with `SECRET_STORE_UNAVAILABLE` before any budget reservation: nothing is spent. A developer run ends `FAILED` (`ALL_PROVIDERS_FAILED`, needs a new handoff); a verification ends `CANCELLED` and the same head can be queued again.
+- Network: the response carries the key. Reach the API only over a private or encrypted network. `deploy/staging/nginx.conf` answers 404 for `/api/internal`; any other proxy in front of the API must do the same, and the API port must not be published.
+
+### What this does not protect
+
+The runner still uses the shared `jev_runtime` database role:
+
+- It can read `provider_credential_secrets`. Without the encryption key that material is useless.
+- It can write `jobs`, `task_runs` and `worker_instances`, the records the API decides from. A compromised runner that holds the runner secret can **forge a running job** and obtain the key of any organization that has a task, one at a time. What changes is that it cannot decrypt the table offline, every delivery leaves an audit event, and removing `JEV_RUNNER_SECRET` from the API stops it. Closing this needs a separate database role for runners with narrower grants.
+- A delivered key stays valid at the provider: after a suspected compromise rotate the provider keys, not only the runner secret.
+- The GitHub App private key is still on the runner. With it the holder can mint tokens for **every installation of the App, that is every organization and repository that installed it**, with all of the App's permissions (contents and pull requests read/write; actions, checks, commit statuses and administration read): push to unprotected branches and open or merge what branch protection allows. The same pattern could remove it later: deliver the read-only clone token of the job's repository from the API, and have the API execute the branch, commit and pull request actions instead of handing out write access.
+
 ## Versioned secrets and workspaces
 
 `node scripts/check-secrets.mjs` (CI) rejects tracked env files and credential shapes. Workspace containers receive only fixed variables (`HOME`, `npm_config_cache`, `CI`, `JEV_BASE_BRANCH`); the worker environment is not inherited.

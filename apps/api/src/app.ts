@@ -15,6 +15,7 @@ import { registerNotificationRoutes } from "./notifications.js";
 import { registerDashboardRoutes } from "./dashboard.js";
 import { registerReviewRoutes } from "./review.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
+import { registerRunCredentialRoutes } from "./run-credentials.js";
 import type { ExecutionPlanServiceOptions } from "@jev/execution-plan";
 import { registerExecutionPlanRoutes } from "./execution-plan.js";
 import { registerWorkOrderRoutes, type WorkOrderRoutesOptions } from "./work-orders.js";
@@ -36,6 +37,8 @@ interface BuildApiOptions {
   verifierRunner?: boolean;
   /** Lets the API send tasks to staging. Off by default. */
   stagingDeployer?: boolean;
+  /** Shared with the runners. Without it the internal credential route does not exist. */
+  runnerSecret?: string;
   /** Where the JSON log lines go (tests). Default: stdout. */
   logStream?: { write(line: string): void };
 }
@@ -114,6 +117,9 @@ export function buildApi(options: BuildApiOptions = {}) {
       registry: options.providerRegistry
     });
     registerCacheMetricsRoutes(app, options.pool);
+    if (options.runnerSecret) {
+      registerRunCredentialRoutes(app, options.pool, options.runnerSecret, options.providerEncryptionKey);
+    }
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
     registerDashboardRoutes(app, options.pool);
