@@ -1,4 +1,4 @@
-import type { Pool, QueryResult, QueryResultRow } from "pg";
+import type { QueryResult, QueryResultRow } from "pg";
 
 /** Anything that can run a query: a `Pool` or a reserved `PoolClient`. */
 export interface Queryable {
@@ -84,7 +84,7 @@ export interface CreateApprovalInput {
  * authenticated principal; never accept an arbitrary client actor ID.
  */
 export async function createApproval(
-  pool: Pool,
+  pool: Queryable,
   input: CreateApprovalInput
 ): Promise<string> {
   const result = await pool.query<{ id: string }>(

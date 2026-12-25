@@ -9,6 +9,7 @@ import { registerProviderRoutes } from "./providers.js";
 import { registerBudgetRoutes } from "./budget.js";
 import { registerNotificationRoutes } from "./notifications.js";
 import { registerDashboardRoutes } from "./dashboard.js";
+import { registerReviewRoutes } from "./review.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import type { ExecutionPlanServiceOptions } from "@jev/execution-plan";
 import { registerExecutionPlanRoutes } from "./execution-plan.js";
@@ -60,6 +61,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
     registerDashboardRoutes(app, options.pool);
+    registerReviewRoutes(app, options.pool, options.githubOperations);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner);
   }

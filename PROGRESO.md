@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-019-dashboard`, desde `main` (`b7a5d81`, PLT-018 ya fusionada en la PR #71); el head vigente se consulta en su PR.
+- Rama de trabajo: `feat/plt-021-aprobaciones`, desde `main` (`6a39be8`, PLT-019 ya fusionada en la PR #72); el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,34 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-021, revisión de staging y aprobación humana (rama `feat/plt-021-aprobaciones`, sobre `6a39be8`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Se leyeron en Foundation (solo lectura)
+  PLT-021, FND-026 a FND-029, PLT-012, `approvals`, `staging` y `policies/risk-levels.yaml`.
+- Lectura: `GET /tasks/:taskId/review` (`apps/api/src/review.ts`): criterios, URL y revisión desplegada, commit de
+  la tarea, comprobaciones del despliegue e informe de verificación si existen, PR, archivos registrados por el
+  escritor controlado, decisiones y acciones permitidas con su motivo. `CLIENT` 403; tarea ajena 404.
+- Decisión: acción `REVIEW_TASK` en `POST /control/commands` (`packages/control/src/review.ts`), sobre
+  `jev_create_approval` y `jev_transition_task`; no había antes ninguna ruta que decidiera. Exige el despliegue y
+  el commit mostrados (`REVIEW_STALE` si cambiaron) y comentario al pedir cambios o rechazar (regla de esta
+  tarea). Aprobar exige despliegue `READY` de la tarea con URL, integración registrada de esa revisión y PR.
+  ADMIN o PROJECT_MANAGER del proyecto. Sin migración ni permisos nuevos.
+- Fusión: el botón usa el `GITHUB_MERGE_PR` existente, sin cambiar sus comprobaciones; `mergeBlockers` anticipa
+  las locales. Hoy queda desactivado porque ningún componente de JEV produce la evidencia firmada.
+- Web: `#revision/<tarea>` (`Review.tsx`), enlazada desde aprobaciones y staging del panel; confirmación en
+  `dialog`, estados de carga, error, conflicto y sesión caducada.
+- Pruebas locales (PostgreSQL en 55432, un archivo cada vez): api 124/124 (`review.test.ts` 8/8 con el rol
+  restringido), control 181/181 y 25 de node:test, db 41/41, worker 85 (1 omitida); navegador 8/8 (respuestas
+  simuladas); build y typecheck correctos. Además, API real con datos ficticios y la CSP de staging en Chrome a
+  1280 y 375 px: conflicto, diálogo y aprobación, sin desplazamiento horizontal; el único error de consola es el
+  409 provocado.
+- No comprobado: CI, Greptile, staging, fusión contra GitHub real, lector de pantalla y otros navegadores. No se
+  ejecutaron las suites de los paquetes sin cambios.
+- Limitaciones: ningún código lleva hoy una tarea a `AWAITING_HUMAN` (el job de staging no está registrado), así
+  que el flujo solo se ha probado con datos preparados; el panel no lista las tareas ya aprobadas (se llega por la
+  fila de staging o por la dirección de la revisión); un despliegue posterior en el mismo entorno se avisa, no
+  bloquea; las verificaciones de PLT-015 (`task_runs`) aún no se leen.
 
 PLT-019, Dashboard MVP (rama `feat/plt-019-dashboard`, sobre `b7a5d81`), 2026-12-25.
 
@@ -632,7 +660,8 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-019: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
+PLT-021: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. Cuando PLT-015 esté
+fusionada, ampliar `readVerificationReport` para leer sus resultados. No cambia `next_task`.
 
 PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014 las tres piezas están fusionadas (`e4fd1cf`): falta la prueba real con una tarea de bajo riesgo, que requiere autorización del operador por el gasto y un presupuesto CHF. La prueba real de los generadores con proveedor requiere la misma autorización. Lo siguiente sobre PLT-052 se conserva a continuación.
 

@@ -1,0 +1,273 @@
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { Pool } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createDatabasePool, createDeployment, createEnvironment, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
+import { hashPassword } from "@jev/auth";
+import { GitHubAppClient, GitHubOperations } from "@jev/control";
+import { buildApi } from "./app.js";
+
+// PLT-021. Requests run with the RESTRICTED runtime role; fixtures use the owner.
+const pool = createDatabasePool();
+const role = `jev_rt_review_${randomBytes(5).toString("hex")}`;
+let runtime: Pool;
+let app: ReturnType<typeof buildApi>;
+const password = "review-routes-password-1";
+const [orgA, orgB, project, repository] = Array.from({ length: 4 }, () => randomUUID()) as [string, string, string, string];
+const users = {
+  admin: [randomUUID(), orgA, "ADMIN"], manager: [randomUUID(), orgA, "PROJECT_MANAGER"],
+  dev: [randomUUID(), orgA, "DEVELOPER"], outsider: [randomUUID(), orgA, "PROJECT_MANAGER"],
+  client: [randomUUID(), orgA, "CLIENT"], other: [randomUUID(), orgB, "ADMIN"]
+} as const;
+const headers: Record<string, { authorization: string }> = {};
+const head = "b".repeat(40), deployed = "c".repeat(40);
+const verifier = generateKeyPairSync("ed25519");
+const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const installationId = Number.parseInt(randomBytes(5).toString("hex"), 16) + 1;
+let environmentId: string, orderId: string;
+let githubCalls: string[] = [];
+
+interface Fixture { task: string; deployment: string }
+
+const transition = (task: string, status: string, evidence: object = {}) =>
+  pool.query("SELECT jev_transition_task($1,$2,'SYSTEM',NULL,'test',$3::jsonb)", [task, status, JSON.stringify(evidence)]);
+
+// The ledger only accepts PENDING rows that are later resolved.
+async function ledger(task: string, action: string, result: object) {
+  const commandId = randomUUID();
+  await pool.query(
+    `INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING')`,
+    [orgA, project, repository, task, users.admin[0], commandId, action, "0".repeat(64)]);
+  await pool.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [commandId, JSON.stringify(result)]);
+}
+
+const deploy = (task: string, revision = deployed, status: "READY" | "FAILED" = "READY") => createDeployment(pool, {
+  projectId: project, repositoryId: repository, environmentId, taskId: task, revision, status,
+  url: "https://demo.staging.test", provider: "dokploy", metadata: {}
+});
+
+function signedReport(task: string, cycle: string) {
+  const bytes = Buffer.from(JSON.stringify({ version: 1, keyId: "qa", issuer: "qa-process", organizationId: orgA,
+    projectId: project, repositoryId: repository, taskId: task, verificationCycleId: cycle, repositoryFullName: "owner/review",
+    pullRequestNumber: 9, commitSha: head, result: "PASS", reportSha256: "e".repeat(64),
+    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 600_000).toISOString() }));
+  return { payload: bytes.toString("base64url"), signature: sign(null,
+    Buffer.concat([Buffer.from("JEV/PLT-010/technical-verification/v1\n"), bytes]), verifier.privateKey).toString("base64url") };
+}
+
+/** A task waiting for a human, with ledger and staging evidence; `signed` adds the independent report. */
+async function inReview({ integrated = true, signed = false } = {}): Promise<Fixture> {
+  const task = (await pool.query("SELECT jev_create_task($1,$2,$3,'Alta de clientes','R2',$4::jsonb) AS id",
+    [project, orderId, repository, JSON.stringify(["El formulario guarda el cliente"])])).rows[0].id as string;
+  for (const status of ["READY", "RUNNING", "VERIFYING"]) await transition(task, status);
+  let evidence = {};
+  if (signed) {
+    const cycle = (await pool.query("SELECT id, created_at FROM task_state_history WHERE task_id=$1 AND to_status='VERIFYING'", [task])).rows[0];
+    while (Date.now() <= cycle.created_at.getTime()) await new Promise((resolve) => setTimeout(resolve, 1));
+    evidence = { technicalVerification: signedReport(task, cycle.id) };
+  }
+  await transition(task, "VERIFIED", evidence);
+  await transition(task, "STAGING");
+  await ledger(task, "GITHUB_COMMIT_FILES", { commit: { sha: head }, files: [{ path: "src/a.ts", bytes: 3 }, { path: "old.ts", deleted: true }] });
+  await ledger(task, "GITHUB_CREATE_PR", { number: 9 });
+  if (integrated) await ledger(task, "GITHUB_INTEGRATE_STAGING", { merged: true, sha: deployed, headSha: head });
+  const deployment = await deploy(task);
+  await transition(task, "AWAITING_HUMAN", { stagingDeploymentId: deployment, revision: deployed, url: "https://demo.staging.test" });
+  return { task, deployment };
+}
+
+const review = (task: string, who = "admin") =>
+  app.inject({ method: "GET", url: `/tasks/${task}/review`, headers: headers[who] ?? {} });
+const command = (who: string, body: object) =>
+  app.inject({ method: "POST", url: "/control/commands", headers: headers[who]!, payload: body });
+const decide = (f: Fixture, decision: string, who = "admin", extra: object = {}) => command(who, {
+  action: "REVIEW_TASK", projectId: project, targetId: f.task,
+  payload: { decision, deploymentId: f.deployment, commitSha: head, ...extra }
+});
+const merge = (task: string, who = "admin") => command(who, {
+  action: "GITHUB_MERGE_PR", projectId: project, targetId: repository, payload: { taskId: task, number: 9, approvedSha: head }
+});
+const approvals = async (task: string) => (await pool.query("SELECT * FROM approvals WHERE task_id=$1 ORDER BY created_at", [task])).rows;
+const status = async (task: string) => (await pool.query("SELECT status FROM tasks WHERE id=$1", [task])).rows[0].status;
+
+beforeAll(async () => {
+  await migrate(pool);
+  await pool.query(`CREATE ROLE "${role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`);
+  const script = await readFile(path.join(DEFAULT_MIGRATIONS_DIR, "..", "security", "provision-runtime-role.sql"), "utf8");
+  await pool.query(script.replaceAll("jev_runtime", role));
+  const dbPassword = randomBytes(24).toString("hex");
+  await pool.query(`ALTER ROLE "${role}" PASSWORD '${dbPassword}'`);
+  const url = new URL(process.env.DATABASE_URL!);
+  url.username = role;
+  url.password = dbPassword;
+  runtime = createDatabasePool({ connectionString: url.toString() });
+
+  // Fake GitHub: records every call; it would happily merge if asked.
+  const github = new GitHubAppClient({ appId: "1", privateKey: appKey }, { fetch: async (input, init) => {
+    const target = String(input);
+    githubCalls.push(`${init?.method ?? "GET"} ${target}`);
+    if (target.endsWith("/access_tokens")) {
+      const body = JSON.parse(String(init!.body));
+      return Response.json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        repositories: [{ id: 42 }], permissions: body.permissions });
+    }
+    if (target.endsWith("/pulls/9")) {
+      return Response.json({ number: 9, state: "open", draft: false, html_url: "https://github.com/owner/review/pull/9",
+        user: { id: 500, login: "app" }, head: { sha: head, ref: "feat/x", repo: { id: 42 } }, base: { ref: "main", repo: { id: 42 } } });
+    }
+    return Response.json({ merged: true, sha: deployed });
+  } });
+  const operations = new GitHubOperations(pool, github,
+    { approvalMode: "single_operator", requiredChecks: [{ name: "validate", appId: 1 }] },
+    [{ keyId: "qa", issuer: "qa-process", purpose: "independent_verifier",
+      publicKey: verifier.publicKey.export({ type: "spki", format: "pem" }).toString() }]);
+  app = buildApi({ pool: runtime, githubOperations: operations });
+
+  await pool.query("INSERT INTO organizations (id,name) VALUES ($1,'R-A'),($2,'R-B')", [orgA, orgB]);
+  await pool.query("INSERT INTO projects (id,organization_id,name) VALUES ($1,$2,'Clientes')", [project, orgA]);
+  await pool.query("INSERT INTO repositories (id,project_id,full_name,role,external_repository_id) VALUES ($1,$2,'owner/review','backend','42')",
+    [repository, project]);
+  orderId = (await pool.query("INSERT INTO orders (project_id,objective) VALUES ($1,'Dar de alta clientes') RETURNING id", [project])).rows[0].id;
+  for (const [name, [id, org, userRole]] of Object.entries(users)) {
+    const email = `review-${name}-${id}@test.local`;
+    await pool.query("INSERT INTO users (id,organization_id,email,display_name,role,password_hash) VALUES ($1,$2,$3,$4,$5,$6)",
+      [id, org, email, name, userRole, hashPassword(password)]);
+    if (["manager", "dev", "client"].includes(name)) {
+      await pool.query("INSERT INTO project_memberships (project_id,user_id,role) VALUES ($1,$2,$3)", [project, id, userRole]);
+    }
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email, password } });
+    headers[name] = { authorization: `Bearer ${login.json().token}` };
+  }
+  await pool.query("INSERT INTO github_installations(installation_id,organization_id,account_id,verified_by) VALUES($1,$2,77,$3)",
+    [installationId, orgA, users.admin[0]]);
+  await pool.query("INSERT INTO github_repository_installations(repository_id,installation_id) VALUES($1,$2)", [repository, installationId]);
+  await pool.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,800,'admin')",
+    [orgA, users.admin[0]]);
+  environmentId = await createEnvironment(pool, {
+    projectId: project, repositoryId: repository, kind: "staging", name: "staging", url: "https://demo.staging.test", metadata: {}
+  });
+});
+beforeEach(() => { githubCalls = []; });
+
+afterAll(async () => {
+  await app.close();
+  await runtime.end();
+  await pool.query(`DROP OWNED BY "${role}"`);
+  await pool.query(`DROP ROLE "${role}"`);
+  await pool.end();
+});
+
+describe("PLT-021 human review", () => {
+  it("shows the exact staging URL, SHA, report, files and allowed actions; absent data stays absent", async () => {
+    const f = await inReview();
+    const response = await review(f.task);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.json()).toMatchObject({
+      task: { title: "Alta de clientes", status: "AWAITING_HUMAN", criteria: ["El formulario guarda el cliente"] },
+      staging: { id: f.deployment, status: "READY", url: "https://demo.staging.test", revision: deployed, stages: null, newerRevision: null },
+      commitSha: head, pullRequest: { number: 9, url: "https://github.com/owner/review/pull/9" },
+      changes: { complete: true, files: [{ path: "old.ts", deleted: true }, { path: "src/a.ts", deleted: false }] },
+      report: null, decisions: [],
+      actions: { approve: { allowed: true }, requestChanges: { allowed: true }, reject: { allowed: true },
+        merge: { allowed: false, reasons: ["TASK_NOT_APPROVED", "APPROVAL_MISSING", "SIGNED_EVIDENCE_MISSING"] } }
+    });
+  });
+
+  it("isolates organizations and projects and applies roles", async () => {
+    const f = await inReview();
+    expect((await review(f.task, "nobody")).statusCode).toBe(401);
+    expect((await review(f.task, "other")).statusCode).toBe(404);
+    expect((await review(f.task, "outsider")).statusCode).toBe(404);
+    expect((await review(randomUUID())).statusCode).toBe(404);
+    expect((await review(f.task, "client")).statusCode).toBe(403);
+    const dev = (await review(f.task, "dev")).json();
+    expect(dev.actions.approve).toEqual({ allowed: false, reasons: ["ROLE_NOT_ALLOWED"] });
+    expect(dev.actions.merge.reasons).toContain("ADMIN_REQUIRED");
+    for (const who of ["dev", "client", "outsider", "other"]) {
+      expect((await decide(f, "APPROVED", who)).statusCode, who).toBe(403);
+    }
+    expect(await approvals(f.task)).toEqual([]);
+    expect((await decide(f, "APPROVED", "manager")).statusCode).toBe(200);
+  });
+
+  it("rejects a decision on a snapshot that changed", async () => {
+    const f = await inReview();
+    const wrongSha = await decide(f, "APPROVED", "admin", { commitSha: "d".repeat(40) });
+    expect(wrongSha.statusCode).toBe(409);
+    expect(wrongSha.json().error.message).toBe("REVIEW_STALE");
+    await deploy(f.task);
+    for (const decision of ["APPROVED", "REJECTED"]) {
+      expect((await decide(f, decision, "admin", { comment: "x" })).json().error.message).toBe("REVIEW_STALE");
+    }
+    expect(await approvals(f.task)).toEqual([]);
+    expect(await status(f.task)).toBe("AWAITING_HUMAN");
+  });
+
+  it("does not approve without current staging evidence", async () => {
+    const unknown = await inReview({ integrated: false });
+    const refused = await decide(unknown, "APPROVED", "admin", { commitSha: null });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toBe("REVISION_NOT_INTEGRATED");
+
+    const failed = await inReview();
+    failed.deployment = await deploy(failed.task, deployed, "FAILED");
+    expect((await decide(failed, "APPROVED")).json().error.message).toBe("STAGING_NOT_READY");
+    // A redeploy of a revision the ledger does not know is not the reviewed commit.
+    failed.deployment = await deploy(failed.task, "f".repeat(40));
+    expect((await decide(failed, "APPROVED", "admin", { commitSha: null })).json().error.message).toBe("REVISION_NOT_INTEGRATED");
+    expect(await approvals(unknown.task)).toEqual([]);
+    expect(await approvals(failed.task)).toEqual([]);
+  });
+
+  it("records one decision bound to the reviewed evidence, and only one", async () => {
+    const f = await inReview();
+    const [a, b] = await Promise.all([decide(f, "APPROVED"), decide(f, "APPROVED", "manager")]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+    const rows = await approvals(f.task);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ decision: "APPROVED", stale: false, revision: deployed, commit_sha: head,
+      staging_url: "https://demo.staging.test", pull_request_url: "https://github.com/owner/review/pull/9",
+      evidence: { stagingDeploymentId: f.deployment } });
+    expect(await status(f.task)).toBe("APPROVED");
+    expect((await decide(f, "REJECTED", "admin", { comment: "no" })).json().error.message).toBe("TASK_NOT_IN_REVIEW");
+    // Rework of an approval is still possible, and stales it.
+    expect((await decide(f, "CHANGES_REQUESTED", "admin", { comment: "Falta validar el correo" })).statusCode).toBe(200);
+    expect(await status(f.task)).toBe("CHANGES_REQUESTED");
+    expect((await approvals(f.task)).filter((row) => !row.stale)).toHaveLength(0);
+  });
+
+  it("requires a comment to request changes or reject", async () => {
+    const f = await inReview();
+    for (const decision of ["CHANGES_REQUESTED", "REJECTED"]) {
+      const response = await decide(f, decision, "admin", { comment: "   " });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.message).toBe("COMMENT_REQUIRED");
+    }
+    expect((await decide(f, "REJECTED", "admin", { comment: "No es lo pedido" })).statusCode).toBe(200);
+    expect(await status(f.task)).toBe("REJECTED");
+    expect((await review(f.task)).json().decisions[0]).toMatchObject({ decision: "REJECTED", comment: "No es lo pedido", actorName: "admin" });
+  });
+
+  it("refuses a direct production merge without the signed evidence", async () => {
+    const f = await inReview();
+    expect((await merge(f.task)).statusCode).toBe(403); // not approved
+    expect((await decide(f, "APPROVED")).statusCode).toBe(200);
+    const view = (await review(f.task)).json();
+    expect(view.actions.merge).toEqual({ allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"] });
+    githubCalls = [];
+    expect((await merge(f.task)).statusCode).toBe(403);
+    expect((await merge(f.task, "manager")).statusCode).toBe(403);
+    expect(githubCalls.filter((call) => call.startsWith("PUT"))).toEqual([]);
+  });
+
+  it("reports no local blocker once a trusted signed report exists, and shows the report", async () => {
+    const f = await inReview({ signed: true });
+    expect((await decide(f, "APPROVED")).statusCode).toBe(200);
+    const view = (await review(f.task)).json();
+    expect(view.report).toMatchObject({ verdict: "PASS", commitSha: head, issuer: "qa-process" });
+    expect(view.actions.merge).toEqual({ allowed: true, reasons: [] });
+  });
+});

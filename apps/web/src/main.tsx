@@ -2,6 +2,7 @@ import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { api, ApiError } from "./api.js";
 import { Dashboard } from "./Dashboard.js";
+import { Review } from "./Review.js";
 import "./styles.css";
 
 type ProviderName = "openai" | "deepseek" | "qwen" | "glm" | "anthropic";
@@ -356,6 +357,7 @@ function Shell({
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   const settings = hash === "#ajustes";
+  const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
   return (
     <main className="app-shell">
@@ -374,7 +376,9 @@ function Shell({
       </aside>
 
       <div className="content">
-        {settings ? <Settings session={session} /> : <Dashboard onExpired={onExpired} />}
+        {settings ? <Settings session={session} />
+          : review ? <Review taskId={review} onExpired={onExpired} />
+            : <Dashboard onExpired={onExpired} />}
       </div>
     </main>
   );

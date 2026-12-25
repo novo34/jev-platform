@@ -46,13 +46,13 @@ interface Notification {
 const chf = new Intl.NumberFormat("de-CH", { style: "currency", currency: "CHF" });
 const date = new Intl.DateTimeFormat("es-CH", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Zurich" });
 const money = (value: number) => chf.format(value);
-const when = (value: string) => date.format(new Date(value));
+export const when = (value: string) => date.format(new Date(value));
 
 const STATUS: Record<string, string> = {
   ACTIVE: "Activo", SETUP: "En preparación", PAUSED: "En pausa", PLANNED: "Planificado", READY: "Listo",
   IN_PROGRESS: "En curso", RUNNING: "En ejecución", VERIFYING: "Verificando", VERIFIED: "Verificado",
   STAGING: "Desplegando en staging", AWAITING_HUMAN: "Espera aprobación", BLOCKED: "Bloqueado",
-  FAILED: "Fallido", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazado"
+  FAILED: "Fallido", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazado", APPROVED: "Aprobado", DONE: "Terminado"
 };
 const KIND: Record<string, string> = {
   APPROVAL_REQUIRED: "Aprobación necesaria", STAGING_READY: "Staging listo para revisar",
@@ -79,9 +79,9 @@ const BUDGET: Record<string, string> = {
 const tone = (state: string) =>
   ["CRITICAL", "BLOCKED", "FAILED", "EXCEEDED", "BLOCKED_CURRENCY", "NO_POLICY"].includes(state) ? "badge bad"
     : ["WARNING", "CHANGES_REQUESTED", "AWAITING_HUMAN"].includes(state) ? "badge warn"
-      : ["OK", "READY", "VERIFIED"].includes(state) ? "badge ok" : "badge";
+      : ["OK", "READY", "VERIFIED", "APPROVED"].includes(state) ? "badge ok" : "badge";
 
-const Badge = ({ state, labels = STATUS }: { state: string; labels?: Record<string, string> }) =>
+export const Badge = ({ state, labels = STATUS }: { state: string; labels?: Record<string, string> }) =>
   <span className={tone(state)}>{labels[state] ?? state}</span>;
 
 function Section<T extends { id: string }>({ id, title, page, empty, render }: {
@@ -176,6 +176,9 @@ function ProjectRow({ project, canSetBudget, reload }: {
     </li>
   );
 }
+
+const reviewLink = (taskId: string, name: string) =>
+  <a href={`#revision/${taskId}`}>Revisar<span className="sr-only"> {name}</span></a>;
 
 const taskRow = (task: Task) => (
   <li key={task.id} id={`task-${task.id}`} tabIndex={-1}>
@@ -295,7 +298,13 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
         </section>
 
         <Section id="approvals" title="Aprobaciones pendientes" page={data.approvals}
-          empty="No hay nada pendiente de aprobar." render={taskRow} />
+          empty="No hay nada pendiente de aprobar." render={(task) => (
+            <li key={task.id} id={`task-${task.id}`} tabIndex={-1}>
+              <div className="row-heading"><h3>{task.title}</h3><Badge state={task.status} /></div>
+              <p className="muted small">{task.projectName} · Riesgo {task.risk} · {when(task.updatedAt)}</p>
+              <p className="small">{reviewLink(task.id, task.title)}</p>
+            </li>
+          )} />
         <Section id="problems" title="Tareas bloqueadas o con problemas" page={data.problems}
           empty="No hay tareas bloqueadas, fallidas ni con cambios solicitados." render={taskRow} />
         <Section id="running" title="Tareas en marcha" page={data.running}
@@ -316,6 +325,9 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
               <p className="muted small">Revisión {deployment.revision.slice(0, 7)} · {when(deployment.createdAt)}</p>
               {deployment.url ? <p className="small">
                 <a href={deployment.url} target="_blank" rel="noreferrer">{deployment.url}</a>
+              </p> : null}
+              {deployment.taskId ? <p className="small">
+                {reviewLink(deployment.taskId, `la tarea de ${deployment.projectName}`)}
               </p> : null}
             </li>
           )} />
