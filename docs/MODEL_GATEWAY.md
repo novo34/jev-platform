@@ -28,9 +28,25 @@ Authorized ADMIN users can use the backend contract that the future UI will cons
 - `DELETE /providers/:provider/credential` — remove a key;
 - `POST /providers/:provider/test` — verify the configured credential.
 
-Secret material is encrypted server-side with AES-256-GCM. The master key is supplied externally as `JEV_SECRET_ENCRYPTION_KEY` (32 random bytes encoded as base64). PostgreSQL stores ciphertext, IV, authentication tag, last four characters and audit metadata; it never stores the provider key in plaintext.
+Secret material is encrypted server-side with AES-256-GCM. The master key is supplied externally as `JEV_SECRET_ENCRYPTION_KEY` (32 random bytes encoded as base64). The provider key is never stored in plaintext.
 
-PLT-032 expands this baseline with the full secrets-management UI, additional secret types, scoped worker injection and production/development isolation. It must extend this contract rather than replace it.
+PLT-032 (migration `0041`):
+
+- `provider_credentials` holds metadata only (provider, last four characters, who and when). `provider_credential_secrets` holds ciphertext, IV, authentication tag and `key_id`, a fingerprint of the encryption key (`NULL` = saved before 0041). A CHECK keeps material out of the metadata table.
+- Saving over an existing credential rotates it: both rows change in one transaction with the audit event (`rotated: true`). Keys with spaces or non-ASCII characters are rejected.
+- `POST .../test` only lists models (`GET {base}/models`), so it spends no tokens.
+- The migration moves the stored material without re-encrypting it, so nothing has to be typed again. Code older than 0041 cannot read or write credentials afterwards. To roll back the code, first run, as the migrator:
+  `ALTER TABLE provider_credentials DROP CONSTRAINT provider_credentials_no_material_check; UPDATE provider_credentials c SET ciphertext = s.ciphertext, iv = s.iv, auth_tag = s.auth_tag FROM provider_credential_secrets s WHERE (c.organization_id, c.provider) = (s.organization_id, s.provider);`
+
+### Changing `JEV_SECRET_ENCRYPTION_KEY`
+
+1. Keep the current key at hand and stop API and worker.
+2. Run `reencrypt-credentials` with the new key in `JEV_SECRET_ENCRYPTION_KEY` and the old one in `JEV_SECRET_ENCRYPTION_KEY_PREVIOUS`, both set through the environment, never on the command line. In staging, with `JEV_STAGING_ENCRYPTION_KEY` already changed and `JEV_SECRET_ENCRYPTION_KEY_PREVIOUS` exported in the shell: `docker compose -f docker-compose.staging.yml run --rm --no-deps -e JEV_ENTRYPOINT=reencrypt -e JEV_SECRET_ENCRYPTION_KEY_PREVIOUS api`. Locally: `node apps/api/dist/reencrypt-credentials.js`.
+3. It re-seals every organization's credentials in one transaction (all or nothing), audits each one and prints only the count. Start the services and discard the old key.
+
+## Versioned secrets and workspaces
+
+`node scripts/check-secrets.mjs` (CI) rejects tracked env files and credential shapes. Workspace containers receive only fixed variables (`HOME`, `npm_config_cache`, `CI`, `JEV_BASE_BRANCH`); the worker environment is not inherited.
 
 ## Calls, retry and fallback
 

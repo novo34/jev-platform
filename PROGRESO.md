@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-021-aprobaciones`, desde `main` (`6a39be8`), con PLT-015 (PR #73) y PLT-030 (`1066448`, PR #74) ya combinadas; el head vigente se consulta en su PR.
+- Rama de trabajo: `feat/plt-032-secretos`, desde `main` (`2862ed4`, con PLT-021 ya fusionada en la PR #75); el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,34 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-032, gestión de secretos (rama `feat/plt-032-secretos`, sobre `2862ed4`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Backlog PLT-032 leído en Foundation (solo lectura).
+- Ya estaba: cifrado AES-256-GCM con clave externa, alta/baja/prueba solo para ADMIN desde Ajustes, respuesta con los
+  cuatro últimos caracteres, auditoría en la misma transacción, `.env` ignorado y worker sin la clave maestra en staging.
+- Migración `0041`: el material cifrado pasa a `provider_credential_secrets` (con `key_id`, huella de la clave) y
+  `provider_credentials` queda solo con metadatos y un CHECK que impide volver a escribir material. Se mueve sin
+  recifrar: no hay que volver a escribir credenciales. Permisos en los dos scripts y en `verify-db-topology.mjs`.
+- Rotación: `rotated` en la auditoría y `reencrypt-credentials` para cambiar `JEV_SECRET_ENCRYPTION_KEY`
+  ([procedimiento](docs/MODEL_GATEWAY.md)). Se rechazan claves con caracteres que no caben en una cabecera (el error
+  del cliente HTTP las citaba), se tachan en los mensajes de error del proveedor, borrar lo inexistente no se audita
+  y una clave de cifrado errónea responde `SECRET_STORE_UNAVAILABLE`.
+- Repositorio y workspaces: `scripts/check-secrets.mjs` en el CI (no había comprobación), `*.pem` y `*.key` ignorados,
+  y pruebas de que los contenedores no heredan el entorno del worker (simulada y con Docker real).
+- Web: Ajustes en español, fecha del último cambio, mensajes anunciados y fallo de la prueba legible.
+- Pruebas locales: db 42/42, model-gateway 239/239, work-orders 157 (1 omitida), workspace 83 (10 de Docker aparte,
+  10/10), api 140/140, worker 127 (2 omitidas), navegador 10/10 (respuestas simuladas, incluye 375 px), smoke del rol
+  restringido correcto en un PostgreSQL 16 desechable con 41 migraciones, `check-secrets`, typecheck y build.
+- No comprobado: CI, Greptile, revisión independiente, staging, proveedores reales (incluido que Qwen y GLM respondan
+  al listado de modelos), `reencrypt` dentro del contenedor, lector de pantalla; suites de auth, projects,
+  execution-plan, control, queue y staging (sin cambios).
+- Limitaciones: activar un runner exige dar al worker la clave maestra, que descifra todas las organizaciones (el
+  criterio «solo secretos acotados» del backlog no queda cubierto ahí); la comprobación de secretos no revisa el
+  historial de Git ni los `*.test.ts`.
+- Higiene: sin dependencias nuevas; las columnas antiguas quedan vacías y pueden retirarse en una migración posterior.
+- Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA. Al desplegar, la migración deja inservible el
+  código anterior para credenciales: aplicar y arrancar el nuevo seguidos; para volver atrás, el SQL del procedimiento.
 
 PLT-021, revisión de staging y aprobación humana (rama `feat/plt-021-aprobaciones`, sobre `6a39be8`), 2026-12-25.
 
@@ -714,7 +742,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-021: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
+PLT-032: revisión independiente, abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
 
 PLT-015 (`a08b5ce`) y PLT-030 (`1066448`) están fusionadas. Fijar límites CHF antes de activar cualquiera de los dos runners, cuya prueba real requiere autorización del operador por el gasto. La prueba real de los generadores con proveedor también. Lo siguiente sobre PLT-052 se conserva a continuación.
 

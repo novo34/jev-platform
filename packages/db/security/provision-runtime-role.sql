@@ -209,6 +209,13 @@ GRANT EXECUTE ON FUNCTION jev_create_approval(uuid,uuid,uuid,text,text,text,text
 -- Model Gateway runtime contracts. Provider secrets are encrypted in the DB;
 -- never grant runtime schema ownership or DML on guarded lifecycle tables.
 GRANT INSERT, UPDATE, DELETE ON TABLE provider_credentials TO jev_runtime;
+DO $jev_secret_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.provider_credential_secrets') IS NOT NULL THEN
+    GRANT INSERT, UPDATE, DELETE ON TABLE public.provider_credential_secrets TO jev_runtime;
+  END IF;
+END;
+$jev_secret_grant$;
 GRANT INSERT ON TABLE model_provider_calls, cost_events TO jev_runtime;
 -- IntentBrief and AcceptanceContract: INSERT only (SELECT comes from the schema-wide
 -- grant). No UPDATE or DELETE: rows are immutable and versioned (PLT-040).

@@ -70,6 +70,26 @@ describe("create", () => {
     expect(clone.args.join(" ")).not.toMatch(/-e [A-Z_]*TOKEN/);
   });
 
+  // PLT-032: the worker's own secrets (production) must not reach a development workspace.
+  it("hands containers only fixed variables, never the worker's environment", async () => {
+    vi.stubEnv("JEV_SECRET_ENCRYPTION_KEY", "sentinel-master-key");
+    vi.stubEnv("DATABASE_URL", "sentinel-database-url");
+    const fake = fakeDocker();
+    const ws = await executor(fake).create(spec({ baseBranch: "main" }));
+    await ws.install();
+    await ws.run("npm test");
+    await ws.run("git status");
+
+    const passed = fake.calls.flatMap(({ args }) => args.filter((_, i) => args[i - 1] === "-e" && args[i - 2] !== "--entrypoint" && args[0] !== "exec"))
+      .filter((value) => /^[A-Za-z_]+(=|$)/.test(value));
+    // NAME=value only: a bare NAME would copy the host value into the container.
+    expect(passed.length).toBeGreaterThan(0);
+    for (const value of passed) expect(value).toMatch(/^(HOME|npm_config_cache|CI|JEV_BASE_BRANCH)=/);
+    const flags = fake.calls.flatMap(({ args }) => args);
+    expect(flags.filter((a) => a === "--env" || a.startsWith("--env"))).toEqual([]);
+    expect(JSON.stringify(fake.calls)).not.toContain("sentinel-");
+  });
+
   it("redacts the token from errors", async () => {
     const fake = fakeDocker();
     fake.when(["run"], { exitCode: 128, stderr: `fatal: https://x-access-token:${TOKEN}@github.com failed ${TOKEN}` });

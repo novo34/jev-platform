@@ -384,3 +384,44 @@ test("browser never shows a late response of another task", async () => {
     assert.ok(await page.getByRole("heading", { name: "Tarea actual" }).isVisible());
   } finally { await context.close(); }
 });
+
+test("browser manages a provider credential at 375 px without showing it again", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const secret = "sk-disposable-browser-value-WXYZ";
+  const calls = [], runtimeErrors = [];
+  let configured = false;
+  page.on("pageerror", (error) => runtimeErrors.push(error.message));
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/providers") return route.fulfill({ json: { providers: configured
+      ? [{ provider: "openai", configured: true, lastFour: "WXYZ", updatedAt: "2026-01-02T03:04:05.000Z" }] : [] } });
+    calls.push([request.method(), pathname]);
+    if (pathname.endsWith("/test")) return route.fulfill({ status: 502, json: { ok: false, detail: "PROVIDER_HTTP_ERROR" } });
+    configured = request.method() === "PUT";
+    if (configured) assert.deepEqual(request.postDataJSON(), { apiKey: secret });
+    return configured ? route.fulfill({ json: {} }) : route.fulfill({ status: 204 });
+  });
+  try {
+    await page.goto(`${origin}/#ajustes`);
+    const card = page.getByRole("article", { name: "OpenAI / Codex" });
+    await card.getByLabel("Clave API").fill(secret);
+    await card.getByRole("button", { name: "Guardar" }).click();
+    await card.getByText(/Termina en ••••WXYZ/).waitFor();
+    assert.equal(await card.getByLabel(/Nueva clave API/).inputValue(), "");
+    assert.ok(!(await page.content()).includes(secret));
+    await card.getByRole("button", { name: "Probar conexión" }).click();
+    await card.getByRole("status").filter({ hasText: "La prueba falló" }).waitFor();
+    await card.getByLabel(/Nueva clave API/).fill(secret);
+    await card.getByRole("button", { name: "Reemplazar" }).click();
+    await card.getByRole("status").filter({ hasText: "guardada" }).waitFor();
+    page.once("dialog", (dialog) => dialog.accept());
+    await card.getByRole("button", { name: "Eliminar" }).click();
+    await card.getByText("Sin configurar").first().waitFor();
+    assert.deepEqual(calls.map(([method]) => method), ["PUT", "POST", "PUT", "DELETE"]);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.deepEqual(runtimeErrors, []);
+  } finally { await context.close(); }
+});

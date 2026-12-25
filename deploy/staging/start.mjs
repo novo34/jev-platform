@@ -8,6 +8,8 @@ if (process.env.JEV_ENTRYPOINT === "api") {
   await import("../../apps/api/dist/server.js");
 } else if (process.env.JEV_ENTRYPOINT === "worker") {
   await import("../../apps/worker/dist/server.js");
+} else if (process.env.JEV_ENTRYPOINT === "reencrypt") {
+  await import("../../apps/api/dist/reencrypt-credentials.js");
 } else {
   throw new Error("Unknown JEV_ENTRYPOINT");
 }
