@@ -181,7 +181,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         let scripts: Record<string, unknown> = {};
         try { scripts = JSON.parse(manifest.files[0]!.content).scripts ?? {}; } catch { /* no usable manifest */ }
         if (typeof scripts.test !== "string" || !scripts.test.trim()) throw new RunError("NO_TEST_SCRIPT");
-        const commands = ["npm test", ...(scripts.build ? ["npm run build"] : []), ...(scripts.lint ? ["npm run lint"] : [])];
+        // Build first: tests may import compiled workspace packages.
+        const commands = [...(scripts.build ? ["npm run build"] : []), "npm test", ...(scripts.lint ? ["npm run lint"] : [])];
         // Never pay for an attempt that cannot finish: install, model, apply, checks, commit and PR.
         need(3 + commands.length + 2);
 

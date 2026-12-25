@@ -263,7 +263,7 @@ describe("developer run", () => {
       expect(pulls[0].body).toContain(part);
     }
     expect(docker.calls.filter((c) => c.args[0] === "exec").map((c) => c.args.slice(-2).join(" ")))
-      .toEqual(["npm ci", "npm test", "run build", "run lint"]);
+      .toEqual(["npm ci", "run build", "npm test", "run lint"]);
     expect(docker.callsMatching(["volume", "rm"])).toHaveLength(1);
 
     expect(run).toMatchObject({ status: "SUCCEEDED", provider: "anthropic", model: "test-model", requestedBy: userId,

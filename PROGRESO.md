@@ -71,7 +71,7 @@ reúne las piezas 1 y 2), 2026-12-24.
   fallar el guardado del run; se sustituye antes de escribir, con prueba que falla sin el arreglo. Repetido tras
   combinar: worker 74/74 y workspace 89/89 con Docker real, typecheck y build correctos.
 - Segunda revisión de Codex en la PR #70: el título y los campos del paso llegaban al proveedor sin filtrar. Ahora un
-  encargo con texto con forma de credencial se rechaza (`CREDENTIAL_IN_HANDOFF`) al encolar y en cada revalidación.
+  encargo con texto con forma de credencial se rechaza (`CREDENTIAL_IN_HANDOFF`) al encolar y en cada revalidación. Se compila antes de probar.
 - No comprobado: proveedor real, GitHub real, CI, Linux como anfitrión, `npm run test` global, revisión
   independiente ni staging. `docker-compose.staging.yml` no cambia y el ejecutor queda desactivado.
 - Criterios de PLT-014: implementados y probados con simulados; ninguno cumplido todavía, falta la prueba real

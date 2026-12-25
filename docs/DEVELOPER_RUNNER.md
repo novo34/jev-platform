@@ -18,7 +18,7 @@ requester (with the session that queued it) and handoff author active with `proj
 job not cancelled. The budget is enforced by the model gateway.
 
 Order: `CREATE_BRANCH` → clone → read `package.json` and the authorized files → `npm ci` → model →
-validate and apply the plan → `npm test`, then `build` and `lint` when declared → one commit with the
+validate and apply the plan → `build` when declared, `npm test`, `lint` when declared → one commit with the
 plan's content, expecting the cloned head → pull request. No `test` script, or red checks: nothing is
 published.
 
