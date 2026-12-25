@@ -605,6 +605,64 @@ when the human approval, GitHub reviews and checks pass. A new SHA or new cycle
 requires a new signed verification and the existing current human approval.
 The pre-existing project → actor/membership → session lock order is unchanged.
 
+### The JEV signer (PLT-013)
+
+`apps/worker/src/signer-server.ts` is the process that produces `technicalVerification` for the
+[verifier runner](VERIFIER_RUNNER.md). It is its own process, started by nobody else and off by default
+(`docker-compose.staging.yml` does not include it). Only it holds the private key. It runs no repository code,
+Docker or model, and refuses to start with `JEV_DEVELOPER_RUNNER`, `JEV_VERIFIER_RUNNER`,
+`JEV_SECRET_ENCRYPTION_KEY` (or `_PREVIOUS`), `JEV_GITHUB_APP_PRIVATE_KEY_FILE` or `JEV_GITHUB_CLIENT_SECRET`. The API
+and the workers refuse to start with `JEV_VERIFICATION_SIGNING_KEY_FILE`.
+
+Order of a passing verification:
+
+1. The verifier worker checks `GET /ready` before the model call: nothing is paid while the signer is down.
+2. After the final revalidation it stores the proposed result (`proposedVerdict`, criteria, evidence, basis) in the
+   metadata of the still open run.
+3. `POST /verifications/<task_run id>/signature`, without a body. The signer accepts no report field: it reads the
+   database, rebuilds the report and returns it with the signed envelope.
+4. In the usual single transaction the worker closes the run (keeping the report in `metadata.report`) and moves
+   the task to `VERIFIED` with `evidence.technicalVerification`. There is no `VERIFIED` without the signature
+   once a signer is configured.
+
+`reportSha256` is the SHA-256 of `metadata.report`: JSON with sorted keys holding scope, cycle, basis, model,
+merge base, files, evidence and every criterion with its verdict and citations. It can be recomputed from the
+finished run. `issuedAt` is database time and `expiresAt` 24 hours later, the longest the validator accepts,
+because integration and merge wait for a person. After that the task needs a new verification cycle.
+
+The signer signs only if: the run is a `RUNNING`, unfinished verification whose `VERIFIER_RUN` job is running; the
+task is `VERIFYING`, low risk, in an active project, and the run belongs to its latest `VERIFYING` cycle; the basis
+and every criterion in force (read again) are recorded `SATISFIED`, without reasons; the `ci` record, a `TEST` and
+every required evidence type pass, all on the run's head; the pull request is the one the controlled path
+opened; the head is the last commit that path published; and a successful `model_provider_calls` row of the
+run's provider and model exists. Otherwise it answers `409 {"reason": ...}`.
+
+**What it cannot detect.** It does not see GitHub, the workspace or the model's answer: CI, test results, the diff,
+the citations and the verdicts are what the verifier worker wrote. A compromised verifier worker, which holds the
+shared secret and writes as `jev_runtime`, can write false metadata, and can also insert the job, model call and
+ledger rows the signer compares with, and obtain a valid signature. The same applies to anyone who has both the
+secret and runtime SQL writes. The checks catch mistakes, stale scope and a caller that only has the secret; they
+do not authenticate the verification itself. The key stays out of reach: it cannot be copied, and removing the
+signer or its trust root stops new authorizations. Human approval, required checks and the GitHub head check of
+integration and merge remain independent of it. Code written by a model runs in containers without the secret.
+
+**Database.** The signer connects as `jev_runtime` with `default_transaction_read_only`, which the session could
+switch off: it is a guard against mistakes, not a privilege boundary. A `SELECT`-only role of its own is not
+provisioned yet (both provision scripts and the topology gate would need it). No migration.
+
+**Keys and activation** (operator; each step needs the usual authorization):
+
+1. `node scripts/generate-verification-keys.mjs <private-key-file> <keyId> <issuer>` on the signer's host. The private
+   key goes to the new file (mode `0600`; on Windows restrict it with its ACL) and only the public trust root is
+   printed: put it in `JEV_GITHUB_VERIFICATION_KEYS` (staging: `JEV_STAGING_GITHUB_VERIFICATION_KEYS`) and restart the API.
+2. Signer process: `node apps/worker/dist/signer-server.js` (staging image: `JEV_ENTRYPOINT=signer`) with `DATABASE_URL`
+   (runtime role), `JEV_VERIFICATION_SIGNING_KEY_FILE`, `JEV_VERIFICATION_SIGNING_KEY_ID`,
+   `JEV_VERIFICATION_SIGNING_ISSUER` and `JEV_VERIFICATION_SIGNER_SECRET` or `_SECRET_FILE` (32 characters or more).
+   `JEV_SIGNER_HOST` defaults to `127.0.0.1` and `JEV_SIGNER_PORT` to `3003`. The key file must be readable only by
+   this process: its own container or user, never a volume of the API or a worker. The port is never published.
+3. Verifier worker: `JEV_VERIFICATION_SIGNER_URL` and the same secret. Plain HTTP: loopback or a private
+   network that no other workload joins.
+
 ### SQL integrity and deployment boundary
 
 Migration 0026 makes verified numeric GitHub IDs immutable (including tenant/user

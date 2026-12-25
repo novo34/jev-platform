@@ -1,21 +1,25 @@
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword, login, type AuthenticatedUser } from "@jev/auth";
-import { ControlService, GitHubAppClient, GitHubOperations } from "@jev/control";
+import { ControlService, GitHubAppClient, GitHubOperations, GitHubTechnicalVerification } from "@jev/control";
 import { createDatabasePool, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
 import { ExecutionPlanService, VerificationRunService, closeOrphanedVerifierRuns, evaluateCi } from "@jev/execution-plan";
 import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
 import type { QueueJob } from "@jev/queue";
+import { assertNoSigningKey } from "@jev/shared";
 import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type PreviewSpec } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
+import { buildSignerServer, createSignerPool, loadSignerConfig } from "./signer.js";
+import { loadSignerClient, type VerificationSigner } from "./signer-client.js";
 import { createVerifierRunHandler } from "./verifier-job.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
 
@@ -24,6 +28,8 @@ import { loadVerifierRunner } from "./verifier-runner.js";
 const admin = createDatabasePool();
 const role = `jev_rt_ver_${randomBytes(5).toString("hex")}`;
 let runtime: Pool;
+let runtimeUrl: string;
+let appKey: string;
 let plan: ExecutionPlanService;
 let runs: VerificationRunService;
 let control: ControlService;
@@ -48,6 +54,8 @@ const fakeGitHub = async (url: string | URL | Request, init?: RequestInit): Prom
   githubCalls.push(`${method} ${at.replace(`/repos/${repoName}`, "")}`);
   if (at.endsWith("/pulls/1")) return Response.json({ number: 1, state: "open", draft: false, html_url: "u",
     head: { sha: prHead, ref: prBranch, repo: { id: 42 } }, base: { ref: "main", repo: { id: 42 } }, user: null });
+  if (at.includes("/branches/")) return Response.json({ commit: { sha: prHead } });
+  if (at.endsWith("/merges")) return Response.json({ sha: "9".repeat(40) }, { status: 201 });
   if (at.includes("/check-runs")) {
     const sha = /commits\/([0-9a-f]{40})/.exec(at)![1];
     return Response.json({ total_count: ci.length, check_runs: ci.map((run, i) => ({ id: i + 1, head_sha: sha, app: { id: 1 }, ...run })) });
@@ -150,9 +158,17 @@ async function scenario(options: { resources?: string[]; requiredEvidence?: stri
     VALUES($1,$2,$3,$4,$5,$6,'GITHUB_CREATE_PR',$7,'PENDING',NULL)`,
     [org, project, repository, taskId, userId, `pr-${taskId}`, "c".repeat(64)]);
   await admin.query(`UPDATE github_operations SET status='SUCCESS',result='{"number":1}' WHERE command_id=$1`, [`pr-${taskId}`]);
+  await controlledCommit(taskId, prHead);
   for (const status of ["READY", "RUNNING", "VERIFYING"]) await admin.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [taskId, status, userId]);
   prBranch = `feat/jev-${taskId}`;
   return taskId;
+}
+
+async function controlledCommit(taskId: string, sha: string) {
+  const command = `commit-${randomUUID()}`;
+  await admin.query(`INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status,result)
+    VALUES($1,$2,$3,$4,$5,$6,'GITHUB_COMMIT_FILES',$7,'PENDING',NULL)`, [org, project, repository, taskId, userId, command, "c".repeat(64)]);
+  await admin.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [command, JSON.stringify({ commit: { sha } })]);
 }
 
 async function claim(runId: string): Promise<QueueJob> {
@@ -187,9 +203,11 @@ beforeAll(async () => {
   const url = new URL(process.env.DATABASE_URL!);
   url.username = role;
   url.password = secret;
-  runtime = createDatabasePool({ connectionString: url.toString(), max: 10 });
+  runtimeUrl = url.toString();
+  runtime = createDatabasePool({ connectionString: runtimeUrl, max: 10 });
   plan = new ExecutionPlanService(runtime);
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  appKey = key;
   github = new GitHubOperations(runtime, new GitHubAppClient({ appId: "123", privateKey: key }, { fetch: fakeGitHub }));
   control = new ControlService(runtime, undefined, github);
   runs = new VerificationRunService(runtime, plan, control);
@@ -531,6 +549,206 @@ describe("verifier run", () => {
     expect(evaluateCi(observed([{ ...run, head_sha: "e".repeat(40) }]), sha).result).toBe("ABSENT");
     expect(evaluateCi(observed([run], 1, [{ state: "error" }]), sha).result).toBe("FAIL");
     expect(evaluateCi(observed([run], 1, [{ state: "pending" }]), sha).result).toBe("PENDING");
+  });
+});
+
+// The independent signer, over real HTTP and the restricted role, and the real validator behind it.
+describe("signed technical verification", () => {
+  const secret = randomBytes(32).toString("hex");
+  const pair = () => generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" }
+  });
+  const keys = pair();
+  const trust = [{ keyId: "qa-v1", issuer: "independent-qa", purpose: "independent_verifier", publicKey: keys.publicKey }];
+  let directory: string, url: string;
+  let server: ReturnType<typeof buildSignerServer>;
+  let signerPool: Pool;
+  let client: VerificationSigner;
+  const clientFor = async (address: string, shared = secret) =>
+    (await loadSignerClient({ JEV_VERIFICATION_SIGNER_URL: address, JEV_VERIFICATION_SIGNER_SECRET: shared }, [1, 1]))!;
+  const signerEnv = (file: string) => ({
+    JEV_VERIFICATION_SIGNING_KEY_FILE: file, JEV_VERIFICATION_SIGNING_KEY_ID: "qa-v1",
+    JEV_VERIFICATION_SIGNING_ISSUER: "independent-qa", JEV_VERIFICATION_SIGNER_SECRET: secret
+  });
+
+  beforeAll(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), "jev-signer-"));
+    const file = path.join(directory, "signing.pem");
+    await writeFile(file, keys.privateKey, { mode: 0o600 });
+    signerPool = createSignerPool({ connectionString: runtimeUrl });
+    server = buildSignerServer(signerPool, await loadSignerConfig(signerEnv(file)));
+    url = await server.listen({ host: "127.0.0.1", port: 0 });
+    client = await clientFor(url);
+    const adminId = randomUUID();
+    await admin.query("INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES($1,$2,$3,'Admin','ADMIN',$4)",
+      [adminId, org, `adm-${adminId}@run.test`, hashPassword(password)]);
+    await admin.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,$3,'adm')",
+      [org, adminId, installationId + 1]);
+    await admin.query("UPDATE repositories SET staging_branch='staging' WHERE id=$1", [repository]);
+  });
+  afterAll(async () => {
+    await server?.close();
+    await signerPool?.end();
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  async function run(signer: VerificationSigner = client) {
+    const taskId = await scenario();
+    const queued = await runs.enqueue(actor, project, taskId);
+    const result = await handler({ signer })(await claim(queued.id), { signal: new AbortController().signal }) as
+      { status: string; verdict?: string; error?: string };
+    const record = (await runs.list(actor, project, taskId)).find((entry) => entry.id === queued.id)!;
+    return { taskId, runId: queued.id, result, record };
+  }
+  const verifiedRow = (taskId: string) => one(
+    "SELECT evidence, created_at FROM task_state_history WHERE task_id=$1 AND to_status='VERIFIED'", [taskId]);
+  async function integrate(taskId: string, keyring: unknown = trust, headSha = prHead) {
+    const admins = await one("SELECT email FROM users WHERE organization_id=$1 AND role='ADMIN' LIMIT 1", [org]);
+    const operator = (await login(admin, { organizationId: org, email: admins.email, password })).user;
+    const operations = new GitHubOperations(runtime, new GitHubAppClient({ appId: "123", privateKey: appKey }, { fetch: fakeGitHub }), undefined, keyring);
+    return new ControlService(runtime, undefined, operations).execute(
+      { action: "GITHUB_INTEGRATE_STAGING", commandId: randomUUID(), projectId: project, targetId: repository, payload: { taskId, headSha } },
+      { actor: operator, correlationId: randomUUID() });
+  }
+
+  it("produces a signature the real validator accepts and staging integration uses", async () => {
+    const { taskId, runId, result, record } = await run();
+    expect(result).toMatchObject({ status: "SUCCEEDED", verdict: "PASSED" });
+    expect(await taskStatus(taskId)).toBe("VERIFIED");
+    const signed = (await verifiedRow(taskId)).evidence.technicalVerification;
+    const payload = JSON.parse(Buffer.from(signed.payload, "base64url").toString("utf8"));
+    const report = record.trace.report as string;
+    expect(payload).toMatchObject({ commitSha: prHead, pullRequestNumber: 1, result: "PASS", taskId,
+      reportSha256: createHash("sha256").update(report).digest("hex") });
+    expect(JSON.parse(report)).toMatchObject({ verificationId: runId, commitSha: prHead, verificationCycleId: payload.verificationCycleId });
+    expect(Date.parse(payload.expiresAt) - Date.parse(payload.issuedAt)).toBe(86_400_000);
+    await expect(integrate(taskId)).resolves.toMatchObject({ data: { merged: true, headSha: prHead } });
+
+    // The same envelope against the validator: forged, expired, or for another cycle, SHA or repository.
+    const validator = new GitHubTechnicalVerification(trust);
+    const scope = Object.fromEntries(["organizationId", "projectId", "repositoryId", "taskId", "verificationCycleId",
+      "repositoryFullName", "pullRequestNumber", "commitSha"].map((key) => [key, payload[key]])) as Parameters<typeof validator.assert>[1];
+    const cycle = (await one("SELECT created_at FROM task_state_history WHERE id=$1", [payload.verificationCycleId])).created_at as Date;
+    const recorded = (await verifiedRow(taskId)).created_at as Date;
+    const check = (envelope = signed, over: object = {}, now = Date.now()) =>
+      () => validator.assert(envelope, { ...scope, ...over }, cycle, recorded, now);
+    expect(check()).not.toThrow();
+    const forged = Buffer.from(JSON.stringify({ ...payload, commitSha: "e".repeat(40) })).toString("base64url");
+    for (const denied of [
+      check({ ...signed, payload: forged }, { commitSha: "e".repeat(40) }),
+      check(signed, {}, Date.parse(payload.expiresAt)),
+      check(signed, { verificationCycleId: randomUUID() }),
+      check(signed, { commitSha: "e".repeat(40) }),
+      check(signed, { repositoryId: randomUUID() }),
+      check(signed, { repositoryFullName: "novo34/other" })
+    ]) expect(denied).toThrow(expect.objectContaining({ code: "GITHUB_FORBIDDEN" }));
+  });
+
+  it("is refused by staging integration with another trust root, another SHA or after it expires", async () => {
+    const { taskId } = await run();
+    const denied = { code: "GITHUB_FORBIDDEN" };
+    await expect(integrate(taskId, [{ ...trust[0], publicKey: pair().publicKey }])).rejects.toMatchObject(denied);
+    const signedHead = prHead;
+    prHead = "e".repeat(40);
+    await expect(integrate(taskId)).rejects.toMatchObject(denied);
+    await expect(integrate(taskId, trust, signedHead)).rejects.toMatchObject(denied);
+    prHead = signedHead;
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 86_400_000 + 60_000 });
+    try { await expect(integrate(taskId)).rejects.toMatchObject(denied); }
+    finally { vi.useRealTimers(); }
+    expect(githubCalls.filter((call) => call.startsWith("POST /merges"))).toEqual([]);
+  });
+
+  const meta = (runId: string, path_: string, value: unknown) => admin.query(
+    "UPDATE task_runs SET metadata = jsonb_set(metadata, $2::text[], $3::jsonb) WHERE id=$1", [runId, path_, JSON.stringify(value)]);
+  const step = (taskId: string, status: string) =>
+    admin.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [taskId, status, userId]);
+  it.each<[string, (runId: string, taskId: string) => Promise<unknown>, string]>([
+    ["a reason", (id) => meta(id, "{reasons}", ["CI_FAILED"]), "NOT_PASSED"],
+    ["a criterion not satisfied", (id) => meta(id, "{criteria,0,verdict}", "NOT_SATISFIED"), "CRITERIA_NOT_SATISFIED"],
+    ["another criterion text", (id) => meta(id, "{criteria,0,criterion}", "easier"), "CRITERIA_NOT_SATISFIED"],
+    ["a missing criterion", (id) => meta(id, "{criteria}", []), "CRITERIA_NOT_SATISFIED"],
+    ["failed CI", (id) => meta(id, "{evidence,0,result}", "FAIL"), "EVIDENCE_NOT_PASSED"],
+    ["no evidence", (id) => meta(id, "{evidence}", []), "CRITERIA_NOT_SATISFIED"],
+    ["evidence of another SHA", (id) => meta(id, "{evidence,0,sha}", "e".repeat(40)), "EVIDENCE_NOT_PASSED"],
+    ["another pull request", (id) => meta(id, "{pullRequest}", 2), "PULL_REQUEST_MISMATCH"],
+    ["a later controlled commit", (_id, task) => controlledCommit(task, "e".repeat(40)), "HEAD_NOT_CURRENT"],
+    ["no model call of that model", (id) => admin.query("UPDATE task_runs SET model='other' WHERE id=$1", [id]), "MODEL_CALL_MISSING"],
+    ["a job that is not running", (id) => admin.query("UPDATE jobs SET status='FAILED' WHERE idempotency_key=$1", [`verifier-run:${id}`]), "JOB_MISMATCH"],
+    ["another verification cycle", async (_id, task) => { await step(task, "RUNNING"); await step(task, "VERIFYING"); }, "CYCLE_MISMATCH"],
+    ["a task no longer VERIFYING", (_id, task) => step(task, "RUNNING"), "TASK_NOT_VERIFYING"]
+  ])("does not sign %s: the paid run fails and nothing is VERIFIED", async (_name, tamper, reason) => {
+    let task = "";
+    const { taskId, result, record } = await run({
+      ready: (signal) => client.ready(signal),
+      async sign(runId, signal) {
+        task = (await one("SELECT task_id FROM task_runs WHERE id=$1", [runId])).task_id;
+        await tamper(runId, task);
+        return client.sign(runId, signal);
+      }
+    });
+    expect(result).toMatchObject({ status: "FAILED", error: "SIGNATURE_REFUSED" });
+    expect(record).toMatchObject({ status: "FAILED", verdict: null, cost: { calls: 1, chf: 0.0105 }, trace: { signerRefusal: reason } });
+    expect(await verifiedRow(taskId)).toBeUndefined();
+  });
+
+  it("signs only an open verification run, only with the shared secret, and cannot write", async () => {
+    const { runId } = await run();
+    await expect(client.sign(runId, new AbortController().signal)).rejects.toMatchObject({ reason: "RUN_NOT_OPEN" });
+    await expect(client.sign(randomUUID(), new AbortController().signal)).rejects.toMatchObject({ reason: "RUN_NOT_FOUND" });
+    const wrong = await clientFor(url, "w".repeat(64));
+    await expect(wrong.sign(runId, new AbortController().signal)).rejects.toMatchObject({ reason: "HTTP_401" });
+    expect((await server.inject({ method: "POST", url: `/verifications/${runId}/signature` })).statusCode).toBe(401);
+    await expect(signerPool.query("UPDATE task_runs SET metadata='{}' WHERE id=$1", [runId])).rejects.toMatchObject({ code: "25006" });
+  });
+
+  it("spends nothing while the signer is down, and the head can be queued again", async () => {
+    const down = await clientFor("http://127.0.0.1:1");
+    const { taskId, record } = await run(down);
+    expect(record).toMatchObject({ status: "CANCELLED", trace: { error: "SIGNER_UNAVAILABLE" }, cost: { calls: 0, chf: 0 } });
+    expect(prompts).toEqual([]);
+    expect(await taskStatus(taskId)).toBe("VERIFYING");
+    expect((await runs.enqueue(actor, project, taskId)).status).toBe("QUEUED");
+  });
+
+  it("retries only the signature, and keeps the spend when it never comes", async () => {
+    let fail = 2;
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      String(input).endsWith("/signature") && fail-- > 0 ? new Response("{}", { status: 503 }) : real(input, init));
+    try {
+      expect((await run()).result).toMatchObject({ verdict: "PASSED" });
+      expect(prompts).toHaveLength(1);
+      fail = 100;
+      const { taskId, record } = await run();
+      expect(record).toMatchObject({ status: "FAILED", trace: { error: "SIGNER_UNAVAILABLE" }, cost: { calls: 1, chf: 0.0105 } });
+      expect(await taskStatus(taskId)).toBe("VERIFYING");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps the private key and the runner secrets apart", async () => {
+    const file = path.join(directory, "signing.pem");
+    for (const name of ["JEV_DEVELOPER_RUNNER", "JEV_VERIFIER_RUNNER", "JEV_SECRET_ENCRYPTION_KEY", "JEV_GITHUB_APP_PRIVATE_KEY_FILE"]) {
+      await expect(loadSignerConfig({ ...signerEnv(file), [name]: "1" })).rejects.toThrow(name);
+    }
+    await expect(loadSignerConfig({})).rejects.toThrow(/needs/);
+    await expect(loadSignerConfig({ ...signerEnv(file), JEV_VERIFICATION_SIGNER_SECRET: "short" })).rejects.toThrow(/32/);
+    await expect(loadSignerClient({})).resolves.toBeUndefined();
+    await expect(loadSignerClient({ JEV_VERIFICATION_SIGNER_URL: url })).rejects.toThrow(/go together/);
+    expect(() => assertNoSigningKey({ JEV_VERIFICATION_SIGNING_KEY_FILE: file })).toThrow(/signer process/);
+    expect(() => assertNoSigningKey({})).not.toThrow();
+  });
+
+  it("generates a pair the signer and the validator accept, without printing the private key", async () => {
+    const script = fileURLToPath(new URL("../../../scripts/generate-verification-keys.mjs", import.meta.url));
+    const file = path.join(directory, "generated.pem");
+    const output = execFileSync(process.execPath, [script, file, "qa-v1", "independent-qa"], { stdio: "pipe" }).toString();
+    expect(output).not.toContain("PRIVATE");
+    expect(() => new GitHubTechnicalVerification(JSON.parse(output))).not.toThrow();
+    expect((await loadSignerConfig(signerEnv(file))).privateKey.asymmetricKeyType).toBe("ed25519");
+    expect(() => execFileSync(process.execPath, [script, file, "qa-v1", "independent-qa"], { stdio: "pipe" })).toThrow();
   });
 });
 

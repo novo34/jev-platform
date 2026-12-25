@@ -48,6 +48,30 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-013, productor de la firma de verificación técnica (rama `feat/plt-013-circuito`, sobre `409779b` de la PR #78,
+aún sin fusionar), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora. `GITHUB_INTEGRATE_STAGING` y `GITHUB_MERGE_PR` exigían una firma
+  que nada producía. No cambia `next_task`. Sin migración, permisos ni dependencias nuevas; la validación existente
+  no se modifica (solo se exporta desde `@jev/control`).
+- Hecho: proceso firmante aparte (`apps/worker/src/signer-server.ts`, `JEV_ENTRYPOINT=signer`), apagado por
+  defecto; el verificador guarda el resultado propuesto, pide la firma y cierra run y transición con
+  `evidence.technicalVerification`; API y workers se niegan a arrancar con la clave privada;
+  `scripts/generate-verification-keys.mjs`. Orden, controles y límites en [docs/GITHUB_APP.md](docs/GITHUB_APP.md).
+- Límite de confianza: el firmante no ve GitHub ni el workspace; un worker verificador comprometido puede escribir
+  metadata y filas falsas y obtener una firma. Usa el rol `jev_runtime` en sesión de solo lectura, sin rol propio.
+  Un fallo de firma tras pagar el modelo consume ese SHA.
+- Evidencia local (PostgreSQL 16, sin paralelismo de ficheros): worker 156 (2 de Docker omitidas), control 181, api 146,
+  build, typecheck, `check-secrets`, `git diff --check` y `check-progress`. Con el validador real y GitHub simulado:
+  integración a staging aceptada, y denegada con otra raíz de confianza, otro SHA o firma caducada; el validador rechaza
+  además carga falsificada, otro ciclo y otro repositorio. El firmante compilado arrancó con una clave desechable.
+- No comprobado: proveedor y GitHub reales, Docker, despliegue, la utilidad de claves en Linux ni el circuito con la
+  red privada real. Sin CI, Greptile ni revisión independiente.
+- Reanudación: revisión independiente, fusionar primero la PR #78, PR con CI y Greptile sobre su SHA y, con
+  autorización del operador, generar las claves y activar el firmante según `docs/GITHUB_APP.md`.
+
+### Sesión anterior
+
 PLT-015, evidencia de base de datos, API, E2E y navegador (rama `feat/plt-015-evidencias`, sobre `45fe847` de la PR #77,
 aún sin fusionar), 2026-12-25.
 

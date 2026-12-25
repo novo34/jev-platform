@@ -5,3 +5,4 @@ export * from "./github-installation.js";
 export * from "./github-operations.js";
 export { decisionBlockers, readReviewState, type ReviewState } from "./review.js";
 
+export * from "./github-verification.js";
