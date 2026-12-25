@@ -39,6 +39,8 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   RISK_NOT_ALLOWED: 409,
   CREDENTIAL_IN_HANDOFF: 409,
   TASK_NOT_RUNNING: 409,
+  TASK_NOT_REWORKABLE: 409,
+  BRANCH_MOVED: 409,
   NO_REPOSITORY: 409,
   REQUESTER_NOT_ALLOWED: 403,
   RUN_EXISTS: 409,
@@ -83,7 +85,9 @@ export function registerExecutionPlanRoutes(
   options: ExecutionPlanServiceOptions = {},
   developerRunner = false,
   /** PLT-015: present only when the verifier is enabled and there is a GitHub connection. */
-  verifierControl?: VerificationControl
+  verifierControl?: VerificationControl,
+  /** PLT-014: reads the pull request head before a rework; present when there is a GitHub connection. */
+  readControl?: VerificationControl
 ): void {
   const service = new ExecutionPlanService(pool, options);
   const runs = new DeveloperRunService(pool, service);
@@ -163,6 +167,21 @@ export function registerExecutionPlanRoutes(
         // Without a runner nothing would close the run, and the handoff would be used up.
         if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
         return reply.code(202).send({ run: await runs.enqueue(actor, request.params.projectId!, request.params.handoffId!, request.id) });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    }
+  });
+
+  app.route<{ Params: Record<string, string> }>({
+    method: "POST", url: "/projects/:projectId/tasks/:taskId/rework", schema: { params: params("taskId") },
+    handler: async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        const actor = await requireAuthenticatedUser(pool, request);
+        await authorizeProject(pool, actor, request.params.projectId!, "project:write");
+        if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
+        return reply.code(202).send({ run: await runs.rework(actor, request.params.projectId!, request.params.taskId!, readControl, request.id) });
       } catch (error) {
         return fail(reply, error);
       }

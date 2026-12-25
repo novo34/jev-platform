@@ -185,7 +185,7 @@ const taskRow = (task: Task) => (
   <li key={task.id} id={`task-${task.id}`} tabIndex={-1}>
     <div className="row-heading"><h3>{task.title}</h3><Badge state={task.status} /></div>
     <p className="muted small">{task.projectName} · Riesgo {task.risk} · {when(task.updatedAt)}</p>
-    {["VERIFIED", "STAGING", "BLOCKED", "FAILED"].includes(task.status)
+    {["RUNNING", "VERIFYING", "VERIFIED", "STAGING", "BLOCKED", "FAILED", "CHANGES_REQUESTED"].includes(task.status)
       ? <p className="small">{reviewLink(task.id, task.title)}</p> : null}
   </li>
 );

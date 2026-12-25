@@ -139,4 +139,5 @@ attempt (the gateway may repeat it once without cache marks). Maximum cost:
 - The preview supports one Node application (the workspace image) and PostgreSQL 16; no other services, secrets or
   extensions that need a superuser. It does not prove anything about the deployed staging.
 - The whole history of the branch is cloned to find the merge base.
-- After a rejection the developer runner cannot rework the same pull request (PLT-014 limit).
+- After a rejection a person can send the task back with "Volver a trabajar"
+  ([rework](DEVELOPER_RUNNER.md#rework-same-branch-same-pull-request)).

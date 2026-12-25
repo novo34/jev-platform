@@ -3,16 +3,17 @@ import { AuthError, type AuthenticatedUser } from "@jev/auth";
 import { ControlError, GitHubError, type ControlAction, type ControlService } from "@jev/control";
 import {
   EditPlanError, ExecutionPlanServiceError, MAX_EDITS, MAX_EDIT_FILE_BYTES, MAX_EDIT_TOTAL_BYTES,
-  developerRunCost, isSafeContextItem, loadRunActor, parseEditPlan,
-  type EditPlan, type ExecutionPlanService, type RunnableHandoff
+  developerRunCost, isSafeContextItem, lastPublishedCommit, loadRunActor, parseEditPlan, readPullRequestHead, readReworkReasons,
+  type EditPlan, type ExecutionPlanService, type RunnableHandoff, type VerificationControl
 } from "@jev/execution-plan";
 import { ModelGatewayError, type ModelGateway, type PromptSegment, type ProviderTarget } from "@jev/model-gateway";
-import { WorkspaceError, type CommandRecord, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
+import { WorkspaceError, sanitizeOutput, type CommandRecord, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
 import type { JobHandler } from "./runtime.js";
 
 // PLT-014: one handoff -> branch, workspace, one EditPlan per attempt, checks, one commit, one PR.
 // The job payload is only {handoffId}; everything else comes from server records. The developer
 // never verifies, approves or merges its own work: the task moves at most to VERIFYING.
+// A task that already has its pull request is corrected on top of it: same branch, one more commit.
 
 /** Hard limits, fixed in code. `tasks.max_retries` / `tasks.max_actions` can only lower them. */
 export const DEVELOPER_LIMITS = Object.freeze({
@@ -82,7 +83,9 @@ export const toJsonb = (value: unknown) => JSON.stringify(value, (_key, entry) =
 /** Text of people or of the model placed in a title, body or commit: no mentions, links or markup. */
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}@#`<>\[\]]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
-function promptFor(run: RunnableHandoff, files: { path: string; content: string }[], feedback: string | undefined): PromptSegment[] {
+function promptFor(
+  run: RunnableHandoff, files: { path: string; content: string }[], rework: string | undefined, feedback: string | undefined
+): PromptSegment[] {
   // The handoff id is random and newer than the repository content: the data cannot forge the marker.
   const data = (label: string, content: string) =>
     `<UNTRUSTED ${run.handoff.handoff_id} ${label}>\n${content}\n</UNTRUSTED ${run.handoff.handoff_id}>\n`;
@@ -94,6 +97,8 @@ function promptFor(run: RunnableHandoff, files: { path: string; content: string 
     { kind: "task_context", id: "b-context", version: "1", content: data("context", run.contextPack) },
     { kind: "task_context", id: "c-files", version: "1",
       content: data("repository files", files.map((file) => `--- ${file.path}\n${file.content}`).join("\n")) },
+    ...(rework ? [{ kind: "task_context" as const, id: "d-rework", version: "1",
+      content: data("why the published change was sent back; the files above already contain it", rework) }] : []),
     ...(feedback ? [{ kind: "history" as const, id: "feedback", version: "1", content: data("previous attempt failed", feedback) }] : []),
     { kind: "input", id: "request", version: "1", content: "Return the JSON edit plan for the step now." }
   ];
@@ -168,6 +173,24 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       return result.data;
     };
 
+    /** Set when the task already has its pull request. */
+    let correction: { headSha: string; pullRequest: number; reasons: string } | undefined;
+    const readCorrection = async () => {
+      const { run, actor } = await revalidate();
+      const opened = (await pool.query(
+        "SELECT 1 FROM github_operations WHERE task_id = $1 AND action = 'GITHUB_CREATE_PR' AND status = 'SUCCESS' LIMIT 1",
+        [run.taskId])).rowCount;
+      if (!opened) return undefined;
+      const repository = (await pool.query("SELECT default_branch FROM repositories WHERE id = $1", [run.repositoryId])).rows[0];
+      const pr = await readPullRequestHead(pool, deps.control as VerificationControl, actor,
+        { ...run, defaultBranch: repository.default_branch }, job.correlationId);
+      // Somebody else pushed: nothing is paid for, and nothing is written over their commit.
+      if ((await lastPublishedCommit(pool, run.taskId))?.sha !== pr.headSha) throw new RunError("BRANCH_MOVED");
+      const reasons = (await readReworkReasons(pool, run.taskId))
+        .map((reason) => `[${reason.source}]\n${sanitizeOutput(reason.text)}`).join("\n");
+      return { headSha: pr.headSha, pullRequest: pr.number, reasons };
+    };
+
     const attempt = async (n: number, feedback: string | undefined): Promise<Green | { feedback: string; code: string }> => {
       const { run } = await revalidate();
       const record: Attempt = { n, outcome: "started", checks: [] };
@@ -184,7 +207,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         // Build first: tests may import compiled workspace packages.
         const commands = [...(scripts.build ? ["npm run build"] : []), "npm test", ...(scripts.lint ? ["npm run lint"] : [])];
         // Never pay for an attempt that cannot finish: install, model, apply, checks, commit and PR.
-        need(3 + commands.length + 2);
+        need(3 + commands.length + (correction ? 1 : 2));
 
         const source = await workspace.readFiles(run.handoff.authorized_resources ?? [], {
           maxFiles: DEVELOPER_LIMITS.maxFiles, maxFileBytes: DEVELOPER_LIMITS.maxFileBytes,
@@ -200,7 +223,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         if (failed(await workspace.install())) throw new RunError("INSTALL_FAILED");
 
         await revalidate();
-        const segments = promptFor(run, files, feedback);
+        const segments = promptFor(run, files, correction?.reasons, feedback);
         if (segments.reduce((bytes, segment) => bytes + Buffer.byteLength(segment.content), 0) > DEVELOPER_LIMITS.maxPromptBytes) {
           throw new RunError("PROMPT_TOO_LARGE");
         }
@@ -223,6 +246,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         let baseSha: string;
         try {
           ({ baseSha } = await workspace.applyEdits(plan, policy));
+          if (correction && baseSha !== correction.headSha) throw new RunError("BRANCH_MOVED");
         } catch (error) {
           if (!(error instanceof WorkspaceError) || !["apply_failed", "diff_mismatch", "diff_too_large"].includes(error.code)) throw error;
           return retry(error.code, error.message);
@@ -254,12 +278,14 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       const { run } = await revalidate();
       actionLimit = Math.min(run.maxActions ?? DEVELOPER_LIMITS.maxActions, DEVELOPER_LIMITS.maxActions);
       const retries = Math.min(run.maxRetries ?? DEVELOPER_LIMITS.defaultRetries, DEVELOPER_LIMITS.maxRetries);
-      // Branch, install, model, apply, test, commit, PR.
-      need(7);
-      await audit("developer_run.started", "SUCCESS", { requestedBy: claimed.requested_by, taskId: run.taskId });
-      await act();
+      correction = await readCorrection();
+      // Install, model, apply, test, commit; a first run also creates the branch and the PR.
+      need(correction ? 5 : 7);
+      await audit("developer_run.started", "SUCCESS", { requestedBy: claimed.requested_by, taskId: run.taskId,
+        ...(correction ? { headSha: correction.headSha, pullRequest: correction.pullRequest } : {}) });
+      if (!correction) await act();
       try {
-        await github("GITHUB_CREATE_BRANCH", "branch", { taskId: run.taskId });
+        if (!correction) await github("GITHUB_CREATE_BRANCH", "branch", { taskId: run.taskId });
       } catch (error) {
         // An earlier run of this task may have created the branch through this same controlled path.
         const own = codeOf(error) === "GITHUB_CONFLICT" && (await pool.query(
@@ -281,7 +307,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       // Nothing is published without green checks.
       if (!green) throw new RunError(last!.code);
 
-      const title = `feat: ${plain(run.title) || "developer task"}`;
+      const title = `${correction ? "fix" : "feat"}: ${plain(run.title) || "developer task"}`;
       await act();
       const commit = {
         taskId: run.taskId, expectedHeadSha: green.baseSha, message: `${title}\n\nJEV-Task: ${run.taskId}\nJEV-Handoff: ${handoffId}`,
@@ -295,6 +321,17 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       });
       trace.commitSha = published.commit.sha;
       trace.baseSha = green.baseSha;
+      /** The developer stops here: verification belongs to someone else. */
+      const handOver = async (pr: { number: number; url: string }) => {
+        trace.pullRequest = pr;
+        await pool.query("SELECT jev_transition_task($1, 'VERIFYING', 'AGENT', 'developer', $3, $2::jsonb)",
+          [run.taskId, JSON.stringify({ runId, commitSha: trace.commitSha, pullRequest: pr.number }),
+            correction ? "developer_rework_pushed" : "developer_run_pr_opened"])
+          .catch(() => { trace.warning = "task_not_moved_to_verifying"; });
+      };
+      if (correction) {
+        return handOver({ number: correction.pullRequest, url: `https://github.com/${run.repoFullName}/pull/${correction.pullRequest}` });
+      }
       await act();
       const cost = await developerRunCost(pool, run.projectId, run.taskId, handoffId);
       const body = [
@@ -313,11 +350,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         ...green.checks.map((check) => `- \`${check.command}\` exit ${check.exitCode} (${check.durationMs} ms)`)
       ].join("\n");
       const pr = await github<{ number: number; html_url: string }>("GITHUB_CREATE_PR", "pr", { taskId: run.taskId, title, body });
-      trace.pullRequest = { number: pr.number, url: pr.html_url };
-      // The developer stops here: verification belongs to someone else.
-      await pool.query("SELECT jev_transition_task($1, 'VERIFYING', 'AGENT', 'developer', 'developer_run_pr_opened', $2::jsonb)",
-        [run.taskId, JSON.stringify({ runId, commitSha: trace.commitSha, pullRequest: pr.number })])
-        .catch(() => { trace.warning = "task_not_moved_to_verifying"; });
+      await handOver({ number: pr.number, url: pr.html_url });
     };
 
     let status = "SUCCEEDED";

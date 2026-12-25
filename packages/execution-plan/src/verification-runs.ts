@@ -56,9 +56,11 @@ export function evaluateCi(observed: unknown, sha: string): CiEvaluation {
   return { result, checks };
 }
 
+type PullRequestTask = Pick<VerifiableTask, "organizationId" | "projectId" | "repositoryId" | "taskId" | "branch" | "defaultBranch">;
+
 /** The pull request the controlled path opened for the task, as GitHub reports it now. */
 export async function readPullRequestHead(
-  pool: Pool, control: VerificationControl, actor: AuthenticatedUser, task: VerifiableTask, correlationId: string
+  pool: Pool, control: VerificationControl, actor: AuthenticatedUser, task: PullRequestTask, correlationId: string
 ): Promise<PullRequestHead> {
   const rows = (await pool.query(
     `SELECT result ->> 'number' AS number FROM github_operations
@@ -84,7 +86,7 @@ export async function readCi(
 }
 
 async function readGitHub<T>(
-  control: VerificationControl, actor: AuthenticatedUser, task: VerifiableTask, correlationId: string,
+  control: VerificationControl, actor: AuthenticatedUser, task: PullRequestTask, correlationId: string,
   action: "GITHUB_READ_PR" | "GITHUB_READ_CHECKS", payload: Record<string, unknown>
 ): Promise<{ data: T }> {
   try {

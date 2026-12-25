@@ -123,10 +123,12 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
     registerDashboardRoutes(app, options.pool);
-    registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer);
+    registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
+      options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
-      options.verifierRunner && options.githubOperations ? control : undefined);
+      options.verifierRunner && options.githubOperations ? control : undefined,
+      options.githubOperations ? control : undefined);
   }
 
   return app;

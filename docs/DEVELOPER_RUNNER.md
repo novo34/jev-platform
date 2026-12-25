@@ -78,10 +78,37 @@ A run ends `SUCCEEDED`, `FAILED` or `CANCELLED` with an error code and is never 
 handoff is needed. Cancelling the job, the job timeout or a worker stop prevent publication. Runs of a
 lost or restarted worker are closed by the runner's recovery cycle.
 
+## Rework (same branch, same pull request)
+
+`POST /projects/:projectId/tasks/:taskId/rework` (`project:write`), the "Volver a trabajar" button of
+the review screen. Only a person launches it; nothing retries by itself.
+
+- From `RUNNING` (a rejected verification or a failed correction), `CHANGES_REQUESTED`, `FAILED` or
+  `BLOCKED`, with a pull request opened by the controlled path and no open run.
+- The API reads the pull request and refuses `BRANCH_MOVED` unless its head is the last commit
+  published by the controlled path. The runner checks it again before paying, and the commit is sent
+  with that SHA as `expectedHeadSha`: no force push, nothing of anybody else is overwritten.
+- It builds a new context pack and a new handoff with the step, harness and authorized resources of the
+  last run, under the permissions of the person who asks. Task, run and job change in one transaction
+  (`-> RUNNING`). Asking twice returns the same run.
+- The runner creates no branch and no pull request. The model also receives, as delimited untrusted
+  data, what is recorded against the current head: the review comment, the verifier's reasons, unmet
+  criteria and failing output, the failed staging stage and a failed correction
+  (`readReworkReasons`; secrets removed, 4000 characters each).
+- Same limits and budget as a first run. Then `VERIFYING`; the new head needs its own CI, verification,
+  signature and approval.
+- Typed errors: `TASK_NOT_REWORKABLE`, `RUN_EXISTS`, `BRANCH_MOVED`, `NO_PULL_REQUEST`,
+  `PULL_REQUEST_UNAVAILABLE`, `DEVELOPER_RUNNER_DISABLED` (503) and those of a handoff. Without budget
+  the run ends `BUDGET_EXCEEDED` with no model call and can be asked again.
+
 ## Known limits
 
 - Tests run code written by the model; they can influence their own result. The PR still needs
   independent verification and CI.
 - Only the branch of the task is used. If an earlier run published a commit but no PR, the next one
-  builds on it. A second run after a PR exists fails at PR creation (rework is not covered).
+  builds on it. A run of a task that already has its PR is a rework.
+- A staging retry is only possible while the task stopped in `STAGING`: asking for a rework leaves that
+  state, so a correction that fails needs another one before it can be verified and sent again.
+- A commit whose publication was never confirmed (`UNKNOWN` in the ledger) reads as `BRANCH_MOVED`.
+- A verification that failed after paying leaves the task in `VERIFYING`, which has no rework.
 - Dependencies and `package.json` cannot be edited.

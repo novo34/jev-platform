@@ -5,6 +5,7 @@ import {
   decisionBlockers, readReviewState, readStagingSendState, stagingBlockers,
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
+import { REWORKABLE_STATUSES, readReworkReasons } from "@jev/execution-plan";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
@@ -93,8 +94,43 @@ function stagingRun(job: StagingSendState["job"]) {
   return { status: job.status, reason: failed ? `${failed}${detail ? `: ${detail}` : ""}` : error };
 }
 
+/**
+ * What a person can launch from the review: a correction by the developer and a verification. The
+ * server repeats every check when asked, and only then looks at GitHub (moved branch, CI).
+ */
+async function agentActions(pool: Pool, taskId: string, status: string, mayWrite: boolean,
+  github: boolean, developerRunner: boolean, verifierRunner: boolean) {
+  const row = (await pool.query(
+    `SELECT p.status AS "projectStatus",
+            EXISTS (SELECT 1 FROM github_operations g WHERE g.task_id = t.id AND g.action = 'GITHUB_CREATE_PR'
+                     AND g.status = 'SUCCESS') AS "pullRequest",
+            EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id AND r.finished_at IS NULL) AS busy
+       FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = $1`, [taskId])).rows[0];
+  const last = async (column: "handoff_id" | "head_sha") => {
+    const run = (await pool.query(
+      `SELECT status, metadata ->> 'error' AS error, metadata ->> 'verdict' AS verdict FROM task_runs
+        WHERE task_id = $1 AND ${column} IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId])).rows[0];
+    return run ? { status: run.status as string, error: run.error as string | null, verdict: run.verdict as string | null } : null;
+  };
+  const action = (enabled: boolean, disabled: string, statusOk: boolean, wrongStatus: string) => {
+    const reasons = [
+      ...(mayWrite ? [] : ["ROLE_NOT_ALLOWED"]), ...(enabled ? [] : [disabled]),
+      ...(github ? [] : ["GITHUB_NOT_CONFIGURED"]), ...(statusOk ? [] : [wrongStatus]),
+      ...(row.projectStatus === "ACTIVE" ? [] : ["PROJECT_NOT_ACTIVE"]),
+      ...(row.pullRequest ? [] : ["NO_PULL_REQUEST"]), ...(row.busy ? ["RUN_EXISTS"] : [])
+    ];
+    return { allowed: reasons.length === 0, reasons };
+  };
+  return {
+    rework: { ...action(developerRunner, "DEVELOPER_RUNNER_DISABLED", REWORKABLE_STATUSES.includes(status), "TASK_NOT_REWORKABLE"),
+      motive: await readReworkReasons(pool, taskId), run: await last("handoff_id") },
+    verify: { ...action(verifierRunner, "VERIFIER_RUNNER_DISABLED", status === "VERIFYING", "TASK_NOT_VERIFYING"),
+      run: await last("head_sha") }
+  };
+}
+
 export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operations?: GitHubOperations,
-  stagingDeployer = false): void {
+  stagingDeployer = false, developerRunner = false, verifierRunner = false): void {
   app.get<{ Params: { taskId: string } }>(
     "/tasks/:taskId/review",
     { schema: { params: { type: "object", required: ["taskId"],
@@ -123,6 +159,8 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
         const state = (await readReviewState(pool, task.projectId, task.id))!;
         const send = (await readStagingSendState(pool, actor.id, task.projectId, task.id))!;
         const sendReasons = stagingBlockers(send, actor, await may("project:write"), stagingDeployer, operations !== undefined);
+        const agents = await agentActions(pool, task.id, task.status, await may("project:write"),
+          operations !== undefined, developerRunner, verifierRunner);
         const canDecide = await may("project:admin");
         const action = (decision: "APPROVED" | "CHANGES_REQUESTED" | "REJECTED") => {
           const reasons = [...(canDecide ? [] : ["ROLE_NOT_ALLOWED"]), ...decisionBlockers(state, decision)];
@@ -150,6 +188,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           changes: await changedFiles(pool, task.id),
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
+          agents,
           actions: {
             sendToStaging: { allowed: sendReasons.length === 0, reasons: sendReasons, commitSha: send.commitSha },
             approve: action("APPROVED"), requestChanges: action("CHANGES_REQUESTED"), reject: action("REJECTED"),
