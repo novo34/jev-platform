@@ -1,5 +1,5 @@
 import { checkDatabase, createDatabasePool } from "@jev/db";
-import { assertNoSigningKey } from "@jev/shared";
+import { assertNoSigningKey, loadSharedSecret } from "@jev/shared";
 import { repositoryContextSource } from "@jev/execution-plan";
 import { parseKey } from "@jev/model-gateway";
 import { buildApi } from "./app.js";
@@ -42,7 +42,8 @@ if (githubVariables.some((name) => process.env[name] !== undefined)) {
   githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys);
 }
 const app = buildApi({
-  pool, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
+  runnerSecret: await loadSharedSecret(process.env, "JEV_RUNNER_SECRET"),
+  pool, providerEncryptionKey: encryptionKey, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
   verifierRunner: process.env.JEV_VERIFIER_RUNNER === "1",
   stagingDeployer: process.env.JEV_STAGING_DEPLOYER === "1", passwordRecovery: resendPasswordRecovery(process.env),
   // Without a GitHub App the context is built from product records only.

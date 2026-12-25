@@ -5,7 +5,7 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword, login, type AuthenticatedUser } from "@jev/auth";
 import { ControlService, GitHubAppClient, GitHubOperations } from "@jev/control";
 import { createDatabasePool, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
@@ -19,6 +19,7 @@ import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildWorkerHealthServer } from "./app.js";
 import { createDeveloperRunHandler } from "./developer-job.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
+import { loadRunCredentials } from "./run-credentials.js";
 import { WorkerRuntime } from "./runtime.js";
 
 // PLT-014 end to end: real database (as the restricted role), services, gateway, control path and
@@ -37,6 +38,7 @@ const repoName = `novo34/run-${randomUUID().slice(0, 8)}`;
 const PROVIDER_KEY = "sk-test-provider-key-never-leaves-0000";
 const INSTALL_TOKEN = "ghs_installationtokenneverleaves000";
 const encryptionKey = randomBytes(32).toString("base64");
+const runnerSecret = randomBytes(32).toString("hex");
 let actor: AuthenticatedUser, outsider: AuthenticatedUser;
 
 // --- Fake GitHub: flat trees, content-hash shas, one repository. ---
@@ -572,6 +574,177 @@ describe("developer run", () => {
   });
 });
 
+describe("scoped run credentials (PLT-032)", () => {
+  const otherKey = "sk-test-key-of-another-organization-1111";
+  const lines: string[] = [];
+  let api: { close(): Promise<unknown>; inject(options: object): Promise<any>; listen(options: object): Promise<string> };
+  let url: string;
+  // The real API, run from its sources: the worker does not depend on it.
+  const buildApi = async (options: object) => {
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    return (await import(source)).buildApi(options) as typeof api;
+  };
+
+  beforeAll(async () => {
+    await new ProviderCredentialStore(admin, encryptionKey).configure(foreignOrg, "anthropic", otherKey, foreignId);
+    api = await buildApi({ pool: runtime, providerEncryptionKey: encryptionKey, runnerSecret,
+      logStream: { write: (line: string) => { lines.push(line); } } });
+    url = await api.listen({ port: 0, host: "127.0.0.1" });
+  });
+  afterAll(async () => { await api?.close(); });
+
+  const env = () => ({ JEV_RUNNER_API_URL: url, JEV_RUNNER_SECRET: runnerSecret });
+  const ask = (jobId: string, workerId: string, secret: string | null = runnerSecret, extra: object = {}) => api.inject({
+    method: "POST", url: `/internal/runs/${jobId}/credential`,
+    headers: secret === null ? {} : { authorization: `Bearer ${secret}` }, payload: { workerId, ...extra }
+  });
+  /** A run as it is while its handler calls the model. */
+  async function running() {
+    const { handoffId, taskId } = await scenario();
+    await runs.enqueue(actor, project, handoffId);
+    const job = await claim(handoffId);
+    await new QueueService(runtime).registerWorker("dev-test");
+    await admin.query("UPDATE task_runs SET status='RUNNING', provider='anthropic', model='test-model' WHERE handoff_id=$1", [handoffId]);
+    return { job, taskId, handoffId };
+  }
+  const deliveries = async (taskId: string) => (await admin.query(
+    "SELECT * FROM audit_events WHERE task_id=$1 AND action='PROVIDER_CREDENTIAL_DELIVERED'", [taskId])).rows;
+
+  it("runs a whole developer run with the loaded runner: the key comes from the API and is recorded nowhere", async () => {
+    const { handoffId, taskId } = await scenario();
+    await admin.query("UPDATE jobs SET status='CANCELLED' WHERE queue='developer' AND status='QUEUED'");
+    await runs.enqueue(actor, project, handoffId);
+    const sent: string[] = [];
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const target = String(input);
+      if (target.startsWith("https://api.github.com")) return fakeGitHub(input, init);
+      if (!target.startsWith("https://api.anthropic.com")) return real(input, init);
+      sent.push(new Headers(init?.headers).get("x-api-key")!);
+      return Response.json({ id: "msg", content: [{ type: "text", text: edit() }], stop_reason: "end_turn",
+        usage: { input_tokens: 1000, output_tokens: 500 } });
+    });
+    const file = path.join(tmpdir(), `jev-dev-${randomUUID()}.pem`);
+    await writeFile(file, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }));
+    try {
+      docker = fakeDocker();
+      const loaded = await loadDeveloperRunner({
+        ...env(), JEV_DEVELOPER_RUNNER: "1", JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
+        JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
+        JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model",
+        JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
+      }, runtime, docker);
+      const runner = new WorkerRuntime(new QueueService(runtime), { ...loaded!, workerId: `runner-${randomUUID()}`,
+        pollIntervalMs: 60_000, log: buildWorkerHealthServer({ write: (line) => { lines.push(line); } }).log });
+      await runner.start();
+      try {
+        expect(await runner.pollOnce()).toBe(true);
+      } finally {
+        await runner.stop();
+      }
+    } finally {
+      spy.mockRestore();
+      await rm(file, { force: true });
+    }
+    const run = await runs.get(actor, project, handoffId);
+    expect(run).toMatchObject({ status: "SUCCEEDED", cost: { calls: 1 } });
+    expect(sent).toEqual([PROVIDER_KEY]);
+    expect(await deliveries(taskId)).toMatchObject([{ actor_type: "AGENT", provider: "anthropic", organization_id: org,
+      result: "SUCCESS", evidence: { jobType: "DEVELOPER_RUN", runId: run.id } }]);
+    const stored = await one(`SELECT concat(
+      (SELECT json_agg(r.*) FROM task_runs r WHERE r.task_id=$1), (SELECT json_agg(a.*) FROM audit_events a WHERE a.task_id=$1),
+      (SELECT json_agg(j.*) FROM jobs j WHERE j.task_id=$1), (SELECT json_agg(c.*) FROM model_provider_calls c WHERE c.task_id=$1),
+      (SELECT json_agg(e.*) FROM cost_events e WHERE e.task_id=$1)) AS text`, [taskId]);
+    expect(stored.text + lines.join("") + pulls[0].body + JSON.stringify(docker.calls)).not.toContain(PROVIDER_KEY);
+  });
+
+  it("delivers only the key of the job's own organization, to the worker that holds it", async () => {
+    const { job, taskId } = await running();
+    // Whatever the caller says about organization or provider is ignored.
+    const ok = await ask(job.id, "dev-test", runnerSecret, { organizationId: foreignOrg, provider: "openai" });
+    expect([ok.statusCode, ok.headers["cache-control"], ok.json()])
+      .toEqual([200, "no-store", { organizationId: org, provider: "anthropic", apiKey: PROVIDER_KEY }]);
+    expect(await deliveries(taskId)).toHaveLength(1);
+    // Asking for another organization or provider from inside the job yields nothing.
+    const credentials = (await loadRunCredentials(env(), []))!;
+    for (const [organization, provider] of [[foreignOrg, "anthropic"], [org, "openai"]] as const) {
+      await expect(credentials.scope(() => credentials.store.getSecret(organization, provider))(
+        job, { signal: new AbortController().signal, workerId: "dev-test" }))
+        .rejects.toMatchObject({ code: "SECRET_STORE_UNAVAILABLE", message: "run credential refused: another organization or provider" });
+    }
+    await expect(credentials.store.getSecret(org, "anthropic")).rejects.toMatchObject({ code: "SECRET_STORE_UNAVAILABLE" });
+    expect(lines.join("")).not.toContain(PROVIDER_KEY);
+  });
+
+  it("refuses a wrong secret, another worker, a lost lease, a closed run or job, and an inactive project", async () => {
+    const { job, taskId, handoffId } = await running();
+    for (const secret of [null, "x".repeat(64), `${runnerSecret}x`]) {
+      const response = await ask(job.id, "dev-test", secret);
+      expect([response.statusCode, response.json()]).toEqual([401, { error: "UNAUTHORIZED" }]);
+    }
+    const refused = async (reason: string, jobId = job.id, workerId = "dev-test") => {
+      const response = await ask(jobId, workerId);
+      expect([response.statusCode, response.json()]).toEqual([409, { error: "REFUSED", reason }]);
+    };
+    await refused("WORKER_MISMATCH", job.id, "another-worker");
+    await refused("JOB_NOT_FOUND", randomUUID());
+    await refused("JOB_NOT_FOUND", "not-a-uuid");
+    await admin.query("UPDATE jobs SET job_type='NOOP' WHERE id=$1", [job.id]);
+    await refused("JOB_NOT_FOUND");
+    await admin.query("UPDATE jobs SET job_type='DEVELOPER_RUN' WHERE id=$1", [job.id]);
+    await admin.query("UPDATE worker_instances SET last_heartbeat_at=NOW() - INTERVAL '2 minutes' WHERE worker_id='dev-test'");
+    await refused("LEASE_EXPIRED");
+    await new QueueService(runtime).heartbeat("dev-test");
+    await admin.query("UPDATE projects SET status='ARCHIVED' WHERE id=$1", [project]);
+    await refused("PROJECT_NOT_ACTIVE");
+    await admin.query("UPDATE projects SET status='ACTIVE' WHERE id=$1", [project]);
+    await admin.query("UPDATE task_runs SET status='FAILED', finished_at=NOW() WHERE handoff_id=$1", [handoffId]);
+    await refused("RUN_NOT_OPEN");
+    await admin.query("UPDATE jobs SET status='SUCCEEDED' WHERE id=$1", [job.id]);
+    await refused("JOB_NOT_RUNNING");
+    expect(await deliveries(taskId)).toEqual([]);
+  });
+
+  it("does not exist without a configured secret", async () => {
+    const { job } = await running();
+    const plain = await buildApi({ pool: runtime, providerEncryptionKey: encryptionKey });
+    try {
+      const response = await plain.inject({ method: "POST", url: `/internal/runs/${job.id}/credential`,
+        headers: { authorization: `Bearer ${runnerSecret}` }, payload: { workerId: "dev-test" } });
+      expect(response.statusCode).toBe(404);
+      expect(response.body).not.toContain(PROVIDER_KEY);
+    } finally {
+      await plain.close();
+    }
+  });
+
+  it("spends nothing while the API is down, and a new handoff of the task runs afterwards", async () => {
+    const { handoffId, taskId } = await scenario();
+    const gatewayFor = async (apiUrl: string) => {
+      const credentials = (await loadRunCredentials({ ...env(), JEV_RUNNER_API_URL: apiUrl }, [10]))!;
+      const gateway = new ModelGateway(runtime, credentials.store, providers, pricing,
+        undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests");
+      return async (id: string) => {
+        await runs.enqueue(actor, project, id);
+        const job = await claim(id);
+        await new QueueService(runtime).registerWorker("dev-test");
+        await credentials.scope(handler({ gateway }))(job, { signal: new AbortController().signal, workerId: "dev-test" });
+        return runs.get(actor, project, id);
+      };
+    };
+    // Nothing listens on port 1.
+    const down = await (await gatewayFor("http://127.0.0.1:1"))(handoffId);
+    expect(down).toMatchObject({ status: "FAILED", trace: { error: "ALL_PROVIDERS_FAILED" }, cost: { chf: 0, calls: 0, reservedChf: 0 } });
+    expect(prompts).toEqual([]);
+    expect(await one("SELECT outcome, error_code FROM model_provider_calls WHERE task_id=$1", [taskId]))
+      .toEqual({ outcome: "BLOCKED", error_code: "SECRET_STORE_UNAVAILABLE" });
+    const pack = await plan.buildContextPack(actor, project, taskId);
+    const next = await plan.createHandoff(actor, project, taskId,
+      { stepId: "a", contextPackId: pack.id, agentRole: "developer", harness: "claude-code", authorizedResources: ["src/a"] });
+    expect((await (await gatewayFor(url))(next.handoff_id)).status).toBe("SUCCEEDED");
+  });
+});
+
 // Opt-in like packages/workspace: a real daemon and a minimal local repository without dependencies.
 describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("developer run with real Docker", () => {
   it("really runs the failing and the corrected tests in the workspace, then leaves nothing behind", async () => {
@@ -619,7 +792,7 @@ describe("runner activation", () => {
     const file = path.join(tmpdir(), `jev-dev-${randomUUID()}.pem`);
     await writeFile(file, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }));
     const env = {
-      JEV_DEVELOPER_RUNNER: "1", JEV_SECRET_ENCRYPTION_KEY: encryptionKey, JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
+      JEV_DEVELOPER_RUNNER: "1", JEV_RUNNER_API_URL: "http://api.invalid", JEV_RUNNER_SECRET: runnerSecret, JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
       JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
       JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model",
       JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
@@ -627,6 +800,15 @@ describe("runner activation", () => {
     try {
       const loaded = await loadDeveloperRunner(env, runtime, new FakeDockerCli());
       expect([loaded!.queue, Object.keys(loaded!.handlers!)]).toEqual(["developer", ["DEVELOPER_RUN"]]);
+      for (const name of ["JEV_SECRET_ENCRYPTION_KEY", "JEV_SECRET_ENCRYPTION_KEY_PREVIOUS"]) {
+        await expect(loadDeveloperRunner({ ...env, [name]: encryptionKey }, runtime, new FakeDockerCli()))
+          .rejects.toThrow(new RegExp(`never holds ${name}`));
+      }
+      for (const broken of [{ JEV_RUNNER_SECRET: "" }, { JEV_RUNNER_API_URL: "ftp://api" }]) {
+        await expect(loadDeveloperRunner({ ...env, ...broken }, runtime, new FakeDockerCli())).rejects.toThrow(/JEV_RUNNER/);
+      }
+      await expect(loadDeveloperRunner({ ...env, JEV_RUNNER_SECRET: "short" }, runtime, new FakeDockerCli()))
+        .rejects.toThrow(/32 characters/);
       // Longer than what the runner's own limits allow: three attempts of one hour each.
       expect(loaded!.jobTimeoutMs).toBeGreaterThan(3 * 60 * 60_000);
       await expect(loadDeveloperRunner({ ...env, JEV_DEVELOPER_MODEL: "unpriced" }, runtime, new FakeDockerCli()))

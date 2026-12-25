@@ -16,7 +16,7 @@ export async function loadVerifierRunner(
   const image = env.JEV_VERIFIER_BROWSER_IMAGE?.trim();
   const preview = json ? { repositories: parsePreviewConfig(json), ...(image ? { browserImage: parseBrowserImage(image) } : {}) } : undefined;
   const signer = await loadSignerClient(env);
-  const base = await loadModelRunner(env, pool, docker, "JEV_VERIFIER_RUNNER", "JEV_VERIFIER");
+  const { scope, ...base } = await loadModelRunner(env, pool, docker, "JEV_VERIFIER_RUNNER", "JEV_VERIFIER");
   if (preview) {
     // Older daemons keep a host address on internal networks: the application could reach the runner.
     const version = await docker.run(["version", "--format", "{{.Server.Version}}"], { timeoutMs: 15_000 });
@@ -27,7 +27,7 @@ export async function loadVerifierRunner(
   return {
     queue: VERIFIER_RUN_QUEUE,
     jobTimeoutMs: DEFAULT_LIMITS.taskTimeoutMs + 15 * 60_000,
-    handlers: { [VERIFIER_RUN_JOB_TYPE]: createVerifierRunHandler({ pool, plan: new ExecutionPlanService(pool), ...base, preview, signer }) },
+    handlers: { [VERIFIER_RUN_JOB_TYPE]: scope(createVerifierRunHandler({ pool, plan: new ExecutionPlanService(pool), ...base, preview, signer })) },
     onRecovery: () => closeOrphanedVerifierRuns(pool)
   };
 }

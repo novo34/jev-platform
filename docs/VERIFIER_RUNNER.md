@@ -117,7 +117,8 @@ retry: finished runs are immutable, so it takes a new head.
 Off by default; `docker-compose.staging.yml` does not enable it. Set `JEV_VERIFIER_RUNNER=1` on the
 API and on the runner worker, with `JEV_VERIFIER_PROVIDER` and `JEV_VERIFIER_MODEL` (no default; a
 model other than the developer's is recommended) and the other variables and requirements of
-[the developer runner](DEVELOPER_RUNNER.md). One process cannot be both runners, and each host runs
+[the developer runner](DEVELOPER_RUNNER.md), including the
+[runner credentials](MODEL_GATEWAY.md#runner-credentials-plt-032) (no encryption key on the runner). One process cannot be both runners, and each host runs
 one runner (start removes leftover workspaces). Needs migration `0039`; no new privileges.
 
 One model call per verification: at most 200 000 prompt bytes and 8 000 output tokens, one provider

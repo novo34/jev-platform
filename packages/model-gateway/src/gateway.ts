@@ -87,7 +87,7 @@ export class ModelGateway {
 
   constructor(
     private readonly pool: Pool,
-    private readonly credentials: ProviderCredentialStore,
+    private readonly credentials: Pick<ProviderCredentialStore, "getSecret">,
     private readonly providers: ProviderRegistry,
     private readonly pricing: PricingCatalog,
     private readonly circuitFailureThreshold = 3,

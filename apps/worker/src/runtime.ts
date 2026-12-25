@@ -6,6 +6,7 @@ import { asUuid } from "@jev/shared";
 export interface JobContext {
   /** Aborted when the job times out or the worker stops waiting for it. */
   signal: AbortSignal;
+  workerId?: string;
   /** Logger already bound to the job, correlation, project and task ids. */
   log?: FastifyBaseLogger;
 }
@@ -201,7 +202,7 @@ export class WorkerRuntime {
 
     try {
       const outcome = await Promise.race([
-        handler(job, { signal: abort.signal, log }).then((result) => ({ result })),
+        handler(job, { signal: abort.signal, log, workerId: this.options.workerId }).then((result) => ({ result })),
         timeout
       ]);
       if (outcome === "timeout") {
