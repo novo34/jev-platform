@@ -12,15 +12,22 @@ const listQuery = {
     projectId: uuid,
     unread: { type: "boolean" },
     limit: { type: "integer", minimum: 1, maximum: 100, default: 100 },
-    before: uuid
+    before: uuid,
+    // Critical first (PLT-019 attention center). A single page: no cursor.
+    sort: { type: "string", enum: ["severity"] }
   }
 } as const;
 
+export const SEVERITY = `CASE WHEN n.kind IN ('BUDGET_HARD_STOP', 'CRITICAL_FAILURE') THEN 'CRITICAL'
+  WHEN n.kind = 'STAGING_READY' THEN 'INFO' ELSE 'WARNING' END`;
+
 // $1 organization, $2 user, $3 is ADMIN. Same rule as authorizeProject(project:read).
-const VISIBLE = `n.organization_id = $1 AND (n.user_id IS NULL OR n.user_id = $2)
+export const VISIBLE = `n.organization_id = $1 AND (n.user_id IS NULL OR n.user_id = $2)
   AND ($3::boolean OR EXISTS (
     SELECT 1 FROM project_memberships m WHERE m.project_id = n.project_id AND m.user_id = $2))`;
-const visibleTo = (actor: AuthenticatedUser) => [actor.organizationId, actor.id, actor.role === "ADMIN"];
+export const visibleTo = (actor: AuthenticatedUser) => [actor.organizationId, actor.id, actor.role === "ADMIN"];
+
+type ListQuery = { unread?: boolean; limit: number; before?: string; sort?: "severity" };
 
 export function registerNotificationRoutes(app: FastifyInstance, pool: Pool): void {
   async function authorize(request: FastifyRequest, projectId: string | undefined) {
@@ -47,16 +54,16 @@ export function registerNotificationRoutes(app: FastifyInstance, pool: Pool): vo
 
   async function list(
     request: FastifyRequest, reply: FastifyReply, projectId: string | undefined,
-    query: { unread?: boolean; limit: number; before?: string }
+    query: ListQuery
   ) {
     reply.header("Cache-Control", "no-store");
     try {
+      if (query.sort && query.before) return reply.code(400).send({ error: "SORT_HAS_NO_CURSOR" });
       const { actor, visible } = await authorize(request, projectId);
       if (!visible) return reply.code(404).send({ error: "PROJECT_NOT_FOUND" });
       const found = await pool.query(
         `SELECT n.id, n.project_id AS "projectId", n.task_id AS "taskId", n.kind,
-                CASE WHEN n.kind IN ('BUDGET_HARD_STOP', 'CRITICAL_FAILURE') THEN 'CRITICAL'
-                     WHEN n.kind = 'STAGING_READY' THEN 'INFO' ELSE 'WARNING' END AS severity,
+                ${SEVERITY} AS severity,
                 CASE WHEN n.deployment_id IS NOT NULL
                        THEN json_build_object('type', 'STAGING_REVIEW', 'id', n.deployment_id)
                      WHEN n.task_id IS NOT NULL THEN json_build_object('type', 'TASK', 'id', n.task_id)
@@ -71,13 +78,14 @@ export function registerNotificationRoutes(app: FastifyInstance, pool: Pool): vo
             AND (NOT $5::boolean OR (r.user_id IS NULL AND n.status = 'UNREAD'))
             AND ($6::uuid IS NULL OR (n.created_at, n.id) <
                  (SELECT c.created_at, c.id FROM notifications c WHERE c.id = $6 AND c.organization_id = $1))
-          ORDER BY n.created_at DESC, n.id DESC LIMIT $7`,
+          ORDER BY ${query.sort ? `array_position(ARRAY['CRITICAL','WARNING','INFO'], ${SEVERITY}), ` : ""}n.created_at DESC, n.id DESC
+          LIMIT $7`,
         [...visibleTo(actor), projectId ?? null, query.unread ?? false, query.before ?? null, query.limit + 1]
       );
       const page = found.rows.slice(0, query.limit);
       return reply.send({
         notifications: page,
-        nextCursor: found.rows.length > query.limit ? page.at(-1)!.id as string : null
+        nextCursor: !query.sort && found.rows.length > query.limit ? page.at(-1)!.id as string : null
       });
     } catch (error) {
       return fail(reply, error);
@@ -105,13 +113,13 @@ export function registerNotificationRoutes(app: FastifyInstance, pool: Pool): vo
     }
   }
 
-  app.get<{ Querystring: { projectId?: string; unread?: boolean; limit: number; before?: string } }>(
+  app.get<{ Querystring: ListQuery & { projectId?: string } }>(
     "/notifications",
     { schema: { querystring: listQuery } },
     (request, reply) => list(request, reply, request.query.projectId, request.query)
   );
 
-  app.get<{ Params: { projectId: string }; Querystring: { unread?: boolean; limit: number; before?: string } }>(
+  app.get<{ Params: { projectId: string }; Querystring: ListQuery }>(
     "/projects/:projectId/notifications",
     {
       schema: {

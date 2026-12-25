@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-018-notificaciones`, desde `main` (`e4fd1cf`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041, PLT-017 y PLT-042 (#67) y las piezas 1 a 3 de PLT-014 (#69, #68, #70) están fusionadas.
+- Rama de trabajo: `feat/plt-019-dashboard`, desde `main` (`b7a5d81`, PLT-018 ya fusionada en la PR #71); el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,33 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-019, Dashboard MVP (rama `feat/plt-019-dashboard`, sobre `b7a5d81`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Se leyeron el backlog, `management`,
+  `notifications`, `reports` y el esquema del resumen en Foundation `0cca18a` (solo lectura). Fuera: PLT-020,
+  aprobar desde la interfaz (PLT-021) y Cost Center (PLT-023).
+- API: `GET /dashboard` (`apps/api/src/dashboard.ts`) cuenta, agrupa y decide estados en el servidor, con la
+  visibilidad de las notificaciones (ADMIN la organización, el resto sus proyectos, `CLIENT` 403), número fijo
+  de consultas, listas de 20 (100 proyectos) y totales en SQL. El estado de presupuesto por proyecto sale de
+  `BudgetStore.overview` y `monthTotals` (mismas reglas de día y mes que la guarda). `GET /notifications`
+  admite `sort=severity` (críticos primero, una sola página). Sin migración ni permisos nuevos; `/api/` de
+  nginx ya cubre la ruta.
+- Web: el panel es la pantalla tras iniciar sesión (`Dashboard.tsx`, `api.ts`); Ajustes queda en `#ajustes`.
+  Muestra resumen, centro de atención (marcar leído y enlace a la fila), aprobaciones, tareas bloqueadas y en
+  marcha, pedidos, staging y proyectos con costes. Un ADMIN puede definir o cambiar el límite con el `PUT`
+  existente. `lang="es"`.
+- Pruebas locales (PostgreSQL en 55432): `dashboard.test.ts` 4/4 con el rol restringido (totales, límites,
+  aislamiento, coincidencia con la ruta de presupuesto, orden por severidad); api 116/116 y model-gateway
+  236/236; navegador 7/7 (respuestas simuladas); build, typecheck y `git diff --check` correctos. Además, API
+  real con datos ficticios y la CSP de staging en Chrome a 1280 y 375 px: sin desplazamiento horizontal ni
+  errores de consola, y el límite se guardó con el `PUT` real.
+- No comprobado: CI, Greptile, staging, lector de pantalla y otros navegadores. No se ejecutaron las suites de
+  los paquetes sin cambios ni la del worker.
+- Limitaciones: el texto de cada aviso llega en inglés desde la base (la interfaz traduce el tipo); el límite
+  por tarea se muestra pero no cuenta para el estado del proyecto; el enlace de un aviso cuyo elemento no está
+  en las listas lleva a la fila del proyecto.
+- Higiene: sin dependencias nuevas; `api` y `ApiError` pasan de `main.tsx` a `api.ts` sin duplicado.
 
 PLT-018, bus de notificaciones (rama `feat/plt-018-notificaciones`, sobre `8308023`), 2026-12-25.
 
@@ -605,7 +632,7 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-018: comprobar el CI y la revisión del SHA de su PR y fusionarla si procede. No cambia `next_task`.
+PLT-019: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
 
 PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014 las tres piezas están fusionadas (`e4fd1cf`): falta la prueba real con una tarea de bajo riesgo, que requiere autorización del operador por el gasto y un presupuesto CHF. La prueba real de los generadores con proveedor requiere la misma autorización. Lo siguiente sobre PLT-052 se conserva a continuación.
 

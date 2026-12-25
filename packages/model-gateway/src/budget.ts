@@ -33,6 +33,24 @@ export interface BudgetPeriodStatus {
   warning: boolean;
 }
 
+export type BudgetState = "NO_POLICY" | "BLOCKED_CURRENCY" | "EXCEEDED" | "WARNING" | "OK";
+
+export interface ProjectBudgetOverview {
+  projectId: string;
+  state: BudgetState;
+  policy: BudgetLimits | null;
+  daySpentChf: number;
+  dayReservedChf: number;
+  monthSpentChf: number;
+  monthReservedChf: number;
+}
+
+export interface MonthTotals {
+  spentChf: number;
+  reservedChf: number;
+  foreignCurrencyEvents: number;
+}
+
 export interface BudgetScope {
   organizationId: string;
   projectId: string;
@@ -247,6 +265,101 @@ export class BudgetStore {
       policy: policy ?? null,
       periods: await periods(this.pool, projectId, taskId, policy, "0", at)
     };
+  }
+
+  // PLT-019. The DAY and MONTH rules of periods() for many projects in one
+  // statement (the TASK limit is per task and has no project-wide state).
+  // The caller authorizes and only passes projects the reader can see.
+  async overview(organizationId: string, projectIds: string[], at?: string): Promise<ProjectBudgetOverview[]> {
+    const result = await this.pool.query(
+      `WITH clock AS (SELECT COALESCE($3::timestamptz, clock_timestamp()) AS ts),
+       bounds AS (
+         SELECT date_trunc('day', ts AT TIME ZONE $4) AT TIME ZONE $4 AS day_from,
+                (date_trunc('day', ts AT TIME ZONE $4) + INTERVAL '1 day') AT TIME ZONE $4 AS day_to,
+                date_trunc('month', ts AT TIME ZONE $4) AT TIME ZONE $4 AS month_from,
+                (date_trunc('month', ts AT TIME ZONE $4) + INTERVAL '1 month') AT TIME ZONE $4 AS month_to
+           FROM clock
+       ),
+       policy AS (
+         SELECT DISTINCT ON (project_id) * FROM budget_policies
+          WHERE organization_id = $1 AND project_id = ANY($2::uuid[])
+          ORDER BY project_id, version DESC
+       ),
+       spend AS (
+         SELECT c.project_id, c.amount, c.currency, c.created_at, FALSE AS reserved
+           FROM cost_events c, bounds b
+          WHERE c.project_id = ANY($2::uuid[]) AND c.created_at >= b.month_from AND c.created_at < b.month_to
+         UNION ALL
+         SELECT r.project_id, r.amount_chf, 'CHF', r.created_at, TRUE
+           FROM budget_reservations r, bounds b
+          WHERE r.project_id = ANY($2::uuid[]) AND r.created_at >= b.month_from AND r.created_at < b.month_to
+            AND NOT EXISTS (SELECT 1 FROM cost_events c WHERE c.budget_reservation_id = r.id)
+            AND NOT EXISTS (SELECT 1 FROM budget_releases x WHERE x.reservation_id = r.id)
+       ),
+       totals AS (
+         SELECT i.id AS project_id,
+                COALESCE(SUM(s.amount) FILTER (WHERE NOT s.reserved AND s.currency = 'CHF'), 0) AS month_spent,
+                COALESCE(SUM(s.amount) FILTER (WHERE s.reserved), 0) AS month_reserved,
+                COUNT(*) FILTER (WHERE s.currency <> 'CHF' AND s.amount > 0) AS month_foreign,
+                COALESCE(SUM(s.amount) FILTER (WHERE d.today AND NOT s.reserved AND s.currency = 'CHF'), 0) AS day_spent,
+                COALESCE(SUM(s.amount) FILTER (WHERE d.today AND s.reserved), 0) AS day_reserved,
+                COUNT(*) FILTER (WHERE d.today AND s.currency <> 'CHF' AND s.amount > 0) AS day_foreign
+           FROM unnest($2::uuid[]) AS i(id)
+           LEFT JOIN spend s ON s.project_id = i.id
+           LEFT JOIN LATERAL (
+             SELECT s.created_at >= b.day_from AND s.created_at < b.day_to AS today FROM bounds b) d ON TRUE
+          GROUP BY i.id
+       )
+       SELECT t.project_id AS "projectId",
+              CASE
+                WHEN p.project_id IS NULL THEN 'NO_POLICY'
+                WHEN (p.monthly_limit_chf IS NOT NULL AND t.month_foreign > 0)
+                  OR (p.daily_limit_chf IS NOT NULL AND t.day_foreign > 0) THEN 'BLOCKED_CURRENCY'
+                WHEN COALESCE(t.month_spent + t.month_reserved > p.monthly_limit_chf, FALSE)
+                  OR COALESCE(t.day_spent + t.day_reserved > p.daily_limit_chf, FALSE) THEN 'EXCEEDED'
+                WHEN COALESCE(t.month_spent + t.month_reserved >= p.monthly_limit_chf * p.warning_threshold_pct / 100, FALSE)
+                  OR COALESCE(t.day_spent + t.day_reserved >= p.daily_limit_chf * p.warning_threshold_pct / 100, FALSE) THEN 'WARNING'
+                ELSE 'OK'
+              END AS state,
+              CASE WHEN p.project_id IS NOT NULL THEN json_build_object(
+                'monthlyLimitChf', p.monthly_limit_chf::float8, 'dailyLimitChf', p.daily_limit_chf::float8,
+                'taskLimitChf', p.task_limit_chf::float8, 'warningThresholdPct', p.warning_threshold_pct) END AS policy,
+              t.day_spent::float8 AS "daySpentChf", t.day_reserved::float8 AS "dayReservedChf",
+              t.month_spent::float8 AS "monthSpentChf", t.month_reserved::float8 AS "monthReservedChf"
+         FROM totals t LEFT JOIN policy p ON p.project_id = t.project_id`,
+      [organizationId, projectIds, at ?? null, BUDGET_TIME_ZONE]
+    );
+    return result.rows as ProjectBudgetOverview[];
+  }
+
+  // Current month of the organization, or only of the projects a member belongs to.
+  async monthTotals(organizationId: string, memberUserId: string | null, at?: string): Promise<MonthTotals> {
+    const result = await this.pool.query(
+      `WITH bounds AS (
+         SELECT date_trunc('month', ts AT TIME ZONE $4) AT TIME ZONE $4 AS month_from,
+                (date_trunc('month', ts AT TIME ZONE $4) + INTERVAL '1 month') AT TIME ZONE $4 AS month_to
+           FROM (SELECT COALESCE($3::timestamptz, clock_timestamp()) AS ts) clock
+       ),
+       spend AS (
+         SELECT c.project_id, c.amount, c.currency, FALSE AS reserved
+           FROM cost_events c, bounds b
+          WHERE c.organization_id = $1 AND c.created_at >= b.month_from AND c.created_at < b.month_to
+         UNION ALL
+         SELECT r.project_id, r.amount_chf, 'CHF', TRUE
+           FROM budget_reservations r, bounds b
+          WHERE r.organization_id = $1 AND r.created_at >= b.month_from AND r.created_at < b.month_to
+            AND NOT EXISTS (SELECT 1 FROM cost_events c WHERE c.budget_reservation_id = r.id)
+            AND NOT EXISTS (SELECT 1 FROM budget_releases x WHERE x.reservation_id = r.id)
+       )
+       SELECT COALESCE(SUM(amount) FILTER (WHERE NOT reserved AND currency = 'CHF'), 0)::float8 AS "spentChf",
+              COALESCE(SUM(amount) FILTER (WHERE reserved), 0)::float8 AS "reservedChf",
+              (COUNT(*) FILTER (WHERE currency <> 'CHF' AND amount > 0))::int AS "foreignCurrencyEvents"
+         FROM spend s
+        WHERE $2::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM project_memberships m WHERE m.project_id = s.project_id AND m.user_id = $2)`,
+      [organizationId, memberUserId, at ?? null, BUDGET_TIME_ZONE]
+    );
+    return result.rows[0] as MonthTotals;
   }
 
   // The caller authorizes (organization ADMIN). Append-only, audited.
