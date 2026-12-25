@@ -12,7 +12,7 @@ export interface DokployClientEvent {
 }
 
 export interface DokployClientOptions {
-  /** Instance URL; `/api/` is appended. Must be https (http only for loopback). */
+  /** Instance URL; `/api/` is appended. Must be https (http only for loopback or a Docker service name). */
   baseUrl: string;
   apiKey: string;
   timeoutMs?: number;
@@ -22,6 +22,8 @@ export interface DokployClientOptions {
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+/** A name without dots, like `dokploy`: only a container network of the same host resolves it. */
+const isLocal = (host: string) => LOOPBACK.has(host) || /^[a-z][a-z0-9_-]*$/.test(host);
 
 export class DokployClient {
   private readonly base: string;
@@ -39,7 +41,7 @@ export class DokployClient {
       throw new DokployError("invalid_response", "dokploy_base_url_invalid");
     }
     // The key travels in a header: never send it over clear text off-host.
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocal(url.hostname))) {
       throw new DokployError("invalid_response", "dokploy_base_url_must_be_https");
     }
     if (url.username || url.password) throw new DokployError("invalid_response", "dokploy_base_url_must_not_embed_credentials");

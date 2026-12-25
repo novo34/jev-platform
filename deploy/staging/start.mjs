@@ -2,6 +2,7 @@
 const secret = process.env.JEV_STAGING_RUNTIME_DB_PASSWORD;
 if (!secret) throw new Error("JEV_STAGING_RUNTIME_DB_PASSWORD is required");
 const url = new URL("postgresql://jev_runtime@postgres:5432/jev_staging");
+if (process.env.JEV_STAGING_DB_HOST) url.hostname = process.env.JEV_STAGING_DB_HOST;
 url.password = secret;
 process.env.DATABASE_URL = url.toString();
 if (process.env.JEV_ENTRYPOINT === "api") {

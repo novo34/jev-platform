@@ -103,7 +103,11 @@ describe("policy (FND-026 provider_policy)", () => {
 
 describe("DokployClient", () => {
   it("requires an https base URL (loopback excepted) and an API key", () => {
-    expect(() => new DokployClient({ baseUrl: "http://dokploy.example.com", apiKey: API_KEY })).toThrow("dokploy_base_url_must_be_https");
+    for (const baseUrl of ["http://dokploy.example.com", "http://10.0.0.1:3000", "http://dokploy.", "http://2130706434"]) {
+      expect(() => new DokployClient({ baseUrl, apiKey: API_KEY })).toThrow("dokploy_base_url_must_be_https");
+    }
+    // A Docker service name of the same host.
+    expect(() => new DokployClient({ baseUrl: "http://dokploy:3000", apiKey: API_KEY })).not.toThrow();
     expect(() => new DokployClient({ baseUrl: "https://dokploy.example.com", apiKey: "" })).toThrow("dokploy_api_key_required");
   });
 

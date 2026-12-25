@@ -48,6 +48,22 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-013, configuración para encender el circuito en staging (rama `feat/plt-013-activacion`, sobre `0391c90`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, permisos ni dependencias nuevas.
+- Hecho: `deploy/staging/circuit.compose.yml`, opcional: firmante aislado, worker con envío a staging y puertos solo en
+  la dirección privada para runners en otra máquina. Guía en [deploy/staging/README.md](deploy/staging/README.md#verified-circuit-optional).
+  El cliente de Dokploy admite `http` con el nombre de un servicio de Docker. CI valida que los tres puertos queden en esa dirección.
+- Límites: los runners no caben en el servidor de staging (controlan Docker y piden unos 4 GB libres); un Docker-in-Docker
+  rootless no aplica límites de memoria, CPU ni procesos.
+- Evidencia local: `docker compose config` de los tres ficheros, pruebas del paquete `staging`, typecheck,
+  `check-secrets` y `check-progress`.
+- No comprobado: arrancar el circuito en el servidor, Dokploy por su nombre de servicio ni un runner por Tailscale.
+- Reanudación: PR con CI y revisión independiente. Encenderlo necesita al operador: clave del firmante, clave de API de
+  Dokploy y máquina para los runners.
+
+### Sesión anterior
+
 PLT-032, credenciales acotadas para los runners (rama `feat/plt-032-secretos-acotados`, sobre `47f9b12`), 2026-12-25.
 
 - Alcance: por encargo de la sesión coordinadora; cierra el criterio pendiente «workers receive only scoped secrets».

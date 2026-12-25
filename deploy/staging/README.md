@@ -42,3 +42,31 @@ The API receives these variables; all are empty by default, which keeps generati
 - `JEV_STAGING_TENANT_NAMESPACE_SECRET`: **secret**, used as the HMAC-SHA256 key of the tenant namespace. The code only requires it to be non-empty; use a long random value and store it only in Dokploy.
 
 The organization also needs the provider API key configured in JEV. `JEV_PROMPT_CACHE*` is not passed to the API, so JEV's prompt cache marks stay off.
+
+## Verified circuit (optional)
+
+`circuit.compose.yml` turns on the signer, the staging deployments and the private ports that runners on
+**another machine** need. It goes after `docker-compose.staging.yml` and `github-app.compose.yml`. Without it nothing changes.
+
+Set on the Compose environment in Dokploy (each secret random, 32 characters or more, different from the others):
+
+| Variable | Content |
+| --- | --- |
+| `JEV_STAGING_RUNNER_BIND` | Private address of this host (Tailscale). **Never `0.0.0.0`**: it opens the API with `/internal` (3001), the signer (3003) and PostgreSQL (5432) |
+| `JEV_STAGING_RUNNER_SECRET` | **Secret** shared by API and runners |
+| `JEV_STAGING_SIGNER_SECRET` | **Secret** shared by signer and verifier runner |
+| `JEV_STAGING_SIGNING_KEY_FILE`, `_SIGNING_KEY_ID`, `_SIGNING_ISSUER` | Private key file on the host, readable by uid 1000, and the names used to create it (`scripts/generate-verification-keys.mjs`) |
+| `JEV_STAGING_GITHUB_VERIFICATION_KEYS` | The public JSON that script prints |
+| `JEV_STAGING_DOKPLOY_URL`, `_DOKPLOY_API_KEY`, `_DOKPLOY_ENVIRONMENT_ID`, `_BASE_DOMAIN`, `_REPOSITORIES_JSON` | [docs/STAGING_SEND.md](../../docs/STAGING_SEND.md#activación). From this stack Dokploy is `http://dokploy:3000` |
+
+Restrict the three ports with the tailnet ACL to the runner machine. Traffic is plain HTTP and PostgreSQL inside the
+Tailscale tunnel, so the address must belong to it.
+
+**Runners never run in this stack.** They drive Docker, which is equivalent to root, and need about 4 GB of free memory
+with the browser preview. A rootless Docker-in-Docker is not a substitute: without systemd it applies no memory, CPU
+or process limit to each task (checked on 2026-12-25 with `docker:29-dind-rootless`). Use one machine per runner, or a developer and a
+verifier runner that never overlap: each one removes leftover `jev.workspace` containers when it starts. Configuration:
+[DEVELOPER_RUNNER.md](../../docs/DEVELOPER_RUNNER.md) and [VERIFIER_RUNNER.md](../../docs/VERIFIER_RUNNER.md), with
+`DATABASE_URL`, `JEV_RUNNER_API_URL` and `JEV_VERIFICATION_SIGNER_URL` pointing at `JEV_STAGING_RUNNER_BIND`.
+
+To turn it off, remove the overlay from the Compose command and deploy again.

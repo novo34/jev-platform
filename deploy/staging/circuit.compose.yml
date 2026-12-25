@@ -1,0 +1,70 @@
+# Explicit opt-in overlay: signer, staging deployments and access for runners on another machine.
+# Use it after docker-compose.staging.yml and github-app.compose.yml. Never for production.
+# See deploy/staging/README.md, "Verified circuit". The runners themselves never run here.
+services:
+  api:
+    environment:
+      JEV_DEVELOPER_RUNNER: "1"
+      JEV_VERIFIER_RUNNER: "1"
+      JEV_STAGING_DEPLOYER: "1"
+      JEV_RUNNER_SECRET: ${JEV_STAGING_RUNNER_SECRET:?runner secret required}
+    # Private address only (Tailscale): this port also serves /internal.
+    ports: ["${JEV_STAGING_RUNNER_BIND:?private address required}:3001:3001"]
+
+  worker:
+    environment:
+      JEV_STAGING_DEPLOYER: "1"
+      # Generic names collide on the shared dokploy-network ("postgres" may be another application's).
+      JEV_STAGING_DB_HOST: jev-staging-postgres
+      JEV_STAGING_DOKPLOY_URL: ${JEV_STAGING_DOKPLOY_URL:?Dokploy URL required}
+      JEV_STAGING_DOKPLOY_API_KEY: ${JEV_STAGING_DOKPLOY_API_KEY:?Dokploy API key required}
+      JEV_STAGING_BASE_DOMAIN: ${JEV_STAGING_BASE_DOMAIN:?base domain required}
+      JEV_STAGING_DOKPLOY_ENVIRONMENT_ID: ${JEV_STAGING_DOKPLOY_ENVIRONMENT_ID:?Dokploy environment required}
+      JEV_STAGING_REPOSITORIES_JSON: ${JEV_STAGING_REPOSITORIES_JSON:?repositories required}
+    networks: [database, frontend, egress]
+
+  signer:
+    build:
+      context: .
+      dockerfile: deploy/staging/Dockerfile.runtime
+    command: ["node", "deploy/staging/start.mjs"]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      JEV_ENTRYPOINT: signer
+      JEV_SIGNER_HOST: 0.0.0.0
+      JEV_STAGING_RUNTIME_DB_PASSWORD: ${JEV_STAGING_RUNTIME_DB_PASSWORD:?runtime password required}
+      JEV_VERIFICATION_SIGNING_KEY_FILE: /run/secrets/jev_signing_key
+      JEV_VERIFICATION_SIGNING_KEY_ID: ${JEV_STAGING_SIGNING_KEY_ID:?signing key id required}
+      JEV_VERIFICATION_SIGNING_ISSUER: ${JEV_STAGING_SIGNING_ISSUER:?signing issuer required}
+      JEV_VERIFICATION_SIGNER_SECRET: ${JEV_STAGING_SIGNER_SECRET:?signer secret required}
+    secrets:
+      - jev_signing_key
+    networks: [database, runners]
+    ports: ["${JEV_STAGING_RUNNER_BIND:?private address required}:3003:3003"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/ready',{headers:{authorization:'Bearer '+process.env.JEV_VERIFICATION_SIGNER_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 128m
+    cpus: 0.20
+
+  postgres:
+    # An internal network publishes no ports; this one only exists for that.
+    networks:
+      database:
+        aliases: [jev-staging-postgres]
+      runners:
+    ports: ["${JEV_STAGING_RUNNER_BIND:?private address required}:5432:5432"]
+
+networks:
+  runners: {}
+
+secrets:
+  jev_signing_key:
+    file: ${JEV_STAGING_SIGNING_KEY_FILE:?Secure host PEM path required}
