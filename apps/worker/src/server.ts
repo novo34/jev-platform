@@ -4,6 +4,7 @@ import { QueueService } from "@jev/queue";
 import { buildWorkerHealthServer } from "./app.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
 import { WorkerRuntime } from "./runtime.js";
+import { loadVerifierRunner } from "./verifier-runner.js";
 
 const host = process.env.WORKER_HOST ?? "0.0.0.0";
 const port = Number(process.env.WORKER_HEALTH_PORT ?? 3002);
@@ -11,9 +12,14 @@ const workerId = process.env.WORKER_ID ?? `worker-${randomUUID()}`;
 
 const pool = createDatabasePool();
 const queue = new QueueService(pool);
-// Undefined unless JEV_DEVELOPER_RUNNER=1; an incomplete configuration stops the start here.
+// Independence and one-runner-per-host: a process is a developer or a verifier, never both.
+if (process.env.JEV_DEVELOPER_RUNNER === "1" && process.env.JEV_VERIFIER_RUNNER === "1") {
+  throw new Error("JEV_DEVELOPER_RUNNER and JEV_VERIFIER_RUNNER cannot run in the same worker");
+}
+// Undefined unless its flag is 1; an incomplete configuration stops the start here.
 const developer = await loadDeveloperRunner(process.env, pool);
-const runtime = new WorkerRuntime(queue, { workerId, ...developer });
+const verifier = await loadVerifierRunner(process.env, pool);
+const runtime = new WorkerRuntime(queue, { workerId, ...developer, ...verifier });
 const app = buildWorkerHealthServer();
 
 app.get("/ready", async (_request, reply) => {

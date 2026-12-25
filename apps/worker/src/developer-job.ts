@@ -45,14 +45,14 @@ export interface DeveloperJobDeps {
   target: ProviderTarget;
 }
 
-class RunError extends Error {
+export class RunError extends Error {
   constructor(readonly code: string) {
     super(code);
   }
 }
 
 /** Only codes are stored or returned: messages of providers, GitHub or Docker could echo internals. */
-function codeOf(error: unknown): string {
+export function codeOf(error: unknown): string {
   const known = error instanceof RunError || error instanceof ExecutionPlanServiceError || error instanceof ModelGatewayError ||
     error instanceof WorkspaceError || error instanceof GitHubError || error instanceof ControlError || error instanceof AuthError;
   return known ? (error as { code: string }).code : "internal_error";
@@ -77,7 +77,7 @@ interface Green { plan: EditPlan; baseSha: string; checks: Attempt["checks"] }
 
 const failed = (record: CommandRecord) => record.exitCode !== 0 || record.timedOut;
 /** Command output can hold NUL or a character cut in half: jsonb rejects both and the run record would be lost. */
-const toJsonb = (value: unknown) => JSON.stringify(value, (_key, entry) =>
+export const toJsonb = (value: unknown) => JSON.stringify(value, (_key, entry) =>
   typeof entry === "string" ? entry.replace(/[\0\p{Surrogate}]/gu, "\uFFFD") : entry);
 /** Text of people or of the model placed in a title, body or commit: no mentions, links or markup. */
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}@#`<>\[\]]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120);
