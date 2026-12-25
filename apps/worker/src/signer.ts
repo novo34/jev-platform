@@ -108,14 +108,16 @@ export async function signVerification(pool: Pool, config: SignerConfig, runId: 
         AND action = 'GITHUB_CREATE_PR' AND status = 'SUCCESS'`, ledger
   )).rows;
   if (prs.length !== 1 || Number(prs[0].number) !== proposal.pullRequest) refuse("PULL_REQUEST_MISMATCH");
-  // The head must be the last commit the controlled path published for the task.
-  const commit = (await pool.query(
-    `SELECT result -> 'commit' ->> 'sha' AS sha FROM github_operations
+  // The controlled path published the head and no later commit on top of it. created_at is the reservation, not
+  // the publication, so it cannot order them. (The verifier has just compared the head with GitHub's.)
+  const { published, superseded } = (await pool.query(
+    `SELECT coalesce(bool_or(result -> 'commit' ->> 'sha' = $5), false) AS published,
+            coalesce(bool_or(result ->> 'expectedHeadSha' = $5), false) AS superseded
+       FROM github_operations
       WHERE organization_id = $1 AND project_id = $2 AND repository_id = $3 AND task_id = $4
-        AND action IN ('GITHUB_COMMIT_FILES', 'GITHUB_WRITE_FILE') AND status = 'SUCCESS'
-      ORDER BY created_at DESC LIMIT 1`, ledger
+        AND action IN ('GITHUB_COMMIT_FILES', 'GITHUB_WRITE_FILE') AND status = 'SUCCESS'`, [...ledger, run.head_sha]
   )).rows[0];
-  if (commit?.sha !== run.head_sha) refuse("HEAD_NOT_CURRENT");
+  if (!published || superseded) refuse("HEAD_NOT_CURRENT");
 
   const call = (await pool.query(
     `SELECT 1 FROM model_provider_calls WHERE request_id = $1 AND organization_id = $2 AND project_id = $3 AND task_id = $4

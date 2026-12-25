@@ -164,11 +164,11 @@ async function scenario(options: { resources?: string[]; requiredEvidence?: stri
   return taskId;
 }
 
-async function controlledCommit(taskId: string, sha: string) {
+async function controlledCommit(taskId: string, sha: string, expectedHeadSha?: string) {
   const command = `commit-${randomUUID()}`;
   await admin.query(`INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status,result)
     VALUES($1,$2,$3,$4,$5,$6,'GITHUB_COMMIT_FILES',$7,'PENDING',NULL)`, [org, project, repository, taskId, userId, command, "c".repeat(64)]);
-  await admin.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [command, JSON.stringify({ commit: { sha } })]);
+  await admin.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [command, JSON.stringify({ commit: { sha }, expectedHeadSha })]);
 }
 
 async function claim(runId: string): Promise<QueueJob> {
@@ -644,6 +644,17 @@ describe("signed technical verification", () => {
     ]) expect(denied).toThrow(expect.objectContaining({ code: "GITHUB_FORBIDDEN" }));
   });
 
+  it("signs the published head even when an earlier commit was reserved later", async () => {
+    const { result } = await run({
+      ready: (signal) => client.ready(signal),
+      async sign(runId, signal) {
+        await controlledCommit((await one("SELECT task_id FROM task_runs WHERE id=$1", [runId])).task_id, "e".repeat(40));
+        return client.sign(runId, signal);
+      }
+    });
+    expect(result).toMatchObject({ status: "SUCCEEDED", verdict: "PASSED" });
+  });
+
   it("is refused by staging integration with another trust root, another SHA or after it expires", async () => {
     const { taskId } = await run();
     const denied = { code: "GITHUB_FORBIDDEN" };
@@ -672,7 +683,12 @@ describe("signed technical verification", () => {
     ["no evidence", (id) => meta(id, "{evidence}", []), "CRITERIA_NOT_SATISFIED"],
     ["evidence of another SHA", (id) => meta(id, "{evidence,0,sha}", "e".repeat(40)), "EVIDENCE_NOT_PASSED"],
     ["another pull request", (id) => meta(id, "{pullRequest}", 2), "PULL_REQUEST_MISMATCH"],
-    ["a later controlled commit", (_id, task) => controlledCommit(task, "e".repeat(40)), "HEAD_NOT_CURRENT"],
+    ["a later controlled commit", (_id, task) => controlledCommit(task, "e".repeat(40), prHead), "HEAD_NOT_CURRENT"],
+    ["a head the controlled path did not publish", (_id, task) => admin.query(
+      // The ledger is immutable: only a session without triggers can forge it.
+      `BEGIN; SET LOCAL session_replication_role = replica;
+       UPDATE github_operations SET result='{"commit":{"sha":"${"e".repeat(40)}"}}' WHERE task_id='${task}' AND action='GITHUB_COMMIT_FILES'; COMMIT`),
+      "HEAD_NOT_CURRENT"],
     ["no model call of that model", (id) => admin.query("UPDATE task_runs SET model='other' WHERE id=$1", [id]), "MODEL_CALL_MISSING"],
     ["a job that is not running", (id) => admin.query("UPDATE jobs SET status='FAILED' WHERE idempotency_key=$1", [`verifier-run:${id}`]), "JOB_MISMATCH"],
     ["another verification cycle", async (_id, task) => { await step(task, "RUNNING"); await step(task, "VERIFYING"); }, "CYCLE_MISMATCH"],

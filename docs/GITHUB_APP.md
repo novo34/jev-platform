@@ -634,7 +634,7 @@ The signer signs only if: the run is a `RUNNING`, unfinished verification whose 
 task is `VERIFYING`, low risk, in an active project, and the run belongs to its latest `VERIFYING` cycle; the basis
 and every criterion in force (read again) are recorded `SATISFIED`, without reasons; the `ci` record, a `TEST` and
 every required evidence type pass, all on the run's head; the pull request is the one the controlled path
-opened; the head is the last commit that path published; and a successful `model_provider_calls` row of the
+opened; that path published the head and no later commit on top of it; and a successful `model_provider_calls` row of the
 run's provider and model exists. Otherwise it answers `409 {"reason": ...}`.
 
 **What it cannot detect.** It does not see GitHub, the workspace or the model's answer: CI, test results, the diff,
