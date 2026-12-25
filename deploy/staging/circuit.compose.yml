@@ -12,6 +12,8 @@ services:
     ports: ["${JEV_STAGING_RUNNER_BIND:?private address required}:3001:3001"]
 
   worker:
+    # JEV_STAGING_SECRET_<REF> of the repositories' secretRefs: the names are not known here.
+    env_file: ["${JEV_STAGING_REPOSITORY_SECRETS_FILE:-/dev/null}"]
     environment:
       JEV_STAGING_DEPLOYER: "1"
       # Generic names collide on the shared dokploy-network ("postgres" may be another application's).
