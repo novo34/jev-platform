@@ -138,13 +138,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 (async () => {
   const socket = new WebSocket(await endpoint);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  const pending = new Map(); let id = 0, errors = 0, loaded = false, status = 0;
+  const pending = new Map(); let id = 0, errors = 0, loaded = false, statuses = new Map();
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id) { pending.get(message.id)?.(message); pending.delete(message.id); return; }
     if (message.method === "Runtime.exceptionThrown") errors++;
     if (message.method === "Page.loadEventFired") loaded = true;
-    if (message.method === "Network.responseReceived" && message.params.type === "Document") status = message.params.response.status;
+    if (message.method === "Network.responseReceived" && message.params.type === "Document") statuses.set(message.params.frameId, message.params.response.status);
   };
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     const call = ++id;
@@ -157,17 +157,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     for (const domain of ["Page", "Runtime", "Network"]) await send(domain + ".enable", {}, sessionId);
-    errors = 0; loaded = false; status = 0;
-    let found = false;
+    errors = 0; loaded = false; statuses = new Map();
+    let found = false, frame;
     // A page that never answers or blocks its own thread is a failure of the page, not of the browser.
     try {
-      await send("Page.navigate", { url: input.base + route.path }, sessionId);
+      // Only the page itself: an embedded frame has its own document and status.
+      frame = (await send("Page.navigate", { url: input.base + route.path }, sessionId)).frameId;
       for (const until = Date.now() + 15000; !loaded && Date.now() < until;) await sleep(100);
       await sleep(1000);
       const text = await send("Runtime.evaluate", { expression: "document.body ? document.body.innerText : ''", returnByValue: true }, sessionId);
       found = String(text.result.value).includes(route.bodyIncludes);
     } catch {}
-    routes.push({ status, loaded, found, errors });
+    routes.push({ status: statuses.get(frame) ?? 0, loaded, found, errors });
     await send("Target.closeTarget", { targetId });
   }
   process.stdout.write(JSON.stringify({ routes }));

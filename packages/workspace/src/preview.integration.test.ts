@@ -102,6 +102,15 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("preview (real daemon)", (
     expect(seen.checks.find((check) => check.type === "BROWSER")!.detail).toContain("1 page errors");
   }, 600_000);
 
+  it.skipIf(!browserImage)("judges the page itself, not a broken frame inside it", async () => {
+    const framed = repository((dir) => {
+      const app = join(dir, "src", "app.js");
+      writeFileSync(app, readFileSync(app, "utf8").replace("</body>", '<iframe src="/missing"></iframe></body>'));
+    });
+    const seen = await preview(framed, demo);
+    expect(results(seen.checks)).toMatchObject({ E2E: true, BROWSER: true });
+  }, 600_000);
+
   it("fails, and does not crash, on a failing migration and on an application that never answers", async () => {
     const migration = await preview(healthy, { ...demo, migrationCommand: "exit 3" });
     expect(migration.checks).toEqual([{ type: "DATABASE", ok: false, detail: "migrate failed: exit 3" }]);
