@@ -27,7 +27,7 @@ export const VERIFIER_LIMITS = Object.freeze({
 
 export interface VerifierJobDeps {
   pool: Pool;
-  plan: Pick<ExecutionPlanService, "loadVerifiableTask">;
+  plan: Pick<ExecutionPlanService, "loadVerifiableTask" | "lockVerificationBasis">;
   executor: Pick<WorkspaceExecutor, "withWorkspace">;
   gateway: Pick<ModelGateway, "execute">;
   control: VerificationControl;
@@ -237,6 +237,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        // The criteria can change after revalidate(): the ones judged must be the ones in force at commit.
+        if (await deps.plan.lockVerificationBasis(client, task) !== task.basis) throw new RunError("CRITERIA_CHANGED");
         await client.query("SELECT jev_lock_project_scope($1::uuid)", [task.projectId]);
         const current = (await client.query("SELECT status FROM tasks WHERE id = $1", [task.taskId])).rows[0];
         if (current?.status !== "VERIFYING") throw new RunError("TASK_NOT_VERIFYING");

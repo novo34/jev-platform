@@ -328,6 +328,24 @@ describe("verifier run", () => {
     expect((await verify(before)).run.verdict).toBe("PASSED");
   });
 
+  it("does not record a verdict when the criteria change after the last check", async () => {
+    const taskId = await scenario();
+    const queued = await runs.enqueue(actor, project, taskId);
+    const racing = {
+      loadVerifiableTask: plan.loadVerifiableTask.bind(plan),
+      lockVerificationBasis: async (...args: Parameters<typeof plan.lockVerificationBasis>) => {
+        const intents = new IntentAcceptanceService(admin);
+        const brief = (await intents.getLatestIntentBriefForOrder(org, args[1].orderId!))!;
+        const { document } = (await intents.getLatestAcceptanceContractForIntent(org, brief.id))!;
+        await intents.saveAcceptanceContract(org, { document: { ...document, acceptance_criteria: [{ criterion: "new one", verification: "unit test" }] } });
+        return plan.lockVerificationBasis(...args);
+      }
+    };
+    expect(await handler({ plan: racing })(await claim(queued.id), { signal: new AbortController().signal }))
+      .toMatchObject({ status: "FAILED", error: "CRITERIA_CHANGED" });
+    expect(await taskStatus(taskId)).toBe("VERIFYING");
+  });
+
   it("does not verify when CI turns red while the model answers", async () => {
     const taskId = await scenario();
     answer = async () => { ci = [{ name: "build-test", status: "completed", conclusion: "failure" }]; return verdicts(); };

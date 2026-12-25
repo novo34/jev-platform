@@ -893,6 +893,21 @@ export class ExecutionPlanService {
     );
   }
 
+  /**
+   * The basis in force, read under the locks every writer of intents, contracts and blueprints takes:
+   * it cannot change until this transaction ends. Call it before any row lock.
+   */
+  async lockVerificationBasis(client: Db, task: VerifiableTask): Promise<string | undefined> {
+    const scope = { taskId: task.taskId, organizationId: task.organizationId } as TaskScope;
+    if (!task.orderId) return undefined;
+    await lockOrderIntentVersions(client, task.orderId);
+    await lock(client, `jev:blueprint:${task.basis.split(":")[1]}`);
+    const brief = await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId, client);
+    const contract = brief && await this.intents.getLatestAcceptanceContractForIntent(task.organizationId, brief.id, client);
+    const blueprint = await this.latestBlueprint(client, scope);
+    return contract && blueprint ? `${contract.id}:${blueprint.blueprint_id}:${blueprint.revision}` : undefined;
+  }
+
   private async latestBlueprint(db: Db, task: TaskScope): Promise<ExecutionBlueprintDocument | undefined> {
     return (await db.query(
       `SELECT document FROM execution_blueprints WHERE task_id = $1 AND organization_id = $2
