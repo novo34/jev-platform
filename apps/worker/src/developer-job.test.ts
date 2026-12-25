@@ -932,6 +932,14 @@ describe("rework: the developer takes the task back", () => {
     expect(await runs.get(actor, project, queued.handoffId)).toMatchObject({ status: "FAILED", trace: { error: "BRANCH_MOVED" } });
     expect([prompts.length, published().length, docker.calls.length]).toEqual([0, 0, 0]);
     expect(head(taskId)).toBe(theirs);
+    // Between that check and the clone: nothing is installed or paid either.
+    branches.set(`feat/jev-${taskId}`, mine);
+    const raced = await runs.rework(actor, project, taskId, control());
+    await handler({ cloneToken: (p, r) => { branches.set(`feat/jev-${taskId}`, theirs); return github.cloneToken(p, r); } })(
+      await claim(raced.handoffId), { signal: signal() });
+    expect(await runs.get(actor, project, raced.handoffId)).toMatchObject({ status: "FAILED", trace: { error: "BRANCH_MOVED" } });
+    expect([prompts.length, published().length, docker.callsMatching(["exec"]).length]).toEqual([0, 0, 0]);
+    expect(head(taskId)).toBe(theirs);
   });
 
   it("queues one correction for a double click, and can be asked again after it fails without budget", async () => {

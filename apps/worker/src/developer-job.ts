@@ -200,6 +200,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         return { code, feedback: `${code}\n${detail}`.slice(-DEVELOPER_LIMITS.maxFeedbackChars) };
       };
       const work = async (workspace: Workspace) => {
+        // Pushed between the check and the clone: stop before installing or paying.
+        if (correction && workspace.baseSha !== correction.headSha) throw new RunError("BRANCH_MOVED");
         const manifest = await workspace.readFiles(["package.json"], { maxFiles: 1, maxFileBytes: 200_000, maxTotalBytes: 200_000 });
         let scripts: Record<string, unknown> = {};
         try { scripts = JSON.parse(manifest.files[0]!.content).scripts ?? {}; } catch { /* no usable manifest */ }
@@ -246,7 +248,6 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
         let baseSha: string;
         try {
           ({ baseSha } = await workspace.applyEdits(plan, policy));
-          if (correction && baseSha !== correction.headSha) throw new RunError("BRANCH_MOVED");
         } catch (error) {
           if (!(error instanceof WorkspaceError) || !["apply_failed", "diff_mismatch", "diff_too_large"].includes(error.code)) throw error;
           return retry(error.code, error.message);
