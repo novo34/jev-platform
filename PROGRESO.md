@@ -3,8 +3,8 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-014-1-plan-edicion`, desde `main` (`2d68992`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041, PLT-017 y PLT-042 (#67) están fusionadas.
-- Última actualización: 2026-12-24. Entorno: Claude Code en local (Windows).
+- Rama de trabajo: `feat/plt-018-notificaciones`, desde `main` (`8308023`); el head vigente se consulta en su PR. PLT-052, PLT-040, PLT-041, PLT-017 y PLT-042 (#67) están fusionadas.
+- Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
 
@@ -47,6 +47,43 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-018, bus de notificaciones (rama `feat/plt-018-notificaciones`, sobre `8308023`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora, en paralelo a PLT-014, que sigue siendo `next_task`. Se
+  leyeron FND-016, `foundation/notifications`, su esquema y el router de eventos en `0cca18a` (solo lectura).
+- Cambio: migración `0038_notification_events.sql` (la 0037 queda para otra PR): un trigger `AFTER`, sin
+  `SECURITY DEFINER` y con `search_path` fijo, crea el aviso en la misma transacción que el registro que lo
+  origina; columna `notifications.deployment_id` sin clave foránea y tabla `notification_reads` (lectura por
+  usuario). Si el aviso no puede escribirse, la operación falla entera en lugar de confirmarse sin él.
+  Deduplicación por `dedup_key`; títulos y cuerpos constantes, sin títulos de tarea, causas, errores ni texto
+  de proveedor. Sin relleno de eventos anteriores.
+- Eventos cubiertos: tarea `BLOCKED` (`TASK_BLOCKED`), salida fallida de `VERIFYING` hacia `RUNNING` o `FAILED`
+  (`VERIFICATION_FAILED`), `AWAITING_HUMAN` (`APPROVAL_REQUIRED`), despliegue de staging `READY`
+  (`STAGING_READY`) o `FAILED`, tarea `FAILED`, operación de GitHub `FAILED` o `UNKNOWN` y job con fallo final
+  (`CRITICAL_FAILURE`), y handoff rechazado por composición (`TASK_BLOCKED`). Los de presupuesto no cambian.
+- API (`apps/api/src/notifications.ts`): `GET /notifications` (`projectId`, `unread`, `limit`, `before`) y
+  `POST /notifications/:id/read`; las rutas por proyecto se conservan con la misma lógica. Cada aviso lleva
+  `severity` y `target` (`TASK`, `PROJECT` o `STAGING_REVIEW`, este con el id del despliegue). La lectura pasa
+  a ser por usuario y solo exige `project:read`; lo que no se puede ver responde 404 (antes 403 en las rutas
+  por proyecto); `CLIENT` sigue excluido con 403.
+- Sin productor hoy: fallo de publicación de un handoff o de un harness (no se ejecutan), y avisos de PLT-040,
+  PLT-014 o del interruptor de proveedor que no dejen un registro propio. Con registro pero sin aviso: pedidos
+  `BLOCKED` (lo cubren sus tareas), context packs `BLOCKED`, composiciones sin contrato de harness (solo
+  auditoría) y jobs sin proyecto, pedido ni tarea.
+- Permisos en los dos scripts de provisión (INSERT en `notification_reads`; hay que reprovisionar tras migrar),
+  inventario de triggers de `verify-db-topology.mjs` de 39 a 44 y teardown de `work-orders.test.ts`, que ahora
+  borra los avisos antes de las tareas.
+- Validaciones (local, Windows, PostgreSQL desechable): `vitest run src` en db 41/41, auth 5/5, projects 9/9,
+  model-gateway 236/236, work-orders 157 y 1 omitida, execution-plan 160 y 4 omitidas, control 181/181 (y
+  `node --test` 25/25), queue 6/6, workspace 78 y 9 omitidas, staging 121 y 1 omitida, api 110/110 y worker
+  55/55; `npm run typecheck`, `npm run build`, `smoke:restricted-runtime` (PostgreSQL 16 en contenedor propio,
+  37 migraciones) y `git diff --check` correctos.
+- No comprobado: CI, revisión independiente y Greptile, pruebas Docker de workspace, `test:github-browser`,
+  staging ni datos existentes. Al combinar la 0037 habrá que sumar sus triggers al inventario y unir la lista
+  de migraciones de `persistence.test.ts`; en una base ya migrada con 0038, la 0037 se aplicará después.
+- Higiene: sin dependencias, secretos, envío externo ni llamadas a proveedores; el contenedor de la prueba
+  restringida se eliminó; quedan las bases desechables `plt018_*`.
 
 PLT-014 pieza 1, plan de edición validado y su aplicación en el workspace (rama
 `feat/plt-014-1-plan-edicion`, sobre `2d68992`), 2026-12-24.
@@ -531,6 +568,9 @@ que no es URL ahora da `GITHUB_INVALID_CONFIGURATION` en vez de `TypeError`, y e
 valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedores.
 
 ## Siguiente paso exacto
+
+PLT-018: revisar el diff de `feat/plt-018-notificaciones`, publicarlo en una PR si se pide, comprobar el CI y
+la revisión de su SHA y combinarlo con la PR que trae la 0037. No cambia `next_task`.
 
 PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014: publicar en la [PR #69](https://github.com/novo34/jev-platform/pull/69) la corrección del hallazgo de Codex, comprobar el CI y la revisión de su SHA y fusionarla si procede; antes de desplegar, fijar los límites CHF por proyecto. La prueba real de los generadores con proveedor requiere autorización del operador por el gasto. Lo siguiente sobre PLT-052 se conserva a continuación.
 
