@@ -349,3 +349,38 @@ test("browser reviews a task: stale decision, required comment, disabled product
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser never shows a late response of another task", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const slow = "77777777-7777-4777-8777-777777777777", current = "88888888-8888-4888-8888-888888888888";
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const view = (id, title) => ({
+    task: { id, projectId: id, projectName: "Proyecto", title, status: "RUNNING", risk: "R1", criteria: [], objective: null },
+    repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, decisions: [],
+    report: { source: "VERIFIER_RUN", verdict: "REJECTED", commitSha: null, issuer: "modelo", issuedAt: null, reasons: ["CI_FAILED"],
+      criteria: [{ id: "AC1", criterion: "Suma bien", verdict: "NOT_SATISFIED", reason: "resta" }], evidence: [] },
+    actions: { approve: closed, requestChanges: closed, reject: closed, merge: closed }
+  });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === `/api/tasks/${slow}/review`) { await held; return route.fulfill({ json: view(slow, "Tarea lenta") }); }
+    if (pathname === `/api/tasks/${current}/review`) return route.fulfill({ json: view(current, "Tarea actual") });
+    return route.abort();
+  });
+  try {
+    await page.goto(`${origin}/#revision/${slow}`);
+    await page.getByText("Cargando revisión").waitFor();
+    await page.evaluate((id) => { location.hash = `revision/${id}`; }, current);
+    await page.getByRole("heading", { name: "Tarea actual" }).waitFor();
+    await page.getByText("No cumplido").waitFor();
+    const late = page.waitForResponse((response) => response.url().includes(slow));
+    release();
+    await (await late).finished();
+    await page.waitForTimeout(200);
+    assert.ok(await page.getByRole("heading", { name: "Tarea actual" }).isVisible());
+  } finally { await context.close(); }
+});

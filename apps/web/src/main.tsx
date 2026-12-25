@@ -377,7 +377,7 @@ function Shell({
 
       <div className="content">
         {settings ? <Settings session={session} />
-          : review ? <Review taskId={review} onExpired={onExpired} />
+          : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}
       </div>
     </main>
