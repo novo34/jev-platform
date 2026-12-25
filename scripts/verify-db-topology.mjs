@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 39,
+  assert(expected.size === 45,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [

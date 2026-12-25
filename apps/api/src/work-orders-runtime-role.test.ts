@@ -158,17 +158,19 @@ describe("work-order routes with the restricted runtime role", () => {
     await expect(call(10)).rejects.toMatchObject({ code: "ALL_PROVIDERS_FAILED" }); // release
     await expect(call(32_768)).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
     const notices = (await app.inject({ method: "GET", url: `/projects/${project}/notifications`, headers })).json().notifications;
-    expect(notices.map((n: { kind: string }) => n.kind).sort()).toEqual(["BUDGET_HARD_STOP", "BUDGET_WARNING"]);
+    // The blocked task of the previous test notified too (PLT-018, under this role).
+    expect(notices.map((n: { kind: string }) => n.kind).sort()).toEqual(["BUDGET_HARD_STOP", "BUDGET_WARNING", "TASK_BLOCKED"]);
     const read = await app.inject({ method: "POST", url: `/projects/${project}/notifications/${notices[0].id}/read`, headers });
     expect(read.statusCode).toBe(204);
     const budget = (await app.inject({ method: "GET", url: `/projects/${project}/budget`, headers })).json();
     expect(budget.periods.find((p: { period: string }) => p.period === "MONTH")).toMatchObject({ spentChf: 2, reservedChf: 0 });
-    for (const table of ["cost_events", "budget_reservations", "budget_releases", "budget_policies", "notifications"]) {
+    for (const table of ["cost_events", "budget_reservations", "budget_releases", "budget_policies", "notifications", "notification_reads"]) {
       await expect(runtime.query(`DELETE FROM ${table}`), table).rejects.toMatchObject({ code: "42501" });
     }
     for (const sql of [
       "UPDATE cost_events SET amount = 0", "UPDATE budget_reservations SET amount_chf = 0",
       "UPDATE budget_policies SET monthly_limit_chf = 1", "UPDATE notifications SET dedup_key = NULL",
+      "UPDATE notification_reads SET read_at = NOW()",
       "UPDATE tasks SET max_cost = 0", "TRUNCATE budget_reservations CASCADE"
     ]) {
       await expect(runtime.query(sql), sql).rejects.toMatchObject({ code: "42501" });

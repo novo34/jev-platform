@@ -101,6 +101,8 @@ afterAll(async () => {
   await pool.query("TRUNCATE TABLE deployments");
   // Owner-only disposable teardown; runtime cannot truncate immutable history.
   await pool.query("TRUNCATE TABLE task_state_history");
+  // Blocked and failed tasks left notices (PLT-018) that reference them.
+  await pool.query("DELETE FROM notifications WHERE organization_id = $1", [organizationId]);
   await pool.query(
     "DELETE FROM tasks WHERE project_id IN (SELECT id FROM projects WHERE organization_id = $1)",
     [organizationId]
