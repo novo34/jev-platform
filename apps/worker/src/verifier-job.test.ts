@@ -655,6 +655,18 @@ describe("signed technical verification", () => {
     expect(result).toMatchObject({ status: "SUCCEEDED", verdict: "PASSED" });
   });
 
+  it("signs with a failed staging deployment that no criterion requires, as the verifier passes it", async () => {
+    const { result } = await run({
+      ready: (signal) => client.ready(signal),
+      async sign(runId, signal) {
+        await admin.query(`UPDATE task_runs SET metadata = jsonb_set(metadata, '{evidence}', metadata->'evidence' || $2::jsonb) WHERE id=$1`,
+          [runId, JSON.stringify([{ id: "staging", type: "STAGING_DEPLOYMENT", origin: "staging", sha: prHead, result: "FAIL", reference: "x" }])]);
+        return client.sign(runId, signal);
+      }
+    });
+    expect(result).toMatchObject({ status: "SUCCEEDED", verdict: "PASSED" });
+  });
+
   it("is refused by staging integration with another trust root, another SHA or after it expires", async () => {
     const { taskId } = await run();
     const denied = { code: "GITHUB_FORBIDDEN" };

@@ -94,9 +94,11 @@ export async function signVerification(pool: Pool, config: SignerConfig, runId: 
       entry.evidence.every((cited) => !(cited as { check?: string }).check || passed((cited as { check: string }).check));
   })) refuse("CRITERIA_NOT_SATISFIED");
 
-  // Individual CI checks may be "skipped" or "neutral" (recorded FAIL); the "ci" record is their sum.
+  // A recorded FAIL that the verifier does not reject either: an individual CI check ("skipped" or "neutral"; the
+  // "ci" record is their sum) and a staging deployment nobody requires (a required one must PASS below).
+  const tolerated = (item: Evidence) => (item.type === "CI" && item.id !== "ci") || item.type === "STAGING_DEPLOYMENT";
   const required = requiredTypes(task.requiredEvidence, task.criteria.map((entry) => entry.verification));
-  if (evidence.some((item) => item.sha !== run.head_sha || (item.result !== "PASS" && !(item.type === "CI" && item.id !== "ci"))) ||
+  if (evidence.some((item) => item.sha !== run.head_sha || (item.result !== "PASS" && !tolerated(item))) ||
     ["CI", "TEST", ...required.keys()].some((type) => !evidence.some((item) => item.type === type && item.result === "PASS"))) {
     refuse("EVIDENCE_NOT_PASSED");
   }
