@@ -12,8 +12,10 @@ export interface DokployClientEvent {
 }
 
 export interface DokployClientOptions {
-  /** Instance URL; `/api/` is appended. Must be https (http only for loopback). */
+  /** Instance URL; `/api/` is appended. Must be https (http only for loopback and `containerHost`). */
   baseUrl: string;
+  /** The operator vouches that this exact host is a container on a network of this machine: http allowed. */
+  containerHost?: string;
   apiKey: string;
   timeoutMs?: number;
   fetchImpl?: FetchLike;
@@ -39,7 +41,7 @@ export class DokployClient {
       throw new DokployError("invalid_response", "dokploy_base_url_invalid");
     }
     // The key travels in a header: never send it over clear text off-host.
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && (LOOPBACK.has(url.hostname) || url.hostname === options.containerHost))) {
       throw new DokployError("invalid_response", "dokploy_base_url_must_be_https");
     }
     if (url.username || url.password) throw new DokployError("invalid_response", "dokploy_base_url_must_not_embed_credentials");

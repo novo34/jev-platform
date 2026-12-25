@@ -118,6 +118,21 @@ jobs:
           JEV_STAGING_GITHUB_CALLBACK_URL=https://jev.iare.io/api/integrations/github/callback \
           JEV_STAGING_GITHUB_PRIVATE_KEY_FILE=/dev/null \
           docker compose -f docker-compose.staging.yml -f deploy/staging/github-app.compose.yml config --quiet
+          # The opt-in circuit overlay: every port it opens is bound to the private address, and repository
+          # secrets reach only the worker.
+          echo 'JEV_STAGING_SECRET_DEMO=placeholder' > /tmp/repository-secrets.env
+          JEV_STAGING_REPOSITORY_SECRETS_FILE=/tmp/repository-secrets.env \
+          JEV_STAGING_GITHUB_APP_ID=123 JEV_STAGING_GITHUB_APP_SLUG=jev-ci JEV_STAGING_GITHUB_CLIENT_ID=ci-client \
+          JEV_STAGING_GITHUB_CLIENT_SECRET=placeholder JEV_STAGING_GITHUB_PRIVATE_KEY_FILE=/dev/null \
+          JEV_STAGING_GITHUB_CALLBACK_URL=https://jev.iare.io/api/integrations/github/callback \
+          JEV_STAGING_RUNNER_BIND=100.64.0.1 JEV_STAGING_RUNNER_SECRET=placeholder JEV_STAGING_SIGNER_SECRET=placeholder \
+          JEV_STAGING_SIGNING_KEY_FILE=/dev/null JEV_STAGING_SIGNING_KEY_ID=k JEV_STAGING_SIGNING_ISSUER=i \
+          JEV_STAGING_DOKPLOY_URL=http://dokploy:3000 JEV_STAGING_DOKPLOY_API_KEY=placeholder \
+          JEV_STAGING_BASE_DOMAIN=example.com JEV_STAGING_DOKPLOY_ENVIRONMENT_ID=e JEV_STAGING_REPOSITORIES_JSON='{"o/r":{}}' \
+          docker compose -f docker-compose.staging.yml -f deploy/staging/github-app.compose.yml \
+            -f deploy/staging/circuit.compose.yml config --format json \
+            | jq -e '([.services[].ports // [] | .[].host_ip] | length == 3 and all(. == "100.64.0.1"))
+                and ([.services | to_entries[] | select(.value.environment.JEV_STAGING_SECRET_DEMO) | .key] == ["worker"])'
           if docker compose -f docker-compose.staging.yml config --format json | jq -e '[.services | to_entries[] | select(.value.ports != null)] | length == 0' >/dev/null; then
             echo 'No public host ports in staging compose'
           else

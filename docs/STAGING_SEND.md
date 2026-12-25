@@ -42,7 +42,8 @@ tiene otros trabajos, pero nunca un runner de desarrollo o verificación ni el f
 | Variable | Valor |
 |---|---|
 | `JEV_STAGING_DEPLOYER` | `1` |
-| `JEV_STAGING_DOKPLOY_URL` | URL de Dokploy; `https` (`http` solo en loopback) |
+| `JEV_STAGING_DOKPLOY_URL` | URL de Dokploy; `https` (`http` solo en loopback o con la variable siguiente) |
+| `JEV_STAGING_DOKPLOY_CONTAINER_HOST` | opcional: nombre exacto del contenedor de Dokploy en esta misma máquina (`dokploy`) al que se permite `http` |
 | `JEV_STAGING_DOKPLOY_API_KEY_FILE` o `JEV_STAGING_DOKPLOY_API_KEY` | clave de API |
 | `JEV_STAGING_BASE_DOMAIN` | las URL son `https://<slug>.staging.<dominio>` |
 | `JEV_STAGING_DOKPLOY_ENVIRONMENT_ID` | environment de Dokploy |
@@ -53,5 +54,5 @@ Campos por repositorio (se rechaza cualquier otro, incluido `secretValues`): `do
 `migrationCommand`, `seedCommand`, `healthPath`, `e2eRoutes`, `appPort`, `appImage`, `extraEnv`, `productionMarkers`.
 
 En la base, el repositorio necesita `staging_branch`, `staging_url` y `staging_database_enabled`. El worker necesita
-salida de red hacia Dokploy y hacia la URL de staging; en `docker-compose.staging.yml` hoy solo está en la red interna
-`database` y ese fichero no pasa estas variables (ni las de GitHub a la API).
+salida de red hacia Dokploy y hacia la URL de staging. En el staging de JEV lo configura
+`deploy/staging/circuit.compose.yml` ([guía](../deploy/staging/README.md#verified-circuit-optional)).

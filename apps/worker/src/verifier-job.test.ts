@@ -881,6 +881,8 @@ describe("signed technical verification", () => {
       await expect(load({ JEV_VERIFICATION_SIGNING_KEY_FILE: "x" })).rejects.toThrow(/signer process/);
       await expect(load({ JEV_STAGING_DOKPLOY_API_KEY: "" })).rejects.toThrow(/missing JEV_STAGING_DOKPLOY_API_KEY/);
       await expect(load({ JEV_STAGING_DOKPLOY_URL: "http://dokploy.example" })).rejects.toThrow(/https/);
+      await expect(load({ JEV_STAGING_DOKPLOY_URL: "http://dokploy:3000" })).rejects.toThrow(/https/);
+      await expect(load({ JEV_STAGING_DOKPLOY_URL: "http://dokploy:3000", JEV_STAGING_DOKPLOY_CONTAINER_HOST: "dokploy" })).resolves.toBeDefined();
       for (const bad of [{ "a/b": { secretValues: {} } }, { "a/b": { appPort: "3000" } }, { "a/b": { secretRefs: ["SMTP"] } }, {}]) {
         expect(() => parseStagingRepositories(JSON.stringify(bad), {})).toThrow(/JEV_STAGING_REPOSITORIES_JSON/);
       }
