@@ -161,7 +161,7 @@ export function registerExecutionPlanRoutes(
         await authorizeProject(pool, actor, request.params.projectId!, "project:write");
         // Without a runner nothing would close the run, and the handoff would be used up.
         if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
-        return reply.code(202).send({ run: await runs.enqueue(actor, request.params.projectId!, request.params.handoffId!) });
+        return reply.code(202).send({ run: await runs.enqueue(actor, request.params.projectId!, request.params.handoffId!, request.id) });
       } catch (error) {
         return fail(reply, error);
       }
@@ -179,7 +179,7 @@ export function registerExecutionPlanRoutes(
         const actor = await requireAuthenticatedUser(pool, request);
         await authorizeProject(pool, actor, request.params.projectId!, "project:write");
         if (!verifierControl) return reply.code(503).send({ error: "VERIFIER_RUNNER_DISABLED" });
-        return reply.code(202).send({ run: await verifications.enqueue(actor, request.params.projectId!, request.params.taskId!) });
+        return reply.code(202).send({ run: await verifications.enqueue(actor, request.params.projectId!, request.params.taskId!, request.id) });
       } catch (error) {
         return fail(reply, error);
       }

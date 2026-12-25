@@ -130,7 +130,9 @@ export class WorkspaceExecutor {
     this.newId = options.idGenerator ?? (() => randomUUID().replace(/-/g, "").slice(0, 16));
     // Default: warnings (e.g. failed cleanup) reach stderr, sanitized; info stays silent.
     this.log = options.logger ?? ((event) => {
-      if (event.level === "warn") console.warn(sanitizeOutput(`[workspace${event.workspaceId ? ` ${event.workspaceId}` : ""}] ${event.message}`));
+      if (event.level === "warn") console.warn(JSON.stringify({
+        level: "warn", component: "workspace", workspaceId: event.workspaceId, message: sanitizeOutput(event.message)
+      }));
     });
     this.baseUrl = options.cloneBaseUrl ?? "https://github.com";
     if (!/^https:\/\/[A-Za-z0-9.-]+$/.test(this.baseUrl)) throw new WorkspaceError("invalid_spec", "invalid clone base URL");

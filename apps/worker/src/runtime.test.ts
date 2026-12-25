@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import { QueueService } from "@jev/queue";
+import { buildWorkerHealthServer } from "./app.js";
 import { WorkerRuntime } from "./runtime.js";
 
 const pool = createDatabasePool();
@@ -239,5 +240,28 @@ describe("WorkerRuntime", () => {
       expect(row.status).toBe("QUEUED");
       await rt.stop();
     });
+  });
+});
+
+describe("job logs (PLT-031)", () => {
+  it("names the job and never prints its payload, result or error text", async () => {
+    const lines: string[] = [];
+    const logQueue = `log-queue-${randomUUID()}`;
+    const logged = new WorkerRuntime(queue, {
+      workerId: `log-worker-${randomUUID()}`, queue: logQueue, pollIntervalMs: 60_000,
+      log: buildWorkerHealthServer({ write: (line) => { lines.push(line); } }).log,
+      handlers: { LEAKY: async () => { throw new Error("secret-output of the command"); } }
+    });
+    await logged.start();
+    const correlationId = `worker-test-${randomUUID()}`;
+    const job = await queue.enqueue({ queue: logQueue, jobType: "LEAKY", correlationId, payload: { prompt: "secret-prompt" }, maxAttempts: 1 });
+    try {
+      expect(await logged.pollOnce()).toBe(true);
+    } finally {
+      await logged.stop();
+    }
+    expect(lines.map((line) => JSON.parse(line)).find((line) => line.msg === "job failed"))
+      .toMatchObject({ jobId: job.id, correlationId, jobType: "LEAKY", status: "FAILED", err: { message: "[redacted]" } });
+    expect(lines.join("")).not.toContain("secret-");
   });
 });

@@ -88,7 +88,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
     } | undefined;
     if (!claimed) return { status: "SKIPPED" };
     const head = claimed.head_sha;
-    const correlationId = `verifier-run:${runId}`;
+    const correlationId = job.correlationId;
     const trace: Record<string, unknown> & { reasons: string[]; evidence: Evidence[] } = { reasons: [], evidence: [] };
     let basis: string | undefined;
 
@@ -97,7 +97,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
          target_type, target_id, result, provider, model, evidence)
        SELECT p.organization_id, p.id, t.id, 'AGENT', 'verifier', $2, 'task_run', $3, $4, $5, $6, $7::jsonb
          FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = $1`,
-      [claimed.task_id, action, runId, result, deps.target.provider, deps.target.model, toJsonb({ headSha: head, ...evidence })]
+      [claimed.task_id, action, runId, result, deps.target.provider, deps.target.model, toJsonb({ headSha: head, correlationId, ...evidence })]
     );
 
     /** Everything the verdict rests on, read again. Any change ends the run without a verdict. */
@@ -259,6 +259,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       } finally {
         client.release();
       }
+      context.log?.info({ runId, status: "SUCCEEDED", verdict }, "verification finished");
       return { runId, status: "SUCCEEDED", verdict };
     };
 
@@ -266,7 +267,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       return await conclude(await verify());
     } catch (error) {
       const code = context.signal.aborted ? "cancelled" : codeOf(error);
-      if (code === "internal_error") console.error(JSON.stringify({ level: "error", runId, message: "verification failed unexpectedly" }));
+      if (code === "internal_error") context.log?.error({ err: error, runId }, "verification failed unexpectedly");
       const paid = (await pool.query("SELECT 1 FROM budget_reservations WHERE task_id = $1 AND request_id = $2 LIMIT 1",
         [claimed.task_id, runId])).rowCount;
       // No verdict: the task stays where it is. Without a model call the head can be queued again.
@@ -278,6 +279,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
         [runId, status, toJsonb(trace)]
       );
       await audit(pool, "verification.finished", "FAILED", { error: code });
+      context.log?.info({ runId, status, errorCode: code }, "verification finished");
       return { runId, status, error: code };
     }
   };

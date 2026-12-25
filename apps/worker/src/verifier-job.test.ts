@@ -220,6 +220,18 @@ afterAll(async () => {
 });
 
 describe("verifier run", () => {
+  it("reads GitHub under the request's correlation id, from the queueing to the verdict (PLT-031)", async () => {
+    const taskId = await scenario();
+    const requestId = randomUUID();
+    const queued = await runs.enqueue(actor, project, taskId, requestId);
+    expect((await execute(queued.id)).verdict).toBe("PASSED");
+    const rows = (await admin.query(
+      "SELECT actor_type, action FROM audit_events WHERE evidence->>'correlationId'=$1", [requestId]
+    )).rows.map((row) => `${row.actor_type} ${row.action}`);
+    expect(rows).toEqual(expect.arrayContaining(
+      ["USER GITHUB_READ_PR", "USER GITHUB_READ_CHECKS", "AGENT verification.started", "AGENT verification.finished"]));
+  });
+
   it("passes only with every criterion proven, records evidence and cost and approves nothing", async () => {
     const taskId = await scenario();
     const { result, run, reasons } = await verify(taskId);

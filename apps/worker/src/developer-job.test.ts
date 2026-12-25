@@ -16,6 +16,7 @@ import {
 import { QueueService, type QueueJob } from "@jev/queue";
 import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
+import { buildWorkerHealthServer } from "./app.js";
 import { createDeveloperRunHandler } from "./developer-job.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
 import { WorkerRuntime } from "./runtime.js";
@@ -351,6 +352,41 @@ describe("developer run", () => {
     expect((await runs.get(actor, project, handoffId)).status).toBe("SUCCEEDED");
     // Leave no orphan of the cancelled or recovered jobs for later tests to count.
     await closeOrphanedDeveloperRuns(runtime);
+  });
+
+  it("carries the request id to the job, the run, the GitHub control records and the logs (PLT-031)", async () => {
+    const { handoffId, taskId } = await scenario();
+    const requestId = randomUUID();
+    await admin.query("UPDATE jobs SET status='CANCELLED' WHERE queue='developer' AND status='QUEUED'");
+    const queued = await runs.enqueue(actor, project, handoffId, requestId);
+    const lines: string[] = [];
+    const runner = new WorkerRuntime(new QueueService(runtime), {
+      workerId: `runner-${randomUUID()}`, queue: "developer", pollIntervalMs: 60_000,
+      log: buildWorkerHealthServer({ write: (line) => { lines.push(line); } }).log,
+      handlers: { DEVELOPER_RUN: handler() }
+    });
+    await runner.start();
+    try {
+      expect(await runner.pollOnce()).toBe(true);
+    } finally {
+      await runner.stop();
+    }
+    expect((await runs.get(actor, project, handoffId)).status).toBe("SUCCEEDED");
+    expect((await one("SELECT correlation_id FROM task_runs WHERE id=$1", [queued.id])).correlation_id).toBe(requestId);
+    const actions = (await admin.query(
+      "SELECT action FROM audit_events WHERE evidence->>'correlationId'=$1 ORDER BY action", [requestId]
+    )).rows.map((row) => row.action);
+    expect(actions).toEqual(expect.arrayContaining(
+      ["GITHUB_CREATE_BRANCH", "GITHUB_COMMIT_FILES", "GITHUB_CREATE_PR", "developer_run.started", "developer_run.finished"]));
+    const logged = lines.map((line) => JSON.parse(line));
+    const job = (await one("SELECT id FROM jobs WHERE correlation_id=$1", [requestId])).id;
+    for (const msg of ["job started", "developer run attempt", "developer run finished", "job finished"]) {
+      expect(logged.find((line) => line.msg === msg), msg)
+        .toMatchObject({ requestId, correlationId: requestId, jobId: job, taskId, projectId: project });
+    }
+    for (const hidden of [PROVIDER_KEY, INSTALL_TOKEN, "make sum add", "export const sum", email]) {
+      expect(lines.join("")).not.toContain(hidden);
+    }
   });
 
   it("feeds a failing test back and publishes only the corrected plan", async () => {

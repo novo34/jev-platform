@@ -1,6 +1,9 @@
-import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
+import { STATUS_CODES } from "node:http";
+import Fastify, { type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { createHealthStatus } from "@jev/shared";
+import { asUuid, createHealthStatus, LOG_OPTIONS } from "@jev/shared";
+import { registerMetricsRoutes } from "./metrics.js";
 import { registerAuthRoutes } from "./auth.js";
 import { registerAuditRoutes } from "./audit.js";
 import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./password-recovery.js";
@@ -31,13 +34,57 @@ interface BuildApiOptions {
   developerRunner?: boolean;
   /** PLT-015: lets the API queue verifications. Off by default. */
   verifierRunner?: boolean;
+  /** Where the JSON log lines go (tests). Default: stdout. */
+  logStream?: { write(line: string): void };
+}
+
+/** Project and task named by the request, only when they are well-formed ids. */
+function requestScope(request: FastifyRequest): Record<string, string> {
+  const body = request.body as { payload?: unknown } | undefined;
+  const sources = [request.params, request.query, body, body?.payload] as Array<Record<string, unknown> | null | undefined>;
+  const scope: Record<string, string> = {};
+  for (const key of ["projectId", "taskId"]) {
+    const value = sources.map((source) => asUuid(source?.[key])).find(Boolean);
+    if (value) scope[key] = value;
+  }
+  return scope;
 }
 
 export function buildApi(options: BuildApiOptions = {}) {
-  const app = Fastify({ logger: {
-    redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"],
-    serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?")[0] }) }
-  } });
+  const app = Fastify({
+    logger: {
+      ...LOG_OPTIONS,
+      redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"],
+      serializers: {
+        ...LOG_OPTIONS.serializers,
+        req: (request) => ({ method: request.method, url: request.url?.split("?")[0] })
+      },
+      ...(options.logStream ? { stream: options.logStream } : {})
+    },
+    // The request id is also the correlation id of the jobs and runs the request creates.
+    requestIdHeader: false,
+    genReqId: (raw) => asUuid(raw.headers["x-request-id"]) ?? randomUUID(),
+    childLoggerFactory: (logger, { reqId }, loggerOptions) =>
+      logger.child({ requestId: reqId, correlationId: reqId }, loggerOptions)
+  });
+
+  app.addHook("onRequest", async (request, reply) => {
+    reply.header("x-request-id", request.id);
+  });
+  app.addHook("preHandler", async (request, reply) => {
+    request.log = reply.log = request.log.child(requestScope(request));
+  });
+  // Fastify's defaults log the error message and, for a 404, the URL with its query string.
+  // The responses keep the default shape.
+  app.setErrorHandler((error: Error & { statusCode?: number; code?: string; headers?: Record<string, string> }, request, reply) => {
+    const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
+    request.log[status >= 500 ? "error" : "info"]({ err: error }, "request failed");
+    if (error.headers) reply.headers(error.headers);
+    return reply.code(status).send({ statusCode: status, code: error.code, error: STATUS_CODES[status], message: error.message });
+  });
+  app.setNotFoundHandler((request, reply) => reply.code(404).send({
+    statusCode: 404, error: "Not Found", message: `Route ${request.method}:${request.url.split("?")[0]} not found`
+  }));
 
   app.get("/health", async () => createHealthStatus("api"));
 
@@ -53,6 +100,7 @@ export function buildApi(options: BuildApiOptions = {}) {
   }
 
   if (options.pool) {
+    registerMetricsRoutes(app, options.pool);
     registerAuthRoutes(app, options.pool);
     registerAuditRoutes(app, options.pool);
     registerPasswordRecovery(app, options.pool, options.passwordRecovery);

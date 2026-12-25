@@ -148,7 +148,9 @@ export class VerificationRunService {
   ) {}
 
   /** Queues the verification of the current pull request head. The caller authorized project:write. */
-  async enqueue(actor: AuthenticatedUser, projectId: string, taskId: string): Promise<VerificationRun> {
+  async enqueue(
+    actor: AuthenticatedUser, projectId: string, taskId: string, requestId?: string
+  ): Promise<VerificationRun> {
     await this.assertInProject(actor, projectId, taskId);
     const task = await this.plan.loadVerifiableTask(projectId, taskId);
     if (!(await loadRunActor(this.pool, projectId, actor.id, actor.sessionId))) {
@@ -157,7 +159,7 @@ export class VerificationRunService {
     if (!this.control) throw new ExecutionPlanServiceError("PULL_REQUEST_UNAVAILABLE");
     const runId = randomUUID();
     const jobId = randomUUID();
-    const correlationId = `verifier-run:${runId}`;
+    const correlationId = requestId ?? `verifier-run:${runId}`;
     const pr = await readPullRequestHead(this.pool, this.control, actor, task, correlationId);
     // Queueing now would spend the head's only verification on an unfinished CI.
     if ((await readCi(this.control, actor, task, correlationId, pr.headSha)).result === "PENDING") {
@@ -174,8 +176,9 @@ export class VerificationRunService {
       );
       await client.query(
         `INSERT INTO jobs (id, queue, job_type, payload, idempotency_key, max_attempts, correlation_id, project_id, order_id, task_id)
-         VALUES ($1, $2, $3, $4::jsonb, $5, 1, $5, $6, $7, $8)`,
-        [jobId, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, JSON.stringify({ verificationId: runId }), correlationId,
+         VALUES ($1, $2, $3, $4::jsonb, $5, 1, $6, $7, $8, $9)`,
+        [jobId, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, JSON.stringify({ verificationId: runId }), `verifier-run:${runId}`,
+          correlationId,
           projectId, task.orderId, taskId]
       );
       await client.query(
@@ -183,7 +186,7 @@ export class VerificationRunService {
            target_type, target_id, result, evidence)
          VALUES ($1, $2, $3, 'USER', $4, 'verification.queued', 'task_run', $5, 'SUCCESS', $6::jsonb)`,
         [task.organizationId, projectId, taskId, actor.id, runId,
-          JSON.stringify({ headSha: pr.headSha, pullRequest: pr.number, jobId })]
+          JSON.stringify({ headSha: pr.headSha, pullRequest: pr.number, jobId, correlationId })]
       );
       await client.query("COMMIT");
     } catch (error) {

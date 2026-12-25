@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-032-secretos`, desde `main` (`2862ed4`, con PLT-021 ya fusionada en la PR #75); el head vigente se consulta en su PR.
+- Rama de trabajo: `feat/plt-031-observabilidad`, desde `main` (`8d01e92`, con PLT-032 ya fusionada en la PR #76); el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,52 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-014 y PLT-015, prueba real con proveedor y GitHub (código de `8d01e92`, sin cambios), 2026-12-25.
+
+- Autorizada por el operador en el chat: `novo34/jev-staging-demo`, tope de 5 CHF, sin fusionar nada. Ejecución local con
+  PostgreSQL temporal, workspace en Docker real, rol `jev_runtime`, `anthropic/claude-sonnet-5-6` y `max_retries=0`.
+- Desarrollador: de un handoff R1 a la [PR 1](https://github.com/novo34/jev-staging-demo/pull/1) al primer intento, con
+  `npm test` en verde en el workspace; 1 llamada, 0,028316 CHF.
+- Verificador sobre la PR 1: `PASSED`, 4 de 4 criterios; 0,011946 CHF.
+- Verificador sobre la [PR 2](https://github.com/novo34/jev-staging-demo/pull/2), incompleta a propósito (total fijo, con CI y
+  pruebas en verde): `REJECTED` por AC1, AC2 y CC1; 0,010364 CHF. Total: 0,050626 CHF, sin reservas pendientes.
+- Sembrado por SQL: organización, usuario, identidad e instalación de GitHub, tareas y sus transiciones. En la PR 2 también
+  el `task_runs` del handoff, porque la preparó una persona; su rama, commit y PR salen de la operación controlada.
+- Validaciones: ensayo previo completo con proveedor y GitHub simulados; CI de ambas PR en verde.
+- No comprobado: reintentos con el modelo real, tareas mayores, otros proveedores, caché de prompts (apagada), los runners
+  en un servidor y la evidencia de API, base de datos, navegador y E2E, que sigue sin productor (criterio 2 de PLT-015).
+- Hallazgo: `packages/execution-plan/src/verification-runs.ts` encola con el CI aún sin crear (`ABSENT`) y gasta la única
+  verificación de ese SHA; pendiente de corregir.
+- Higiene: base, contenedores y claves temporales borrados. Las dos PR y sus ramas quedan abiertas como evidencia.
+- Reanudación: cerrar PLT-014 en Foundation; PLT-015 sigue abierta por su criterio 2.
+
+PLT-031, observabilidad y métricas operativas (rama `feat/plt-031-observabilidad`, sobre `8d01e92`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Se leyeron en Foundation (solo lectura, `548cd12`)
+  la entrada de PLT-031 (tres criterios) y la skill `40-observability-logging`. Sin migración, permisos ni dependencias nuevas.
+- Ya estaba: pino en API y salud del worker sin cabeceras sensibles ni query en la línea de petición, `correlation_id`
+  en jobs y runs, auditoría de control con el id de petición y métricas de caché.
+- Identificadores: `requestId` es un UUID (se acepta `X-Request-Id` solo si es un UUID; se devuelve en la respuesta) y es
+  el `correlationId` de la petición, de su job y run de desarrollo o verificación, de las llamadas de control a GitHub y
+  de su auditoría. Las claves de idempotencia no cambian.
+- Logs: la API añade `projectId` y `taskId` válidos; el worker registra inicio, fin, fallo y recuperación de jobs y los
+  agentes sus intentos y resultado, con `jobId`. Los errores salen sin texto libre (tipo, código y pila) y el 404 sin query.
+  En estos registros `requestId` es el de la petición HTTP; en las alertas del Model Gateway sigue siendo el de la llamada
+  al modelo (handoff o run).
+- Métricas: `GET /metrics?windowHours=1..720` (24 por defecto), solo ADMIN y por organización. Latencia (p50 y p95 de las
+  últimas 500 peticiones; media y máximo por ruta plantilla) y errores en memoria del proceso desde su arranque; cola,
+  jobs, runs, coste y llamadas a modelos calculados en SQL, hasta 100 filas por lista. JSON, sin formato Prometheus.
+- Pruebas locales (PostgreSQL en 55432, un archivo cada vez): api 146/146, worker 130 (2 omitidas), execution-plan 160
+  (4 omitidas), workspace 83 (10 de Docker omitidas), build, typecheck, `check-secrets` y `git diff --check`.
+- No comprobado: CI, Greptile, revisión independiente, staging, el smoke del rol restringido, proveedores y GitHub reales,
+  Docker real y las suites de los paquetes sin cambios.
+- Limitaciones: las peticiones sin sesión válida (401, login, 404) solo están en los logs; las métricas de la API se
+  pierden al reiniciar y son de una sola instancia; los jobs sin proyecto no se cuentan; `jobs` y `task_runs` no tienen
+  índice para estas consultas; los fallos de arranque previos al servidor salen sin formato JSON; la creación de órdenes
+  no guarda el id de petición en su auditoría.
+- Higiene: sin archivos temporales en el repositorio.
+- Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA.
 
 PLT-032, gestión de secretos (rama `feat/plt-032-secretos`, sobre `2862ed4`), 2026-12-25.
 
@@ -742,7 +788,9 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-032: revisión independiente, abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
+PLT-031: revisión independiente, abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
+
+PLT-032 está fusionada en `main` (`8d01e92`, PR #76); al desplegarla, seguir lo indicado en su registro de sesión.
 
 PLT-015 (`a08b5ce`) y PLT-030 (`1066448`) están fusionadas. Fijar límites CHF antes de activar cualquiera de los dos runners, cuya prueba real requiere autorización del operador por el gasto. La prueba real de los generadores con proveedor también. Lo siguiente sobre PLT-052 se conserva a continuación.
 

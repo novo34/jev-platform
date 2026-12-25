@@ -129,7 +129,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
        SELECT p.organization_id, p.id, t.id, 'AGENT', 'developer', $2, 'task_run', $3, $4, $5, $6, $7::jsonb
          FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = $1`,
       [claimed.task_id, action, runId, result, deps.target.provider, deps.target.model,
-        JSON.stringify({ handoffId, ...evidence })]
+        JSON.stringify({ handoffId, correlationId: job.correlationId, ...evidence })]
     );
 
     /** Everything that authorizes the run, read again. Losing any of it stops without a retry. */
@@ -163,7 +163,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       const { run, actor } = await revalidate();
       const result = await deps.control.execute<T>(
         { action, commandId: `developer-run:${runId}:${step}`, projectId: run.projectId, targetId: run.repositoryId, payload },
-        { actor, correlationId: `developer-run:${runId}` }
+        { actor, correlationId: job.correlationId }
       );
       return result.data;
     };
@@ -272,6 +272,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       let last: { code: string; feedback: string } | undefined;
       for (let n = 1; n <= 1 + Math.max(0, retries) && !green; n++) {
         const outcome = await attempt(n, last?.feedback);
+        context.log?.info({ runId, attempt: n, outcome: "plan" in outcome ? "passed" : outcome.code }, "developer run attempt");
         await audit("developer_run.attempt", "plan" in outcome ? "SUCCESS" : "FAILED",
           { attempt: n, outcome: "plan" in outcome ? "passed" : outcome.code });
         if ("plan" in outcome) green = outcome;
@@ -326,7 +327,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       const code = context.signal.aborted ? "cancelled" : codeOf(error);
       status = code === "cancelled" || code === "aborted" ? "CANCELLED" : "FAILED";
       trace.error = code;
-      if (code === "internal_error") console.error(JSON.stringify({ level: "error", runId, message: "developer run failed unexpectedly" }));
+      if (code === "internal_error") context.log?.error({ err: error, runId }, "developer run failed unexpectedly");
     }
     if (scope) trace.cost = await developerRunCost(pool, scope.projectId, scope.taskId, handoffId);
     await pool.query(
@@ -337,6 +338,7 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       status, error: trace.error ?? null, actions: trace.actions, attempts: trace.attempts.length,
       commitSha: trace.commitSha ?? null, pullRequest: trace.pullRequest ?? null, cost: trace.cost ?? null
     });
+    context.log?.info({ runId, status, errorCode: trace.error, actions: trace.actions }, "developer run finished");
     return { runId, status, ...(trace.error ? { error: trace.error } : {}) };
   };
 }

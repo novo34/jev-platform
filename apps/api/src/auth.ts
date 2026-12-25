@@ -58,7 +58,16 @@ export async function requireAuthenticatedUser(
   pool: Pool,
   request: FastifyRequest
 ) {
-  return authenticateToken(pool, requestSessionToken(request));
+  const user = await authenticateToken(pool, requestSessionToken(request));
+  request.organizationId = user.organizationId;
+  return user;
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Set once the session is verified; the metrics are kept per organization. */
+    organizationId?: string;
+  }
 }
 
 const loginBuckets = new Map<string, { count: number; resetAt: number }>();
