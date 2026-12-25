@@ -10,3 +10,4 @@ export * from "./capabilities.js";
 export * from "./edit-plan.js";
 export * from "./service.js";
 export * from "./developer-runs.js";
+export * from "./verification-runs.js";

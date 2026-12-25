@@ -268,7 +268,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0034_project_budgets.sql",
       "0035_capability_composition.sql",
       "0036_github_commit_files_action.sql",
-      "0037_developer_runs.sql"
+      "0037_developer_runs.sql",
+      "0039_verification_runs.sql"
     ]);
   });
 });

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { validateEditPlan, type EditPlan, type EditPolicy, type FileEdit } from "@jev/execution-plan";
 import type { DockerCli, DockerRunResult } from "./docker-cli.js";
-import { APPLY_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, READ_SCRIPT, parseDiffOutput } from "./edits.js";
+import {
+  APPLY_SCRIPT, COMMIT_DIFF_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, READ_SCRIPT, parseCommitDiff, parseDiffOutput, type DiffEntry
+} from "./edits.js";
 import {
   BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
@@ -28,6 +30,8 @@ export interface WorkspaceSpec {
   repoFullName: string;
   /** Assigned task branch (feat|fix|chore/...). Never main/master. */
   branch: string;
+  /** Clones with history and pins the merge base with this branch, for `commitDiff()`. */
+  baseBranch?: string;
   /** Short-lived installation token. Sent only through the stdin of the clone helper. */
   token: string;
   signal?: AbortSignal;
@@ -95,6 +99,7 @@ export const CLONE_SCRIPT = [
   "git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo \"password=$JEV_GIT_TOKEN\"; }; f' \"$@\"",
   // Printed before any repository code runs: later diffs are pinned to this commit.
   `git -C ${WORKSPACE_DIR} rev-parse HEAD`,
+  `[ -z "\${JEV_BASE_BRANCH:-}" ] || git -C ${WORKSPACE_DIR} merge-base HEAD "refs/remotes/origin/$JEV_BASE_BRANCH"`,
   // Trusted copy for the diff: nothing that runs later can reach this volume.
   `cp -r ${WORKSPACE_DIR}/.git/objects ${BASE_DIR}/objects`,
   `chown -R ${CONTAINER_USER} ${WORKSPACE_DIR}`
@@ -138,6 +143,9 @@ export class WorkspaceExecutor {
     if (!isTaskBranch(spec.branch)) throw new WorkspaceError("invalid_branch", "branch is not an allowed task branch");
     if (typeof spec.token !== "string" || !spec.token || spec.token.length > 1024 || /[\r\n\0]/.test(spec.token)) {
       throw new WorkspaceError("invalid_spec", "invalid token");
+    }
+    if (spec.baseBranch !== undefined && !/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/.test(spec.baseBranch)) {
+      throw new WorkspaceError("invalid_spec", "invalid base branch");
     }
     const id = this.newId();
     if (!SAFE_NAME.test(id)) throw new WorkspaceError("invalid_spec", "invalid workspace id");
@@ -221,18 +229,21 @@ export class WorkspaceExecutor {
       "run", "--rm", "-i", "--name", ws.cloneName, ...labels,
       "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
       "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", TMPFS_SPEC,
-      ...limitFlags, "-e", "HOME=/tmp",
+      ...limitFlags, "-e", "HOME=/tmp", ...(spec.baseBranch ? ["-e", `JEV_BASE_BRANCH=${spec.baseBranch}`] : []),
       "-v", `${ws.volumeName}:${WORKSPACE_DIR}`, "-v", `${ws.baseName}:${BASE_DIR}`,
       ...(local ? ["-v", `${local.hostDir}:/src:ro`] : []),
       "--entrypoint", "sh", this.gitImage, "-c", local ? LOCAL_CLONE_SCRIPT : CLONE_SCRIPT, "sh",
-      "clone", "--depth", "1", "--branch", spec.branch, "--", cloneUrl, WORKSPACE_DIR
+      // shortcut: the full history is cloned to find the merge base; fetch by depth if repositories grow too large.
+      "clone", ...(spec.baseBranch ? [] : ["--depth", "1"]), "--branch", spec.branch, "--", cloneUrl, WORKSPACE_DIR
     ];
     // The token travels only on stdin (first line), never in argv, env or files.
     const clone = await ws.docker(cloneArgs, { stdin: `${spec.token}\n`, allowFailure: true });
     if (clone.exitCode !== 0 || clone.timedOut) {
       throw new WorkspaceError("clone_failed", `clone failed (exit ${clone.exitCode}${clone.timedOut ? ", timeout" : ""}): ${ws.clean(clone.stderr).slice(-500)}`);
     }
-    ws.baseSha = /^[0-9a-f]{40}$/.exec(clone.stdout.trim())?.[0];
+    const [head, mergeBase] = clone.stdout.trim().split("\n").map((line) => /^[0-9a-f]{40}$/.exec(line.trim())?.[0]);
+    ws.baseSha = head;
+    ws.mergeBaseSha = mergeBase;
 
     await ws.docker([
       "create", "--name", ws.containerName, ...labels, ...HARDENING_FLAGS, ...limitFlags,
@@ -262,6 +273,8 @@ export class Workspace {
   readonly editName: string;
   /** @internal */
   baseSha: string | undefined;
+  /** @internal */
+  mergeBaseSha: string | undefined;
   private applied = false;
   readonly records: CommandRecord[] = [];
   private state: State = "created";
@@ -448,6 +461,27 @@ export class Workspace {
       await this.destroy();
       throw this.wrap(error);
     }
+  }
+
+  /**
+   * Complete diff of the cloned commit against its merge base with `spec.baseBranch`, computed by
+   * trusted git from the objects copied at clone time. Unsanitized: the caller screens it.
+   */
+  async commitDiff(): Promise<{ headSha: string; mergeBaseSha: string; entries: DiffEntry[]; patch: string }> {
+    await this.ensureWithinDeadline();
+    if (this.state === "dead") throw new WorkspaceError("workspace_destroyed", "workspace was destroyed");
+    const { baseSha: headSha, mergeBaseSha } = this;
+    if (!headSha || !mergeBaseSha) throw new WorkspaceError("apply_failed", "the merge base is unknown");
+    const output = await this.docker([
+      ...this.helperArgs(this.gitName, ":ro"), "-v", `${this.baseName}:${BASE_DIR}:ro`,
+      "--entrypoint", "sh", this.init.gitImage, "-c", COMMIT_DIFF_SCRIPT, "sh", mergeBaseSha, headSha
+    ]);
+    const parsed = parseCommitDiff(output.stdout);
+    // A truncated output loses its BEGIN marker.
+    if (!parsed || Buffer.byteLength(parsed.patch) > MAX_DIFF_BYTES) {
+      throw new WorkspaceError("diff_too_large", "the diff exceeds its limit");
+    }
+    return { headSha, mergeBaseSha, ...parsed };
   }
 
   /**

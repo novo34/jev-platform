@@ -25,6 +25,8 @@ interface BuildApiOptions {
   executionPlan?: ExecutionPlanServiceOptions;
   /** PLT-014: lets the API queue developer runs. Off by default. */
   developerRunner?: boolean;
+  /** PLT-015: lets the API queue verifications. Off by default. */
+  verifierRunner?: boolean;
 }
 
 export function buildApi(options: BuildApiOptions = {}) {
@@ -49,7 +51,8 @@ export function buildApi(options: BuildApiOptions = {}) {
   if (options.pool) {
     registerAuthRoutes(app, options.pool);
     registerPasswordRecovery(app, options.pool, options.passwordRecovery);
-    registerControlRoutes(app, options.pool, new ControlService(options.pool, options.githubInstallation, options.githubOperations));
+    const control = new ControlService(options.pool, options.githubInstallation, options.githubOperations);
+    registerControlRoutes(app, options.pool, control);
     registerProviderRoutes(app, options.pool, {
       encryptionKey: options.providerEncryptionKey,
       registry: options.providerRegistry
@@ -57,7 +60,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerCacheMetricsRoutes(app, options.pool);
     registerBudgetRoutes(app, options.pool);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
-    registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner);
+    registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
+      options.verifierRunner && options.githubOperations ? control : undefined);
   }
 
   return app;

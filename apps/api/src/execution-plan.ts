@@ -3,6 +3,8 @@ import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
   DeveloperRunService,
+  VerificationRunService,
+  type VerificationControl,
   ExecutionPlanError,
   ExecutionPlanService,
   ExecutionPlanServiceError,
@@ -40,7 +42,11 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   NO_REPOSITORY: 409,
   REQUESTER_NOT_ALLOWED: 403,
   RUN_EXISTS: 409,
-  RUN_NOT_FOUND: 404
+  RUN_NOT_FOUND: 404,
+  TASK_NOT_VERIFYING: 409,
+  NO_PULL_REQUEST: 409,
+  PULL_REQUEST_UNAVAILABLE: 502,
+  CI_PENDING: 409
 };
 
 function fail(reply: FastifyReply, error: unknown) {
@@ -74,10 +80,13 @@ export function registerExecutionPlanRoutes(
   app: FastifyInstance,
   pool: Pool,
   options: ExecutionPlanServiceOptions = {},
-  developerRunner = false
+  developerRunner = false,
+  /** PLT-015: present only when the verifier is enabled and there is a GitHub connection. */
+  verifierControl?: VerificationControl
 ): void {
   const service = new ExecutionPlanService(pool, options);
   const runs = new DeveloperRunService(pool, service);
+  const verifications = new VerificationRunService(pool, service, verifierControl);
 
   function route(
     method: "GET" | "POST",
@@ -161,6 +170,24 @@ export function registerExecutionPlanRoutes(
 
   route("GET", "/projects/:projectId/handoffs/:handoffId/run", { params: params("handoffId") },
     async (actor, { params: p }) => ({ run: await runs.get(actor, p.projectId!, p.handoffId!) }));
+
+  app.route<{ Params: Record<string, string> }>({
+    method: "POST", url: "/projects/:projectId/tasks/:taskId/verification", schema: { params: params("taskId") },
+    handler: async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        const actor = await requireAuthenticatedUser(pool, request);
+        await authorizeProject(pool, actor, request.params.projectId!, "project:write");
+        if (!verifierControl) return reply.code(503).send({ error: "VERIFIER_RUNNER_DISABLED" });
+        return reply.code(202).send({ run: await verifications.enqueue(actor, request.params.projectId!, request.params.taskId!) });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    }
+  });
+
+  route("GET", "/projects/:projectId/tasks/:taskId/verification", { params: params("taskId") },
+    async (actor, { params: p }) => ({ runs: await verifications.list(actor, p.projectId!, p.taskId!) }));
 
   route("GET", "/projects/:projectId/handoffs/:handoffId/usage", { params: params("handoffId") },
     async (actor, { params: p }) => ({ usage: await service.compareHandoffUsage(actor, p.projectId!, p.handoffId!) }));

@@ -71,7 +71,11 @@ export type ExecutionPlanServiceErrorCode =
   | "NO_REPOSITORY"
   | "REQUESTER_NOT_ALLOWED"
   | "RUN_EXISTS"
-  | "RUN_NOT_FOUND";
+  | "RUN_NOT_FOUND"
+  | "TASK_NOT_VERIFYING"
+  | "NO_PULL_REQUEST"
+  | "PULL_REQUEST_UNAVAILABLE"
+  | "CI_PENDING";
 
 export class ExecutionPlanServiceError extends Error {
   constructor(
@@ -94,6 +98,23 @@ export interface ExecutionPlanServiceOptions {
 }
 
 /** Everything a developer run needs, read from server records. */
+export interface VerifiableTask {
+  organizationId: string;
+  projectId: string;
+  taskId: string;
+  orderId: string | null;
+  repositoryId: string;
+  repoFullName: string;
+  defaultBranch: string;
+  branch: string;
+  title: string;
+  risk: RiskLevel;
+  criteria: Array<{ id: string; criterion: string; verification: string }>;
+  requiredEvidence: string[];
+  authorizedResources: string[];
+  basis: string;
+}
+
 export interface RunnableHandoff {
   organizationId: string;
   projectId: string;
@@ -669,14 +690,7 @@ export class ExecutionPlanService {
     const brief = task.orderId
       ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId)
       : null;
-    const workflow = await this.latestWorkflow(this.pool, task);
-    const risk = maxRisk([
-      task.risk,
-      ...(brief?.document.risk_signals ?? []).flatMap((signal) =>
-        Object.hasOwn(RISK_SIGNAL_MINIMUMS, signal) ? [RISK_SIGNAL_MINIMUMS[signal]!] : []),
-      ...(latest.revision > 1 ? [RISK_SIGNAL_MINIMUMS.plan_mutation!] : []),
-      ...(workflow ? [workflow.document.risk] : [])
-    ]);
+    const risk = await this.effectiveRisk(task, latest, brief?.document.risk_signals ?? []);
     if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
 
     // This text goes to the model provider and into the pull request; context sources and output are screened apart.
@@ -692,6 +706,90 @@ export class ExecutionPlanService {
       title: row.title, risk, maxActions: row.max_actions, maxRetries: row.max_retries,
       handoff: row.document, contextPack: renderContext(row.pack, row.rounds?.at(-1)?.items ?? []),
       createdBy: row.created_by
+    };
+  }
+
+  private async effectiveRisk(task: TaskScope, blueprint: ExecutionBlueprintDocument, signals: readonly string[]): Promise<RiskLevel> {
+    const workflow = await this.latestWorkflow(this.pool, task);
+    return maxRisk([
+      task.risk,
+      ...signals.flatMap((signal) =>
+        Object.hasOwn(RISK_SIGNAL_MINIMUMS, signal) ? [RISK_SIGNAL_MINIMUMS[signal]!] : []),
+      ...(blueprint.revision > 1 ? [RISK_SIGNAL_MINIMUMS.plan_mutation!] : []),
+      ...(workflow ? [workflow.document.risk] : [])
+    ]);
+  }
+
+  /** PLT-015: everything a verification judges against, from the records in force. */
+  async loadVerifiableTask(projectId: string, taskId: string): Promise<VerifiableTask> {
+    const row = !UUID_PATTERN.test(taskId) || !UUID_PATTERN.test(projectId) ? undefined : (await this.pool.query(
+      `SELECT t.id, t.project_id, t.order_id, t.status, t.title, t.risk, t.branch_name, t.repository_id,
+              p.organization_id, p.status AS project_status, o.work_type, r.full_name, r.default_branch
+         FROM tasks t JOIN projects p ON p.id = t.project_id
+         LEFT JOIN orders o ON o.id = t.order_id
+         LEFT JOIN repositories r ON r.id = t.repository_id AND r.project_id = p.id
+        WHERE t.id = $1 AND p.id = $2`, [taskId, projectId]
+    )).rows[0];
+    if (!row) throw new ExecutionPlanServiceError("TASK_NOT_FOUND");
+    if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
+    if (row.status !== "VERIFYING" || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_VERIFYING");
+    if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
+    const task: TaskScope = {
+      taskId: row.id, projectId: row.project_id, organizationId: row.organization_id,
+      orderId: row.order_id, workType: row.work_type ?? "GENERAL", risk: row.risk
+    };
+    const blueprint = await this.latestBlueprint(this.pool, task);
+    if (!blueprint) throw new ExecutionPlanServiceError("BLUEPRINT_REQUIRED");
+    const brief = task.orderId
+      ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId)
+      : null;
+    const contract = brief && !isImplementationBlocked(brief.document, this.ambiguityThreshold)
+      ? await this.intents.getLatestAcceptanceContractForIntent(task.organizationId, brief.id)
+      : null;
+    if (!brief || !contract) throw new ExecutionPlanServiceError("INTENT_REQUIRED", "no clear intent with an acceptance contract");
+
+    const risk = await this.effectiveRisk(task, blueprint, brief.document.risk_signals);
+    if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
+
+    // The verifier reads and runs tests; a role that could write or publish is not independent.
+    const role = (await this.pool.query(
+      "SELECT permissions, forbidden_actions FROM agent_roles WHERE id = 'verifier'"
+    )).rows[0] as { permissions: string[]; forbidden_actions: string[] } | undefined;
+    if (!role || !["repo_read", "diff_read", "test_execute"].every((entry) =>
+      role.permissions.includes(entry) && !role.forbidden_actions.includes(entry)) ||
+      !role.forbidden_actions.includes("code_write") ||
+      role.permissions.some((entry) => ["code_write", "branch_create", "pull_request_write", "production_merge"].includes(entry))) {
+      throw new ExecutionPlanServiceError("ROLE_NOT_ALLOWED");
+    }
+
+    // Only the handoffs that were actually run authorize changes.
+    const handoffs = (await this.pool.query(
+      `SELECT h.document FROM execution_step_handoffs h
+        WHERE h.task_id = $1 AND h.document ->> 'agent_role' = 'developer'
+          AND EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = h.id)`, [taskId]
+    )).rows as Array<{ document: ExecutionStepHandoffDocument }>;
+
+    const document = contract.document as {
+      acceptance_criteria: Array<{ criterion: string; verification: string }>; required_evidence: string[];
+    };
+    const criteria = [
+      ...document.acceptance_criteria.map((entry, i) => ({ id: `AC${i + 1}`, criterion: entry.criterion, verification: entry.verification })),
+      ...blueprint.completion_criteria.map((criterion, i) => ({ id: `CC${i + 1}`, criterion, verification: "" }))
+    ];
+    const requiredEvidence = [...new Set([
+      ...document.required_evidence, ...blueprint.required_evidence, ...blueprint.steps.flatMap((step) => step.evidence_required)
+    ])];
+    if ([row.title as string, ...requiredEvidence, ...criteria.flatMap((entry) => [entry.criterion, entry.verification])]
+      .some((text) => SECRET_PATTERN.test(text))) {
+      throw new ExecutionPlanServiceError("CREDENTIAL_IN_HANDOFF", "the criteria hold a credential-shaped text");
+    }
+    return {
+      organizationId: task.organizationId, projectId: task.projectId, taskId: task.taskId, orderId: task.orderId,
+      repositoryId: row.repository_id, repoFullName: row.full_name, defaultBranch: row.default_branch,
+      branch: row.branch_name ?? `feat/jev-${task.taskId}`, title: row.title, risk, criteria, requiredEvidence,
+      authorizedResources: [...new Set(handoffs.flatMap((entry) => entry.document.authorized_resources ?? []))],
+      /** Changes when the criteria in force change. */
+      basis: `${contract.id}:${blueprint.blueprint_id}:${blueprint.revision}`
     };
   }
 

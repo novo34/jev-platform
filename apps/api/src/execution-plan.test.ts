@@ -174,4 +174,21 @@ describe("execution plan routes", () => {
       await enabled.close();
     }
   });
+  it("keeps verifications off by default and scoped to the caller's project (PLT-015)", async () => {
+    const url = `/projects/${projectA}/tasks/${randomUUID()}/verification`;
+    const call = (server: typeof app, method: "GET" | "POST", who?: string) =>
+      server.inject({ method, url, headers: who ? headers[who] : {} });
+    expect((await call(app, "POST")).statusCode).toBe(401);
+    expect((await call(app, "POST", "auditor")).statusCode).toBe(403);
+    expect((await call(app, "POST", "admin")).json()).toEqual({ error: "VERIFIER_RUNNER_DISABLED" });
+    expect((await call(app, "GET", "admin")).json().error).toBe("TASK_NOT_FOUND");
+    expect((await call(app, "GET", "other")).statusCode).toBe(403);
+    // Enabled but without a GitHub App there is nothing to verify against: still off.
+    const enabled = buildApi({ pool, verifierRunner: true });
+    try {
+      expect((await call(enabled, "POST", "admin")).json()).toEqual({ error: "VERIFIER_RUNNER_DISABLED" });
+    } finally {
+      await enabled.close();
+    }
+  });
 });
