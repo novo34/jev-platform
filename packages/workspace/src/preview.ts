@@ -163,10 +163,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     try {
       // Only the page itself: an embedded frame has its own document and status.
       frame = (await send("Page.navigate", { url: input.base + route.path }, sessionId)).frameId;
-      for (const until = Date.now() + 15000; !loaded && Date.now() < until;) await sleep(100);
-      await sleep(1000);
-      const text = await send("Runtime.evaluate", { expression: "document.body ? document.body.innerText : ''", returnByValue: true }, sessionId);
-      found = String(text.result.value).includes(route.bodyIncludes);
+      const until = Date.now() + 15000;
+      while (!loaded && Date.now() < until) await sleep(100);
+      // At least a second, for late errors; then until the text is rendered or the time is over.
+      do {
+        await sleep(1000);
+        const text = await send("Runtime.evaluate", { expression: "document.body ? document.body.innerText : ''", returnByValue: true }, sessionId);
+        found = String(text.result.value).includes(route.bodyIncludes);
+      } while (!found && Date.now() < until);
     } catch {}
     routes.push({ status: statuses.get(frame) ?? 0, loaded, found, errors });
     await send("Target.closeTarget", { targetId });

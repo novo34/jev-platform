@@ -111,6 +111,17 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("preview (real daemon)", (
     expect(results(seen.checks)).toMatchObject({ E2E: true, BROWSER: true });
   }, 600_000);
 
+  it.skipIf(!browserImage)("waits for a text the page renders late", async () => {
+    const late = repository((dir) => {
+      const app = join(dir, "src", "app.js");
+      // The server answers with the text hidden in a script: only the rendered page shows it.
+      writeFileSync(app, readFileSync(app, "utf8").replace("<h1>JEV staging demo</h1>",
+        '<h1 id="late"></h1><script>setTimeout(() => { document.getElementById("late").textContent = "JEV staging demo"; }, 3000)</script>'));
+    });
+    const seen = await preview(late, demo);
+    expect(results(seen.checks)).toMatchObject({ E2E: true, BROWSER: true });
+  }, 600_000);
+
   it("fails, and does not crash, on a failing migration and on an application that never answers", async () => {
     const migration = await preview(healthy, { ...demo, migrationCommand: "exit 3" });
     expect(migration.checks).toEqual([{ type: "DATABASE", ok: false, detail: "migrate failed: exit 3" }]);
