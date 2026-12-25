@@ -110,5 +110,4 @@ the review screen. Only a person launches it; nothing retries by itself.
 - A staging retry is only possible while the task stopped in `STAGING`: asking for a rework leaves that
   state, so a correction that fails needs another one before it can be verified and sent again.
 - A commit whose publication was never confirmed (`UNKNOWN` in the ledger) reads as `BRANCH_MOVED`.
-- A verification that failed after paying leaves the task in `VERIFYING`, which has no rework.
 - Dependencies and `package.json` cannot be edited.

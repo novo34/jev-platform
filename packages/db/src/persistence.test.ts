@@ -273,7 +273,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0039_verification_runs.sql",
       "0040_audit_append_only.sql",
       "0041_provider_credential_secrets.sql",
-      "0042_retry_staging_deployment.sql"
+      "0042_retry_staging_deployment.sql",
+      "0043_retry_failed_verification.sql"
     ]);
   });
 });

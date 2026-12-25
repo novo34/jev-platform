@@ -48,24 +48,23 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
-PLT-014, el agente retoma una tarea devuelta (rama `feat/plt-014-rehacer`, sobre `1f3d47a`, pila de PR en revisión),
+PLT-014, el agente retoma una tarea devuelta (rama `feat/plt-014-rehacer`, sobre `0391c90`),
 2026-12-25.
 
 - Alcance: por encargo de la sesión coordinadora. Tras cambios solicitados, un rechazo del verificador o un fallo,
-  ningún camino del producto dejaba corregir la pull request. No cambia `next_task`. Sin migración, permisos ni
-  dependencias nuevas.
+  ningún camino del producto dejaba corregir la pull request. No cambia `next_task`. Sin permisos ni dependencias
+  nuevas. Migración `0043`: una verificación que falló sin veredicto tras pagar se puede repetir sobre el mismo commit.
 - Hecho: `POST /projects/:projectId/tasks/:taskId/rework` y botones «Volver a trabajar» y «Verificar» en la revisión,
   con motivo, progreso y explicación; enlace «Revisar» también en tareas en marcha, en verificación o con cambios.
   El runner corrige sobre la misma rama y PR, con el motivo como datos delimitados, y no paga ni escribe si la rama
   se movió. Contrato y límites en [docs/DEVELOPER_RUNNER.md](docs/DEVELOPER_RUNNER.md#rework-same-branch-same-pull-request).
-- Límites: pedir la corrección de un fallo de staging pierde el reintento del mismo envío; una verificación fallida
-  tras pagar deja la tarea en `VERIFYING` sin salida; un commit sin publicación confirmada se lee como rama movida.
+- Límites: pedir la corrección de un fallo de staging pierde el reintento del mismo envío; un commit sin publicación confirmada se lee como rama movida.
 - Evidencia local (PostgreSQL en 55432, sin paralelismo de ficheros): worker 180 (2 de Docker omitidas), api 146,
-  execution-plan 160 (4 omitidas), navegador 12, build, typecheck, `check-secrets`, `git diff --check` y
+  execution-plan 160 (4 omitidas), db 42, navegador 12, build, typecheck, `check-secrets`, `git diff --check` y
   `check-progress`. GitHub, proveedor y Docker simulados; rol restringido real.
 - No comprobado: proveedor, GitHub y Docker reales, despliegue ni las suites de los paquetes sin cambios. Sin CI,
   Greptile ni revisión independiente.
-- Reanudación: revisión independiente, fusionar antes la pila previa y PR con CI y Greptile sobre su SHA.
+- Reanudación: PR con CI y revisión independiente sobre su SHA.
 
 ### Sesión anterior
 

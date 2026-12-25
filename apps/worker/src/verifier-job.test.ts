@@ -545,6 +545,12 @@ describe("verifier run", () => {
     expect(await execute(second.id, abort.signal)).toMatchObject({ status: "FAILED", error: "cancelled" });
     expect(await taskStatus(aborted)).toBe("VERIFYING");
     expect(docker.callsMatching(["volume", "rm"])).toHaveLength(1);
+    // No verdict was given: a person can ask again for the same head, once at a time.
+    answer = async () => verdicts();
+    const third = await runs.enqueue(actor, project, aborted);
+    await expect(runs.enqueue(actor, project, aborted)).rejects.toMatchObject({ code: "RUN_EXISTS" });
+    expect(await execute(third.id)).toMatchObject({ status: "SUCCEEDED" });
+    expect((await runs.list(actor, project, aborted)).map((run) => run.status)).toEqual(["SUCCEEDED", "FAILED"]);
   });
 
   it("is invisible to another organization and stops when the requester loses access", async () => {
