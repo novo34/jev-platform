@@ -93,6 +93,19 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
     expect(orphans()).toEqual({ containers: "", volumes: "" });
   }, 300_000);
 
+  it("does not inherit the worker's environment (PLT-032)", async () => {
+    process.env.JEV_SECRET_ENCRYPTION_KEY = "sentinel-master-key";
+    try {
+      await executor.withWorkspace(spec(), async (ws) => {
+        const seen = docker("exec", "--user", "1000:1000", ws.containerName, "env");
+        expect(seen).toContain("CI=true");
+        expect(seen + docker("inspect", ws.containerName)).not.toContain("sentinel-master-key");
+      });
+    } finally {
+      delete process.env.JEV_SECRET_ENCRYPTION_KEY;
+    }
+  }, 300_000);
+
   it("applies an edit plan and returns exactly its diff", async () => {
     const content = "\"quoted\" 'single' $(touch /tmp/pwned) `id` ñ\n";
     const policy = { authorizedResources: ["src"], riskClass: "R1" as const };

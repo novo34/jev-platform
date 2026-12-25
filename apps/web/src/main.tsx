@@ -161,13 +161,12 @@ function ProviderCard({
     setBusy(true);
     setMessage("");
     try {
-      const result = await api<{ ok: boolean; detail?: string }>(
-        `/providers/${provider}/test`,
-        { method: "POST" }
-      );
-      setMessage(result.ok ? "Conexión correcta." : result.detail ?? "La prueba falló.");
+      await api(`/providers/${provider}/test`, { method: "POST" });
+      setMessage("Conexión correcta.");
     } catch (caught) {
-      setMessage(caught instanceof Error ? caught.message : "La prueba falló");
+      setMessage(caught instanceof ApiError && caught.status === 502
+        ? "La prueba falló: el proveedor no aceptó la clave o no responde."
+        : caught instanceof Error ? caught.message : "La prueba falló");
     } finally {
       setBusy(false);
     }
@@ -192,23 +191,24 @@ function ProviderCard({
   }
 
   return (
-    <article className="provider-card">
+    <article className="provider-card" aria-label={displayName}>
       <div className="provider-heading">
         <div>
           <h3>{displayName}</h3>
           <p className="muted">
             {status.configured
-              ? `Configurada ••••${status.lastFour ?? ""}`
+              ? `Termina en ••••${status.lastFour ?? ""}${status.updatedAt
+                  ? ` · cambiada el ${new Date(status.updatedAt).toLocaleDateString("es")}` : ""}`
               : "No configurada"}
           </p>
         </div>
         <span className={status.configured ? "badge ok" : "badge"}>
-          {status.configured ? "Configured" : "Not configured"}
+          {status.configured ? "Configurada" : "Sin configurar"}
         </span>
       </div>
 
       <label>
-        {status.configured ? "Reemplazar API key" : "API key"}
+        {status.configured ? "Nueva clave API (sustituye a la actual)" : "Clave API"}
         <input
           type="password"
           autoComplete="off"
@@ -230,7 +230,7 @@ function ProviderCard({
         </button>
       </div>
 
-      {message ? <p className="status-message">{message}</p> : null}
+      <p className="status-message" role="status">{message}</p>
     </article>
   );
 }
@@ -294,7 +294,7 @@ function Settings({ session }: { session: BrowserSession }) {
       );
       setProviders(result.providers);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "No se pudieron cargar los providers");
+      setError(caught instanceof Error ? caught.message : "No se pudieron cargar los proveedores");
     }
   }
 
@@ -306,14 +306,14 @@ function Settings({ session }: { session: BrowserSession }) {
     <>
         <header>
           <p className="eyebrow">Ajustes</p>
-          <h1>Model Providers</h1>
+          <h1>Proveedores de modelos</h1>
           <p className="muted">
             Añade o rota las claves sin guardarlas en GitHub ni mostrarlas de
             nuevo en el navegador.
           </p>
         </header>
 
-        {error ? <p className="error">{error}</p> : null}
+        {error ? <p className="error" role="alert">{error}</p> : null}
 
         <div className="provider-grid">
           {(["openai", "deepseek", "qwen", "glm", "anthropic"] as ProviderName[]).map((provider) => {

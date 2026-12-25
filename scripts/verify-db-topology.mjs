@@ -483,6 +483,8 @@ async function validateCheckConstraintSurface(pool) {
     "approvals:approvals_approved_refs_nonblank",
     "deployments:deployments_ready_url_nonblank",
     "provider_credentials:provider_credentials_provider_check",
+    // PLT-032 migration 0041 (encrypted material kept apart from metadata).
+    "provider_credentials:provider_credentials_no_material_check",
     "model_provider_calls:model_provider_calls_provider_check",
     "model_provider_calls:model_provider_calls_outcome_check",
     "model_provider_calls:model_provider_calls_attempt_count_check",

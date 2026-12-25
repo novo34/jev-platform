@@ -42,6 +42,17 @@ function assertOutputTokenCap(value: number | undefined): void {
   }
 }
 
+// Provider and fetch errors may quote the request headers back.
+function withoutCredential(message: string, init: RequestInit): string {
+  let result = message;
+  for (const [name, value] of Object.entries((init.headers ?? {}) as Record<string, string>)) {
+    if (/^(authorization|x-api-key)$/i.test(name)) {
+      result = result.split(value.replace(/^Bearer /, "")).join("[REDACTED]");
+    }
+  }
+  return result;
+}
+
 async function fetchJsonWithTimeout(
   fetchImpl: FetchLike,
   url: string,
@@ -64,7 +75,7 @@ async function fetchJsonWithTimeout(
       const providerError = new ModelGatewayError(
         "PROVIDER_HTTP_ERROR",
         typeof body?.error?.message === "string"
-          ? body.error.message
+          ? withoutCredential(body.error.message, init)
           : `provider returned HTTP ${response.status}`,
         retryableStatus(response.status),
         response.status
@@ -88,7 +99,7 @@ async function fetchJsonWithTimeout(
     if (error instanceof ModelGatewayError) throw error;
     throw new ModelGatewayError(
       "PROVIDER_HTTP_ERROR",
-      error instanceof Error ? error.message : "provider request failed",
+      error instanceof Error ? withoutCredential(error.message, init) : "provider request failed",
       true
     );
   } finally {

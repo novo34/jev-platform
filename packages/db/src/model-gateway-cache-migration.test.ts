@@ -45,12 +45,12 @@ describe("PLT-052 migration 0029 (prompt cache accounting)", () => {
     await insertCall({}, "anthropic");
     await expect(insertCall({}, "mystery")).rejects.toMatchObject({ code: "23514" });
     await expect(pool.query(
-      `INSERT INTO provider_credentials (organization_id, provider, ciphertext, iv, auth_tag, last_four)
-       VALUES ($1, 'mystery', 'c', 'i', 't', 'abcd')`, [organizationId]
+      `INSERT INTO provider_credentials (organization_id, provider, last_four)
+       VALUES ($1, 'mystery', 'abcd')`, [organizationId]
     )).rejects.toMatchObject({ code: "23514" });
     await pool.query(
-      `INSERT INTO provider_credentials (organization_id, provider, ciphertext, iv, auth_tag, last_four)
-       VALUES ($1, 'anthropic', 'c', 'i', 't', 'abcd')`, [organizationId]
+      `INSERT INTO provider_credentials (organization_id, provider, last_four)
+       VALUES ($1, 'anthropic', 'abcd')`, [organizationId]
     );
     await pool.query("DELETE FROM provider_credentials WHERE organization_id = $1", [organizationId]);
   });

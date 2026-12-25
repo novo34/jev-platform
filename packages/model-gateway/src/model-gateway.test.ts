@@ -77,8 +77,8 @@ describe("ProviderCredentialStore", () => {
     });
 
     const persisted = await pool.query(
-      `SELECT ciphertext, last_four
-         FROM provider_credentials
+      `SELECT s.ciphertext, c.last_four
+         FROM provider_credentials c JOIN provider_credential_secrets s USING (organization_id, provider)
         WHERE organization_id = $1 AND provider = 'openai'`,
       [organizationId]
     );

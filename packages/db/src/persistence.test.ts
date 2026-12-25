@@ -271,7 +271,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0037_developer_runs.sql",
       "0038_notification_events.sql",
       "0039_verification_runs.sql",
-      "0040_audit_append_only.sql"
+      "0040_audit_append_only.sql",
+      "0041_provider_credential_secrets.sql"
     ]);
   });
 });

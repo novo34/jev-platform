@@ -31,6 +31,13 @@ describe("PLT-009 encryption key fail-closed validation", () => {
     ).rejects.toMatchObject({ code: "SECRET_STORE_UNAVAILABLE" } satisfies Partial<ModelGatewayError>);
   });
 
+  it.each(["sk-line\nbreak-value", "sk-with space-value", "sk-ñ-not-ascii-value"])(
+    "rejects a credential that cannot travel in a header, before database access", async secret => {
+      const store = new ProviderCredentialStore(unreachablePool, validKey);
+      await expect(store.configure("org-id", "openai", secret, "actor-id"))
+        .rejects.toMatchObject({ code: "INVALID_REQUEST", message: "provider credential has invalid characters" });
+    });
+
   it("accepts canonical 32-byte keys and persists only encrypted material", async () => {
     const writes: { sql: string; args: unknown[] }[] = [];
     const client = {
@@ -46,7 +53,7 @@ describe("PLT-009 encryption key fail-closed validation", () => {
     );
     const result = await store.configure("org-id", "openai", "secret-not-in-database", "actor-id");
     expect(result).toMatchObject({ provider: "openai", configured: true });
-    const insert = writes.find(w => w.sql.includes("INSERT INTO provider_credentials"));
+    const insert = writes.find(w => w.sql.includes("INSERT INTO provider_credential_secrets"));
     expect(insert).toBeDefined();
     expect(insert?.args[2]).not.toBe("secret-not-in-database");
     expect(insert?.args[3]).toMatch(/^[A-Za-z0-9+/]+=*$/);
