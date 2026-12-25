@@ -34,12 +34,12 @@ const transition = (task: string, status: string, evidence: object = {}) =>
   pool.query("SELECT jev_transition_task($1,$2,'SYSTEM',NULL,'test',$3::jsonb)", [task, status, JSON.stringify(evidence)]);
 
 // The ledger only accepts PENDING rows that are later resolved.
-async function ledger(task: string, action: string, result: object) {
+async function ledger(task: string, action: string, result: object, createdAt = new Date()) {
   const commandId = randomUUID();
   await pool.query(
-    `INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING')`,
-    [orgA, project, repository, task, users.admin[0], commandId, action, "0".repeat(64)]);
+    `INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status,created_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING',$9)`,
+    [orgA, project, repository, task, users.admin[0], commandId, action, "0".repeat(64), createdAt]);
   await pool.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [commandId, JSON.stringify(result)]);
 }
 
@@ -174,6 +174,16 @@ describe("PLT-021 human review", () => {
       actions: { approve: { allowed: true }, requestChanges: { allowed: true }, reject: { allowed: true },
         merge: { allowed: false, reasons: ["TASK_NOT_APPROVED", "APPROVAL_MISSING", "SIGNED_EVIDENCE_MISSING"] } }
     });
+  });
+
+  it("shows the last state of a file changed by several commits", async () => {
+    const { task } = await inReview();
+    // Stored newest first: only the ordering of the query can get this right.
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    await ledger(task, "GITHUB_COMMIT_FILES", { files: [{ path: "old.ts", bytes: 1 }, { path: "src/a.ts", deleted: true }] }, at(2));
+    await ledger(task, "GITHUB_COMMIT_FILES", { files: [{ path: "old.ts", deleted: true }, { path: "src/a.ts", bytes: 1 }] }, at(1));
+    expect((await review(task)).json().changes.files)
+      .toEqual([{ path: "old.ts", deleted: false }, { path: "src/a.ts", deleted: true }]);
   });
 
   it("isolates organizations and projects and applies roles", async () => {

@@ -44,7 +44,7 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
       WHERE d.task_id = $1 AND d.project_id = $2
       ORDER BY d.insertion_seq DESC LIMIT 1`, [taskId, projectId])).rows[0];
 
-  // The ledger has no timestamps: the deployed revision itself selects the integration.
+  // The deployed revision itself selects the integration.
   const integrated = d ? (await db.query(
     `SELECT DISTINCT result->>'headSha' AS head FROM github_operations
       WHERE task_id = $1 AND project_id = $2 AND action = 'GITHUB_INTEGRATE_STAGING' AND status = 'SUCCESS'

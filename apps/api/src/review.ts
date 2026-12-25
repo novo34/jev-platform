@@ -44,9 +44,11 @@ export async function readVerificationReport(pool: Pool, taskId: string, commitS
 
 /** Changed files as the controlled writer recorded them; null when nothing did. */
 async function changedFiles(pool: Pool, taskId: string) {
+  // A commit names its predecessor, so reservation order is commit order: the last one wins per path.
   const rows = (await pool.query(
     `SELECT action, result->'files' AS files, result->'commit'->>'sha' AS sha FROM github_operations
-      WHERE task_id = $1 AND action IN ('GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES') AND status = 'SUCCESS'`, [taskId])).rows;
+      WHERE task_id = $1 AND action IN ('GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES') AND status = 'SUCCESS'
+      ORDER BY created_at, command_id`, [taskId])).rows;
   if (rows.length === 0) return null;
   const files = new Map<string, boolean>();
   for (const row of rows) {
