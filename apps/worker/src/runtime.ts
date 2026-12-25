@@ -1,9 +1,13 @@
+import type { FastifyBaseLogger } from "fastify";
 import type { QueueJob } from "@jev/queue";
 import { QueueService } from "@jev/queue";
+import { asUuid } from "@jev/shared";
 
 export interface JobContext {
   /** Aborted when the job times out or the worker stops waiting for it. */
   signal: AbortSignal;
+  /** Logger already bound to the job, correlation, project and task ids. */
+  log?: FastifyBaseLogger;
 }
 
 export type JobHandler = (job: QueueJob, context: JobContext) => Promise<unknown>;
@@ -24,6 +28,7 @@ export interface WorkerRuntimeOptions {
   handlers?: Record<string, JobHandler>;
   /** Runs after each orphan recovery, to close records that belonged to the recovered jobs. */
   onRecovery?: () => Promise<unknown>;
+  log?: FastifyBaseLogger;
 }
 
 export class WorkerRuntime {
@@ -33,6 +38,7 @@ export class WorkerRuntime {
   private recoveryTimer?: NodeJS.Timeout;
   private inFlight?: Promise<boolean>;
   private inFlightAbort?: AbortController;
+  private pollFailing = false;
   private readonly jobTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly staleWorkerAfterMs: number;
@@ -72,7 +78,14 @@ export class WorkerRuntime {
 
     this.pollTimer = setInterval(() => {
       // A late failure (e.g. the pool closed after a stop timeout) must not become an unhandled rejection.
-      this.pollOnce().catch(() => undefined);
+      this.pollOnce().then(
+        () => { this.pollFailing = false; },
+        (error) => {
+          // Once per outage, not twice a second.
+          if (!this.pollFailing) this.options.log?.error({ err: error, workerId: this.options.workerId }, "worker poll failed");
+          this.pollFailing = true;
+        }
+      );
     }, this.pollIntervalMs);
 
     this.heartbeatTimer = setInterval(() => {
@@ -89,8 +102,10 @@ export class WorkerRuntime {
     try {
       const recovered = await this.queue.recoverStaleJobs(this.staleWorkerAfterMs);
       await this.options.onRecovery?.();
+      if (recovered) this.options.log?.warn({ workerId: this.options.workerId, recovered }, "orphaned jobs recovered");
       return recovered;
-    } catch {
+    } catch (error) {
+      this.options.log?.error({ err: error, workerId: this.options.workerId }, "job recovery failed");
       return 0;
     }
   }
@@ -156,14 +171,24 @@ export class WorkerRuntime {
 
     if (!job) return false;
 
+    const started = Date.now();
+    const log = this.options.log?.child({
+      workerId: this.options.workerId, jobId: job.id, jobType: job.jobType, correlationId: job.correlationId,
+      requestId: asUuid(job.correlationId), projectId: job.projectId ?? undefined, taskId: job.taskId ?? undefined
+    });
+    // Never the payload, the result or the error message: they can hold task or command content.
+    const failJob = async (error: unknown) => {
+      await this.queue.fail(this.options.workerId, job, error);
+      log?.error({
+        err: error, status: job.attemptCount < job.maxAttempts ? "QUEUED" : "FAILED", durationMs: Date.now() - started
+      }, "job failed");
+    };
+    log?.info({ attempt: job.attemptCount }, "job started");
+
     const handler = this.handlers[job.jobType];
 
     if (!handler) {
-      await this.queue.fail(
-        this.options.workerId,
-        job,
-        new Error(`unsupported_job_type:${job.jobType}`)
-      );
+      await failJob(new Error(`unsupported_job_type:${job.jobType}`));
       return true;
     }
 
@@ -176,17 +201,18 @@ export class WorkerRuntime {
 
     try {
       const outcome = await Promise.race([
-        handler(job, { signal: abort.signal }).then((result) => ({ result })),
+        handler(job, { signal: abort.signal, log }).then((result) => ({ result })),
         timeout
       ]);
       if (outcome === "timeout") {
         abort.abort(new Error("job_timeout"));
-        await this.queue.fail(this.options.workerId, job, new Error("job_timeout"));
+        await failJob(new Error("job_timeout"));
       } else {
         await this.queue.complete(this.options.workerId, job.id, outcome.result);
+        log?.info({ status: "SUCCEEDED", durationMs: Date.now() - started }, "job finished");
       }
     } catch (error) {
-      await this.queue.fail(this.options.workerId, job, error);
+      await failJob(error);
     } finally {
       if (timer) clearTimeout(timer);
       this.inFlightAbort = undefined;

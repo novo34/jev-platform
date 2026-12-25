@@ -19,8 +19,8 @@ if (process.env.JEV_DEVELOPER_RUNNER === "1" && process.env.JEV_VERIFIER_RUNNER 
 // Undefined unless its flag is 1; an incomplete configuration stops the start here.
 const developer = await loadDeveloperRunner(process.env, pool);
 const verifier = await loadVerifierRunner(process.env, pool);
-const runtime = new WorkerRuntime(queue, { workerId, ...developer, ...verifier });
 const app = buildWorkerHealthServer();
+const runtime = new WorkerRuntime(queue, { workerId, log: app.log, ...developer, ...verifier });
 
 app.get("/ready", async (_request, reply) => {
   if (!runtime.isRunning) return reply.code(503).send({ status: "unavailable" });

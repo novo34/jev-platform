@@ -102,7 +102,9 @@ export class DeveloperRunService {
   constructor(private readonly pool: Pool, private readonly plan: ExecutionPlanService) {}
 
   /** Queues the only run a handoff can have. The caller authorized project:write. */
-  async enqueue(actor: AuthenticatedUser, projectId: string, handoffId: string): Promise<DeveloperRun> {
+  async enqueue(
+    actor: AuthenticatedUser, projectId: string, handoffId: string, requestId?: string
+  ): Promise<DeveloperRun> {
     await this.assertInProject(actor, projectId, handoffId);
     const runnable = await this.plan.loadRunnableHandoff(handoffId);
     for (const [userId, sessionId] of [[actor.id, actor.sessionId], [runnable.createdBy, null]] as const) {
@@ -112,13 +114,14 @@ export class DeveloperRunService {
     }
     const runId = randomUUID();
     const jobId = randomUUID();
+    const correlationId = requestId ?? `developer-run:${runId}`;
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       await client.query(
         `INSERT INTO task_runs (id, task_id, status, correlation_id, handoff_id, requested_by, session_id, metadata)
          VALUES ($1, $2, 'QUEUED', $3, $4, $5, $6, $7::jsonb)`,
-        [runId, runnable.taskId, `developer-run:${runId}`, runnable.handoff.handoff_id, actor.id, actor.sessionId,
+        [runId, runnable.taskId, correlationId, runnable.handoff.handoff_id, actor.id, actor.sessionId,
           JSON.stringify({ requestId: runnable.handoff.handoff_id, jobId })]
       );
       // One attempt: a run that calls a model is never repeated by the queue.
@@ -126,7 +129,7 @@ export class DeveloperRunService {
         `INSERT INTO jobs (id, queue, job_type, payload, idempotency_key, max_attempts, correlation_id, project_id, order_id, task_id)
          VALUES ($1, $9, $2, $3::jsonb, $4, 1, $5, $6, $7, $8)`,
         [jobId, DEVELOPER_RUN_JOB_TYPE, JSON.stringify({ handoffId: runnable.handoff.handoff_id }),
-          `developer-run:${runnable.handoff.handoff_id}`, `developer-run:${runId}`, runnable.projectId, runnable.orderId,
+          `developer-run:${runnable.handoff.handoff_id}`, correlationId, runnable.projectId, runnable.orderId,
           runnable.taskId, DEVELOPER_RUN_QUEUE]
       );
       await client.query(
@@ -134,7 +137,7 @@ export class DeveloperRunService {
            target_type, target_id, result, evidence)
          VALUES ($1, $2, $3, 'USER', $4, 'developer_run.queued', 'task_run', $5, 'SUCCESS', $6::jsonb)`,
         [runnable.organizationId, runnable.projectId, runnable.taskId, actor.id, runId,
-          JSON.stringify({ handoffId: runnable.handoff.handoff_id, jobId })]
+          JSON.stringify({ handoffId: runnable.handoff.handoff_id, jobId, correlationId })]
       );
       await client.query("COMMIT");
     } catch (error) {

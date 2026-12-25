@@ -157,6 +157,43 @@ describe("execution plan routes", () => {
     });
     expect((await get(`/projects/${projectA2}/handoffs/${handoffId}/usage`)).statusCode).toBe(404);
   });
+  it("gives the job and the run of a developer request its correlation id (PLT-031)", async () => {
+    const orderId = (await pool.query("SELECT order_id FROM tasks WHERE id=$1", [taskId])).rows[0].order_id;
+    const runnable = (await new WorkOrderService(pool).createTask({ projectId: projectA, orderId, title: "Run" })).id;
+    const task = `/projects/${projectA}/tasks/${runnable}`;
+    expect((await post(`${task}/blueprint`, { blueprint: {
+      ...plan, steps: [{ ...plan.steps[0], capabilities: ["code_write", "command_execute"] }],
+      required_capabilities: []
+    } })).statusCode).toBe(201);
+    const pack = (await post(`${task}/context-packs`)).json().contextPack;
+    const handoff = (await post(`${task}/handoffs`, {
+      stepId: "a", contextPackId: pack.id, agentRole: "developer", harness: "claude-code", authorizedResources: ["src/a"]
+    })).json().handoff;
+    const user = (await pool.query("SELECT id FROM users WHERE email='ep-admin@test.local' AND organization_id=$1", [orgA])).rows[0].id;
+    for (const status of ["READY", "RUNNING"]) {
+      await pool.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [runnable, status, user]);
+    }
+    const enabled = buildApi({ pool, developerRunner: true });
+    const requestId = randomUUID();
+    try {
+      const response = await enabled.inject({
+        method: "POST", url: `/projects/${projectA}/handoffs/${handoff.handoff_id}/run`,
+        headers: { ...headers.admin, "x-request-id": requestId }
+      });
+      expect(response.statusCode, response.body).toBe(202);
+      const job = (await pool.query("SELECT correlation_id, idempotency_key, status FROM jobs WHERE task_id=$1", [runnable])).rows;
+      expect(job).toEqual([{ correlation_id: requestId, idempotency_key: `developer-run:${handoff.handoff_id}`, status: "QUEUED" }]);
+      expect((await pool.query("SELECT correlation_id FROM task_runs WHERE handoff_id=$1", [handoff.handoff_id])).rows)
+        .toEqual([{ correlation_id: requestId }]);
+      expect((await pool.query(
+        "SELECT evidence->>'correlationId' AS id FROM audit_events WHERE task_id=$1 AND action='developer_run.queued'", [runnable]
+      )).rows).toEqual([{ id: requestId }]);
+    } finally {
+      // Nothing of this file runs the job: leave none behind for a worker test to claim.
+      await pool.query("UPDATE jobs SET status='CANCELLED' WHERE task_id=$1", [runnable]);
+      await enabled.close();
+    }
+  });
   it("queues a developer run only with the runner enabled, and only for its own project (PLT-014)", async () => {
     const unknown = `/projects/${projectA}/handoffs/${randomUUID()}/run`;
     const call = (server: typeof app, method: "GET" | "POST", url: string, who?: string) =>
