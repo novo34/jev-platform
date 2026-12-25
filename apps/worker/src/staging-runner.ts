@@ -141,8 +141,10 @@ export async function loadStagingDeployer(
 
   const handler: JobHandler = async (job, context) => {
     const payload = parseStagingPayload(job.payload);
-    // A previous attempt may have deployed and died before the transition: do not deploy again.
-    if (await settleStagingTask(pool, payload, false) === "AWAITING_HUMAN") return { outcome: "READY", recovered: true };
+    // A previous attempt may have deployed and died before or after the transition: do not deploy again.
+    await settleStagingTask(pool, payload, false);
+    const status = (await pool.query("SELECT status FROM tasks WHERE id=$1 AND project_id=$2", [payload.taskId, payload.projectId])).rows[0]?.status;
+    if (status !== "STAGING") return { recovered: true, taskStatus: status ?? null };
     let result: unknown;
     try {
       result = await deploy(job, context);

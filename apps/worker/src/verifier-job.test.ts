@@ -743,7 +743,7 @@ describe("signed technical verification", () => {
     });
 
     it("does not leave a READY deployment behind when the worker dies before the transition", async () => {
-      const readyDeployment = async (taskId: string) => {
+      const finishedDeployment = async (taskId: string, status: "READY" | "FAILED" = "READY") => {
         expect((await send(taskId)).statusCode).toBe(200);
         const { PgDeploymentRegistry } = await import("@jev/staging");
         const registry = new PgDeploymentRegistry(runtime);
@@ -751,20 +751,45 @@ describe("signed technical verification", () => {
         const begun = await registry.begin({ revision, request: { projectId: project, repositoryId: repository, taskId,
           repository: repoName, sourceBranch: prBranch, stagingBranch: "staging", stagingUrl: STAGING, databaseRef: "demo_staging",
           environmentKind: "PERMANENT_STAGING", secretRefs: [] } });
-        await registry.finish({ projectId: project, deploymentId: begun.deploymentId, status: "READY" });
+        await registry.finish({ projectId: project, deploymentId: begun.deploymentId, status });
         expect(await taskStatus(taskId)).toBe("STAGING");
       };
       // Retried by the queue: no second deployment.
       const retried = await signed();
-      await readyDeployment(retried);
+      await finishedDeployment(retried);
       await work();
       expect([await taskStatus(retried), mock.calls.length]).toEqual(["AWAITING_HUMAN", 0]);
       // Attempts exhausted: the recovery sweep finishes it.
       const lost = await signed();
-      await readyDeployment(lost);
+      await finishedDeployment(lost);
       await admin.query("UPDATE jobs SET status='FAILED', last_error='worker_lost' WHERE task_id=$1 AND job_type='STAGING_DEPLOY'", [lost]);
       await deployer.onRecovery!();
       expect(await taskStatus(lost)).toBe("AWAITING_HUMAN");
+      // A failure is as definitive: recovering it neither deploys nor contradicts the task.
+      const failed = await signed();
+      await finishedDeployment(failed, "FAILED");
+      await work();
+      expect([await taskStatus(failed), (await jobs(failed))[0].status, mock.calls.length]).toEqual(["FAILED", "SUCCEEDED", 0]);
+      // Died after the transition: the job comes back for a task that already left STAGING.
+      await admin.query("UPDATE jobs SET status='QUEUED', available_at=NOW() WHERE task_id=$1 AND job_type='STAGING_DEPLOY'", [failed]);
+      expect((await review(failed)).actions.sendToStaging.reasons).toEqual(["STAGING_IN_PROGRESS"]);
+      await work();
+      expect([await taskStatus(failed), mock.calls.length]).toEqual(["FAILED", 0]);
+      expect((await review(failed)).actions.sendToStaging.allowed).toBe(true);
+    });
+
+    it("needs one pooled connection at a time to queue an integrated commit", async () => {
+      const taskId = await signed();
+      await integrate(taskId);
+      const { buildApi } = await outside("../../api/src/app.js");
+      const single = createDatabasePool({ connectionString: runtimeUrl, max: 1 });
+      const small = buildApi({ pool: single, stagingDeployer: true });
+      try {
+        const response = await small.inject({ method: "POST", url: "/control/commands", headers: auth("DEVELOPER"),
+          payload: { action: "SEND_TO_STAGING", projectId: project, targetId: taskId, payload: { commitSha: prHead } } });
+        expect([response.statusCode, await taskStatus(taskId)]).toEqual([200, "STAGING"]);
+      } finally { await small.close(); await single.end().catch(() => undefined); }
+      await work();
     });
 
     it("moves a failed deployment to FAILED with a readable reason", async () => {

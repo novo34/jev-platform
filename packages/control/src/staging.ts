@@ -35,7 +35,7 @@ export interface StagingSendState {
   connected: boolean;
 }
 
-export async function readStagingSendState(pool: Pool, userId: string, projectId: string, taskId: string): Promise<StagingSendState | null> {
+export async function readStagingSendState(pool: Pick<Pool, "query">, userId: string, projectId: string, taskId: string): Promise<StagingSendState | null> {
   const task = (await pool.query(
     `SELECT t.status, r.id AS repository_id, r.full_name,
             (t.status IN ('BLOCKED','FAILED') AND (SELECT h.from_status FROM task_state_history h
@@ -85,7 +85,7 @@ export function stagingBlockers(state: StagingSendState, actor: AuthenticatedUse
   enabled: boolean, githubConfigured: boolean): string[] {
   if (!enabled) return ["STAGING_DISABLED"];
   const active = state.job !== null && ["QUEUED", "RUNNING"].includes(state.job.status);
-  if (state.status === "STAGING" && active) return ["STAGING_IN_PROGRESS"];
+  if ((state.status === "STAGING" || state.stoppedInStaging) && active) return ["STAGING_IN_PROGRESS"];
   if (state.status !== "VERIFIED" && !((state.status === "STAGING" || state.stoppedInStaging) && state.integratedSha)) return ["TASK_NOT_VERIFIED"];
   const reasons: string[] = [];
   if (!canWrite) reasons.push("ROLE_NOT_ALLOWED");
@@ -103,6 +103,8 @@ export function stagingBlockers(state: StagingSendState, actor: AuthenticatedUse
   return reasons;
 }
 
+const sending = new Set<string>();
+
 /** Subordinate to ControlService, which has already authorized project:write. */
 export async function sendToStaging(
   pool: Pool, operations: GitHubOperations | undefined, enabled: boolean,
@@ -117,58 +119,60 @@ export async function sendToStaging(
   const found = (await pool.query("SELECT repository_id FROM tasks WHERE id=$1 AND project_id=$2",
     [taskId.data, command.projectId])).rows[0];
   if (!found) throw new ControlError("NOT_FOUND", "task not found");
-  // One send per repository at a time (double click, two people). The lock dies with its connection.
-  const client = await pool.connect();
+  // A double click in this process. Across processes the transaction below decides, so no connection is held meanwhile.
+  if (sending.has(found.repository_id)) throw new ControlError("CONFLICT", "STAGING_IN_PROGRESS");
+  sending.add(found.repository_id);
   try {
-    const locked = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1::text, 54)) AS ok",
-      [`send-to-staging:${found.repository_id}`]);
-    if (locked.rows[0]?.ok !== true) throw new ControlError("CONFLICT", "STAGING_IN_PROGRESS");
-
+    const check = (state: StagingSendState) => {
+      const [blocker] = stagingBlockers(state, context.actor, true, enabled, operations !== undefined);
+      if (blocker === "ADMIN_REQUIRED") throw new ControlError("FORBIDDEN", blocker);
+      if (blocker) throw new ControlError("CONFLICT", blocker);
+      if (payload.data.commitSha !== state.commitSha) throw new ControlError("CONFLICT", "REVIEW_STALE");
+    };
     const state = (await readStagingSendState(pool, context.actor.id, command.projectId, taskId.data))!;
-    const [blocker] = stagingBlockers(state, context.actor, true, enabled, operations !== undefined);
-    if (blocker === "ADMIN_REQUIRED") throw new ControlError("FORBIDDEN", blocker);
-    if (blocker) throw new ControlError("CONFLICT", blocker);
-    if (payload.data.commitSha !== state.commitSha) throw new ControlError("CONFLICT", "REVIEW_STALE");
-
-    let revision = state.integratedSha;
-    if (!revision) {
+    check(state);
+    if (!state.integratedSha) {
       const refusal = await operations!.integrationRefusal({ ...command, targetId: state.repositoryId! }, context,
         taskId.data, state.pullRequestNumber!, state.commitSha!);
       if (refusal) throw new ControlError("CONFLICT", refusal);
-      revision = (await integrate({
+      await integrate({
         commandId: `staging:${command.commandId}`.slice(0, 128), action: "GITHUB_INTEGRATE_STAGING",
         projectId: command.projectId, targetId: state.repositoryId!,
         payload: { taskId: taskId.data, headSha: state.commitSha }
-      })).data.sha;
+      });
     }
-    if (!/^[a-f0-9]{40}$/.test(revision)) throw new GitHubError("GITHUB_UNAVAILABLE");
 
-    await client.query("BEGIN");
+    const client = await pool.connect();
     try {
+      await client.query("BEGIN");
       await client.query("SELECT jev_lock_project_scope($1::uuid)", [command.projectId]);
-      const status = (await client.query("SELECT status FROM tasks WHERE id=$1", [taskId.data])).rows[0].status;
-      if (status !== state.status) throw new ControlError("CONFLICT", "REVIEW_STALE");
-      if (status !== "STAGING") {
+      // Read again under the project lock: another process may have sent this task or another of the repository.
+      const current = (await readStagingSendState(client, context.actor.id, command.projectId, taskId.data))!;
+      check(current);
+      const revision = current.integratedSha;
+      if (!revision || !/^[a-f0-9]{40}$/.test(revision)) throw new GitHubError("GITHUB_UNAVAILABLE");
+      if (current.status !== "STAGING") {
         await client.query("SELECT jev_transition_task($1,'STAGING','USER',$2,'send_to_staging',$3::jsonb)",
           [taskId.data, context.actor.id, JSON.stringify({ revision })]);
       }
-      // Under the repository lock nobody else can queue: the count makes each retry a new key.
+      // The count makes each retry a new key.
       const job = (await client.query(
         `INSERT INTO jobs (queue, job_type, payload, idempotency_key, max_attempts, correlation_id, project_id, task_id)
          VALUES ($1, $2, $3::jsonb, $4 || (SELECT count(*) FROM jobs WHERE task_id = $6 AND job_type = $2), 3, $7, $5, $6)
          RETURNING id`,
         [STAGING_DEPLOY_QUEUE, STAGING_DEPLOY_JOB_TYPE,
-          JSON.stringify({ projectId: command.projectId, repositoryId: state.repositoryId, taskId: taskId.data, revision }),
-          `staging-deploy:${state.verifiedId}:`, command.projectId, taskId.data, context.correlationId])).rows[0];
+          JSON.stringify({ projectId: command.projectId, repositoryId: current.repositoryId, taskId: taskId.data, revision }),
+          `staging-deploy:${current.verifiedId}:`, command.projectId, taskId.data, context.correlationId])).rows[0];
       await recordAudit(client, context, command, "SUCCESS", { taskId: taskId.data, revision, jobId: job.id });
       await client.query("COMMIT");
       return { jobId: job.id as string, revision };
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined);
       throw error;
+    } finally {
+      client.release();
     }
   } finally {
-    // Destroying the connection releases the session lock even if something above failed.
-    client.release(true);
+    sending.delete(found.repository_id);
   }
 }
