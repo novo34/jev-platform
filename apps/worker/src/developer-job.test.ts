@@ -154,7 +154,7 @@ function handler(overrides: Partial<Parameters<typeof createDeveloperRunHandler>
   });
 }
 
-async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[] } = {}) {
+async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object } = {}) {
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
   const order = await orders.createOrder({
@@ -171,7 +171,7 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
     affected_requirements: [], compatibility_requirements: [], required_evidence: [], unresolved_decisions: [], specification_depth: "L0" } });
   const blueprint = { objective: "o", source_requirements: [], constraints: [], assumptions: [], parallel_groups: [],
     steps: [{ step_id: "a", objective: "make sum add", inputs: [], outputs: ["diff"], dependencies: [], affected_resources: ["src/a"],
-      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"] }],
+      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"], ...options.step }],
     required_capabilities: [], required_evidence: ["tests"], rollback_strategy: "revert", completion_criteria: ["merged"] };
   const { blueprint_id } = await plan.createBlueprint(actor, project, taskId, blueprint);
   const pack = await plan.buildContextPack(actor, project, taskId);
@@ -444,6 +444,17 @@ describe("developer run", () => {
     const { handoffId } = await scenario({ risk: "R2" });
     await expect(runs.enqueue(actor, project, handoffId)).rejects.toMatchObject({ code: "RISK_NOT_ALLOWED" });
     await expect(runs.get(actor, project, handoffId)).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  });
+
+  it.each([
+    ["objective", { objective: `use sk-${"a".repeat(24)}` }],
+    ["inputs", { inputs: [`postgres://user:${"p".repeat(12)}@db/x`] }],
+    ["outputs", { outputs: [`AKIA${"A".repeat(16)}`] }],
+    ["exit criteria", { exit_criteria: [`green\nghp_${"a".repeat(36)}`] }]
+  ])("never sends a credential written in the step %s", async (_field, step) => {
+    const { handoffId } = await scenario({ step });
+    await expect(runs.enqueue(actor, project, handoffId)).rejects.toMatchObject({ code: "CREDENTIAL_IN_HANDOFF" });
+    expect(prompts).toHaveLength(0);
   });
 
   it("publishes nothing when permission is withdrawn while the model answers", async () => {

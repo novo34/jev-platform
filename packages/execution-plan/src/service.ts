@@ -18,6 +18,7 @@ import {
 import {
   CONTEXT_PREAMBLE,
   isSafeContextItem,
+  SECRET_PATTERN,
   MAX_ITEMS_PER_QUERY,
   productContextSources,
   recordProvenance,
@@ -65,6 +66,7 @@ export type ExecutionPlanServiceErrorCode =
   | "STALE_BLUEPRINT"
   | "ROLE_NOT_ALLOWED"
   | "RISK_NOT_ALLOWED"
+  | "CREDENTIAL_IN_HANDOFF"
   | "TASK_NOT_RUNNING"
   | "NO_REPOSITORY"
   | "REQUESTER_NOT_ALLOWED"
@@ -676,6 +678,13 @@ export class ExecutionPlanService {
       ...(workflow ? [workflow.document.risk] : [])
     ]);
     if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
+
+    // This text goes to the model provider and into the pull request; context sources and output are screened apart.
+    const step = row.document as ExecutionStepHandoffDocument;
+    if ([row.title as string, step.objective, ...step.inputs, ...step.expected_outputs, ...step.exit_criteria,
+      ...(step.authorized_resources ?? [])].some((text) => SECRET_PATTERN.test(text))) {
+      throw new ExecutionPlanServiceError("CREDENTIAL_IN_HANDOFF");
+    }
 
     return {
       organizationId: task.organizationId, projectId: task.projectId, taskId: task.taskId, orderId: task.orderId,
