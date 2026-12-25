@@ -101,9 +101,10 @@ describe("PLT-017 budget routes", () => {
       app.inject({ method: "POST", url: `${list}/${notification}/read`, headers: headers[who]! });
     expect((await app.inject({ method: "GET", url: list, headers: headers.dev! })).json().notifications)
       .toEqual([expect.objectContaining({ id, status: "UNREAD" })]);
-    expect((await read(id, "other")).statusCode).toBe(403);
+    expect((await read(id, "other")).statusCode).toBe(404);
     expect((await read(id, "dev")).statusCode).toBe(204);
     expect((await read(randomUUID(), "dev")).statusCode).toBe(404);
-    expect((await app.inject({ method: "GET", url: list, headers: headers.admin! })).json().notifications[0].status).toBe("READ");
+    expect((await app.inject({ method: "GET", url: list, headers: headers.admin! })).json().notifications[0].status).toBe("UNREAD");
+    expect((await app.inject({ method: "GET", url: list, headers: headers.dev! })).json().notifications[0].status).toBe("READ");
   });
 });

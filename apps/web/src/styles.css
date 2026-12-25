@@ -147,12 +147,15 @@ button.danger {
   background: transparent;
 }
 
-.nav-item.active {
-  background: #f1f5f9;
+a.nav-item {
+  border-radius: 0.65rem;
+  padding: 0.7rem 1rem;
+  color: #0f172a;
+  font-weight: 700;
+  text-decoration: none;
 }
 
-.nav-item.active-sub {
-  margin-left: 0.75rem;
+a.nav-item[aria-current="page"] {
   background: #0f172a;
   color: white;
 }
@@ -225,7 +228,134 @@ button.danger {
   color: #334155;
 }
 
+a {
+  color: #1d4ed8;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+[tabindex="-1"]:focus {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.summary {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem;
+}
+
+.summary a {
+  height: 100%;
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+  padding: 1rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 1rem;
+  background: white;
+  color: #0f172a;
+  text-decoration: none;
+}
+
+.summary strong {
+  font-size: 1.6rem;
+}
+
+.panel {
+  margin-top: 1rem;
+  padding: 1.25rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 1rem;
+  background: white;
+}
+
+.panel h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.15rem;
+}
+
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rows li {
+  padding: 0.85rem 0;
+  border-top: 1px solid #e2e8f0;
+}
+
+.rows h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.rows p {
+  margin: 0.35rem 0 0;
+}
+
+.row-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.rows .actions {
+  align-items: center;
+  margin-top: 0.6rem;
+}
+
+.rows details {
+  margin-top: 0.6rem;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.budget-form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 22rem;
+  margin-top: 0.5rem;
+}
+
+.badge.warn {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.badge.bad {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
 @media (max-width: 760px) {
+  .badge {
+    white-space: normal;
+  }
+
   .app-shell {
     grid-template-columns: 1fr;
   }

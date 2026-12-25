@@ -105,6 +105,14 @@ BEGIN
   END IF;
 END;
 $jev_capability_revoke$;
+-- PLT-018 (migration 0038): per-user read marks, INSERT only (below).
+DO $jev_notification_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.notification_reads') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.notification_reads FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_notification_revoke$;
 DO $jev_budget_revoke$
 BEGIN
   IF pg_catalog.to_regclass('public.budget_reservations') IS NOT NULL THEN
@@ -261,6 +269,13 @@ $jev_budget_grant$;
 -- PLT-014: a run's identity (task, handoff, requester) is immutable for the runtime; never DELETE.
 GRANT INSERT ON TABLE task_runs TO jev_runtime;
 GRANT UPDATE (status, provider, model, started_at, finished_at, metadata) ON TABLE task_runs TO jev_runtime;
+DO $jev_notification_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.notification_reads') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.notification_reads TO jev_runtime;
+  END IF;
+END;
+$jev_notification_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;

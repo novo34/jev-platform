@@ -37,6 +37,17 @@ after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
 });
 
+const none = { total: 0, items: [] };
+const emptyDashboard = {
+  generatedAt: "2026-01-02T03:04:05.000Z", canSetBudget: true,
+  attention: { critical: 0, warning: 0, info: 0 },
+  costs: { spentChf: 0, reservedChf: 0, foreignCurrencyEvents: 0 },
+  projects: { total: 0, active: 0, withoutBudget: 0, items: [] },
+  orders: { ...none, blocked: 0 }, running: none, approvals: none,
+  problems: { ...none, blocked: 0, failed: 0, changesRequested: 0 },
+  staging: { ...none, ready: 0, failed: 0 }
+};
+
 async function pageWithSession(controlResponse) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -72,6 +83,8 @@ async function pageWithSession(controlResponse) {
         return route.fulfill({ status: 204, headers: { "Set-Cookie": `__Host-jev_session=; ${attributes}; Max-Age=0` } });
       }
       if (url.pathname === "/api/providers") return route.fulfill({ json: { providers: [] } });
+      if (url.pathname === "/api/dashboard") return route.fulfill({ json: emptyDashboard });
+      if (url.pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
       if (url.pathname === "/api/control/commands") {
         commands.push(request.postDataJSON());
         assert.equal(request.headers().authorization, undefined);
@@ -91,6 +104,7 @@ async function pageWithSession(controlResponse) {
   await page.getByLabel("Email").fill("browser-admin@example.test");
   await page.locator('input[type="password"]').fill("disposable-browser-password");
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
+  await page.getByRole("link", { name: "Ajustes" }).click();
   const form = page.getByRole("article", { name: "GitHub App" });
   await form.getByLabel("Proyecto del registro (ID)").fill("11111111-1111-4111-8111-111111111111");
   await form.getByLabel("Repositorio del registro (ID)").fill("22222222-2222-4222-8222-222222222222");
@@ -125,7 +139,7 @@ for (const [button, action] of [
     assert.equal(value.githubRequests[0].authorization, undefined);
     assert.equal(value.githubRequests[0].cookie, undefined);
     assertBrowserFindings(value);
-    await value.page.goto(origin);
+    await value.page.goto(`${origin}/#ajustes`);
     await value.form.waitFor();
     await value.page.reload();
     await value.form.waitFor();
@@ -204,5 +218,64 @@ test("browser requests recovery and submits a reset link without its fragment in
     await resetPage.getByRole("button", { name: "Cambiar contraseña" }).click();
     await resetPage.getByRole("status").filter({ hasText: "Contraseña actualizada" }).waitFor();
     assert.deepEqual(reset, { token, password });
+  } finally { await context.close(); }
+});
+
+test("browser shows the panel, sets a missing budget, marks a notice read and returns to login on expiry", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const noticeId = "33333333-3333-4333-8333-333333333333";
+  let policy = null, read = false, expired = false, put;
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (expired) return route.fulfill({ status: 401, json: { error: "UNAUTHENTICATED" } });
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") {
+      return route.fulfill({ json: { ...emptyDashboard, projects: { total: 1, active: 1, withoutBudget: policy ? 0 : 1, items: [{
+        id: projectId, name: "Proyecto de prueba", status: "ACTIVE", openOrders: 0, runningTasks: 0,
+        problemTasks: 0, pendingApprovals: 0,
+        budget: { state: policy ? "OK" : "NO_POLICY", policy, daySpentChf: 0, dayReservedChf: 0, monthSpentChf: 0, monthReservedChf: 0 }
+      }] } } });
+    }
+    if (pathname === "/api/notifications") {
+      return route.fulfill({ json: { nextCursor: null, notifications: read ? [] : [{
+        id: noticeId, projectId, taskId: null, kind: "BUDGET_HARD_STOP", severity: "CRITICAL",
+        target: { type: "PROJECT", id: projectId }, title: "Budget hard stop", body: "x",
+        createdAt: "2026-01-02T03:04:05.000Z"
+      }] } });
+    }
+    if (pathname === `/api/notifications/${noticeId}/read`) { read = true; return route.fulfill({ status: 204 }); }
+    if (pathname === `/api/projects/${projectId}/budget`) {
+      assert.equal(request.headers()["x-jev-browser-session"], "1");
+      put = request.postDataJSON();
+      policy = put;
+      return route.fulfill({ json: { currency: "CHF", policy } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("heading", { name: "Estado del trabajo" }).waitFor();
+    await page.getByText("Sin límite definido: la IA está bloqueada").waitFor();
+    await page.getByRole("link", { name: "Ver en el panel" }).click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), `project-${projectId}`);
+    await page.getByText("Definir límite").click();
+    await page.getByRole("button", { name: "Guardar límite" }).click();
+    await page.getByRole("alert").filter({ hasText: "al menos un límite" }).waitFor();
+    assert.equal(put, undefined);
+    await page.getByLabel("Límite mensual (CHF)").fill("25.5");
+    await page.getByRole("button", { name: "Guardar límite" }).click();
+    await page.getByText("Dentro del límite").waitFor();
+    assert.deepEqual(put, { monthlyLimitChf: 25.5, dailyLimitChf: null, taskLimitChf: null, warningThresholdPct: 80 });
+    await page.getByRole("button", { name: "Marcar como leído" }).click();
+    await page.getByText("No hay avisos sin leer.").waitFor();
+    expired = true;
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await page.getByRole("status").filter({ hasText: "sesión ha caducado" }).waitFor();
+    assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

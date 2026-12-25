@@ -4,8 +4,8 @@ import { AuthError, authorizeProject } from "@jev/auth";
 import { BUDGET_TIME_ZONE, BudgetStore } from "@jev/model-gateway";
 import { requireAuthenticatedUser } from "./auth.js";
 
-// PLT-017. Only an organization ADMIN sets limits. Spend and notices are read by
-// anyone with access to the project except CLIENT.
+// PLT-017. Only an organization ADMIN sets limits. Spend is read by anyone with
+// access to the project except CLIENT. Notices: notifications.ts.
 const uuid = { type: "string", format: "uuid" } as const;
 const projectParams = { type: "object", required: ["projectId"], properties: { projectId: uuid } } as const;
 const limit = { type: ["number", "null"], minimum: 0, maximum: 99999999 } as const;
@@ -85,55 +85,6 @@ export function registerBudgetRoutes(app: FastifyInstance, pool: Pool): void {
         const policy = await budgets.setPolicy(actor.organizationId, request.params.projectId, actor.id,
           { monthlyLimitChf, dailyLimitChf, taskLimitChf, warningThresholdPct });
         return reply.send({ currency: "CHF", policy });
-      } catch (error) {
-        return fail(reply, error);
-      }
-    }
-  );
-
-  // shortcut: newest 100, no paging or per-user state; the Attention Center will need both.
-  app.get<{ Params: { projectId: string } }>(
-    "/projects/:projectId/notifications",
-    { schema: { params: projectParams } },
-    async (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      try {
-        const actor = await authorize(request, request.params.projectId, "project:read");
-        const found = await pool.query(
-          `SELECT id, task_id AS "taskId", kind, title, body, status, metadata,
-                  created_at AS "createdAt", read_at AS "readAt"
-             FROM notifications WHERE project_id = $1 AND organization_id = $2
-            ORDER BY created_at DESC, id LIMIT 100`,
-          [request.params.projectId, actor.organizationId]
-        );
-        return reply.send({ notifications: found.rows });
-      } catch (error) {
-        return fail(reply, error);
-      }
-    }
-  );
-
-  app.post<{ Params: { projectId: string; notificationId: string } }>(
-    "/projects/:projectId/notifications/:notificationId/read",
-    {
-      schema: {
-        params: {
-          type: "object", required: ["projectId", "notificationId"],
-          properties: { projectId: uuid, notificationId: uuid }
-        }
-      }
-    },
-    async (request, reply) => {
-      try {
-        const actor = await authorize(request, request.params.projectId, "project:write");
-        const updated = await pool.query(
-          `UPDATE notifications SET status = 'READ', read_at = COALESCE(read_at, NOW())
-            WHERE id = $1 AND project_id = $2 AND organization_id = $3`,
-          [request.params.notificationId, request.params.projectId, actor.organizationId]
-        );
-        return updated.rowCount === 1
-          ? reply.code(204).send()
-          : reply.code(404).send({ error: "NOTIFICATION_NOT_FOUND" });
       } catch (error) {
         return fail(reply, error);
       }
