@@ -74,7 +74,8 @@ export function registerAuditRoutes(app: FastifyInstance, pool: Pool): void {
             AND ($2::boolean OR EXISTS (SELECT 1 FROM project_memberships m
                   WHERE m.project_id = a.project_id AND m.user_id = $3 AND m.role = ANY($4::text[])))
             AND ($5::uuid IS NULL OR a.project_id = $5)
-            AND ($6::uuid IS NULL OR a.task_id = $6)
+            -- GitHub control events name their task only in the evidence, and history is not rewritten.
+            AND ($6::uuid IS NULL OR (a.project_id = $13 AND (a.task_id = $6 OR a.evidence ->> 'taskId' = $6::text)))
             AND ($7::text IS NULL OR a.action = $7)
             AND ($8::text IS NULL OR a.actor_id = $8)
             AND ($9::timestamptz IS NULL OR a.created_at >= $9)
@@ -85,7 +86,8 @@ export function registerAuditRoutes(app: FastifyInstance, pool: Pool): void {
           LIMIT $12`,
         [actor.organizationId, actor.role === "ADMIN", actor.id, readers,
           query.projectId ?? null, query.taskId ?? null, query.action ?? null, query.actor ?? null,
-          query.from ?? null, query.to ?? null, query.before ?? null, query.limit + 1]
+          query.from ?? null, query.to ?? null, query.before ?? null, query.limit + 1,
+          taskProject ?? null]
       );
       const events = found.rows.slice(0, query.limit).map((row) => ({ ...row, evidence: publicEvidence(row.evidence) }));
       return reply.send({ events, nextCursor: found.rows.length > query.limit ? events.at(-1)!.id as string : null });

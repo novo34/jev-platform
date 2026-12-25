@@ -176,6 +176,14 @@ describe("GET /audit", () => {
     for (const denied of ["developer", "client"]) expect((await get(denied)).statusCode).toBe(403);
     expect((await app.inject({ method: "GET", url: "/audit" })).statusCode).toBe(401);
   });
+
+  it("finds control events that name their task only in the evidence, within its project", async () => {
+    const evidence = JSON.stringify({ taskId: taskA });
+    await seed("linked", { action: "GITHUB_CREATE_PR", evidence });
+    await seed("elsewhere", { project_id: projectB, action: "GITHUB_CREATE_PR", evidence });
+    expect(await ids("admin", `?taskId=${taskA}&action=GITHUB_CREATE_PR`)).toEqual([seeded.linked]);
+    expect(await ids("auditor", `?taskId=${taskA}&action=GITHUB_CREATE_PR`)).toEqual([seeded.linked]);
+  });
 });
 
 describe("authentication events", () => {
