@@ -392,7 +392,10 @@ test("browser sends a verified task to staging at 375 px and follows it until it
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     status = "FAILED"; stagingRun = { status: "SUCCEEDED", reason: "healthCheck: health_status_503" };
     await page.getByText("healthCheck: health_status_503").waitFor({ timeout: 15_000 }); // polled, no click
-    await page.getByText("Desde aquí no se puede reintentar").waitFor();
+    await page.getByRole("button", { name: "Reintentar envío a staging" }).click();
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByText("Desplegando en staging…").waitFor();
+    assert.deepEqual(commands[1], commands[0]);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

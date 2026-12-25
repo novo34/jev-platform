@@ -26,11 +26,10 @@ primer envío solo lo hace un ADMIN. Si el commit ya está integrado en este cic
 | Worker muerto durante el despliegue | La cola recupera el job (3 intentos). El despliegue a medias queda `RUNNING` como registro. |
 | Worker muerto tras `READY`, antes de la transición | El reintento o la recuperación periódica del worker de staging mueven la tarea sin redesplegar. |
 | Configuración del worker errónea (no hay despliegue) | La tarea sigue `STAGING` con el motivo; corregir y pulsar «Reintentar envío a staging» (mismo SHA). |
-| Tarea `FAILED` o `BLOCKED` por el despliegue | No hay reintento: la base no permite volver a `STAGING`. |
+| Tarea `FAILED` o `BLOCKED` por el despliegue | «Reintentar envío a staging»: mismo SHA integrado, sin otra integración (migración `0042`). |
 
-Límite conocido: desde `FAILED` o `BLOCKED` las transiciones solo permiten `READY`, `RUNNING` o `REJECTED`, y hoy
-ninguna pantalla las lanza. Un operador tiene que devolver la tarea a `RUNNING` (`jev_transition_task`) para un nuevo
-ciclo de desarrollo y verificación. Los errores de Dokploy (por ejemplo, un tiempo de espera) cuentan como `FAILED`.
+La base solo admite volver a `STAGING` si la última transición salió de `STAGING`. Una tarea que falló en desarrollo o
+verificación sigue necesitando un ciclo nuevo, y hoy ninguna pantalla lo lanza.
 La firma caduca a las 24 h: una tarea `VERIFIED` sin integrar cuya firma caducó tampoco se puede enviar.
 
 ## Activación

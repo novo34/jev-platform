@@ -185,13 +185,11 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               {data.task.status === "BLOCKED" ? "Motivo del bloqueo" : data.task.status === "FAILED" ? "Motivo del fallo"
                 : "El último intento no terminó"}: <code>{data.stagingRun.reason}</code>
             </p> : null}
-            {["BLOCKED", "FAILED"].includes(data.task.status) ? <p className="muted small">
-              Desde aquí no se puede reintentar: la tarea necesita un nuevo ciclo de trabajo y verificación. Avisa al operador.
-            </p> : running ? null : <>
+            {running ? null : <>
               <button type="button" className="primary" disabled={busy || !data.actions.sendToStaging.allowed}
                 aria-describedby={data.actions.sendToStaging.allowed ? undefined : "why-send"}
                 onClick={() => { setError(""); setNotice(""); setPending("STAGING"); }}>
-                {data.task.status === "STAGING" ? "Reintentar envío a staging" : "Enviar a staging"}
+                {data.task.status !== "VERIFIED" ? "Reintentar envío a staging" : "Enviar a staging"}
               </button>
               {data.actions.sendToStaging.allowed ? <p className="muted small">
                 Integra el commit verificado en la rama de staging y lo despliega. No toca producción.

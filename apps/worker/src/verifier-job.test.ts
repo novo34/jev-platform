@@ -774,7 +774,28 @@ describe("signed technical verification", () => {
       await work();
       expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["SUCCEEDED", "FAILED"]);
       expect(await reason(taskId)).toBe("healthCheck: health_status_503");
+      // The same SHA can be deployed again, without another integration and without ADMIN.
+      publicSite = () => new Response("ok");
+      const before = merges();
+      expect((await send(taskId, "DEVELOPER")).statusCode).toBe(200);
+      expect(await taskStatus(taskId)).toBe("STAGING");
+      await work();
+      const [first, second] = await jobs(taskId);
+      expect([merges(), second.payload, await taskStatus(taskId)]).toEqual([before, first.payload, "AWAITING_HUMAN"]);
+      expect((await review(taskId)).actions.approve.allowed).toBe(true);
+    });
+
+    it("never sends to staging a task that failed outside staging", async () => {
+      const taskId = await signed();
+      publicSite = () => new Response("down", { status: 503 });
+      await send(taskId);
+      await work();
+      for (const status of ["RUNNING", "FAILED"]) {
+        await admin.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [taskId, status, userId]);
+      }
       await refused(send(taskId), 409, "TASK_NOT_VERIFIED");
+      await expect(runtime.query("SELECT jev_transition_task($1,'STAGING','USER',$2,'test','{}'::jsonb)", [taskId, userId]))
+        .rejects.toThrow(/illegal task status transition/);
     });
 
     it("keeps STAGING while attempts remain and blocks on the last one", async () => {
@@ -787,6 +808,9 @@ describe("signed technical verification", () => {
       await work(image, 1);
       expect([(await jobs(taskId))[0].status, await taskStatus(taskId)]).toEqual(["FAILED", "BLOCKED"]);
       expect(await reason(taskId)).toMatch(/^staging deployment blocked \(degraded/);
+      expect((await send(taskId)).statusCode).toBe(200);
+      await work();
+      expect(await taskStatus(taskId)).toBe("AWAITING_HUMAN");
     });
 
     it("keeps STAGING on a worker configuration mistake, so sending again retries the same SHA", async () => {

@@ -23,6 +23,8 @@ export interface StagingSendState {
   verifiedId: string | null;
   /** SHA on the staging branch when this head is already integrated in this cycle. */
   integratedSha: string | null;
+  /** FAILED or BLOCKED by its staging deployment, not by development or verification. */
+  stoppedInStaging: boolean;
   /** Latest deployment job of the task. */
   job: { status: string; lastError: string | null; result: Record<string, unknown> | null } | null;
   /** Another task of the repository is being deployed. */
@@ -36,6 +38,8 @@ export interface StagingSendState {
 export async function readStagingSendState(pool: Pool, userId: string, projectId: string, taskId: string): Promise<StagingSendState | null> {
   const task = (await pool.query(
     `SELECT t.status, r.id AS repository_id, r.full_name,
+            (t.status IN ('BLOCKED','FAILED') AND (SELECT h.from_status FROM task_state_history h
+              WHERE h.task_id = t.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1) = 'STAGING') AS stopped,
             (btrim(coalesce(r.staging_branch,'')) <> '' AND btrim(coalesce(r.staging_url,'')) <> ''
               AND r.staging_database_enabled) AS configured,
             (SELECT p.status = 'ACTIVE' FROM projects p WHERE p.id = t.project_id) AS active,
@@ -71,7 +75,7 @@ export async function readStagingSendState(pool: Pool, userId: string, projectId
   return {
     status: task.status, repositoryId: task.repository_id, repositoryFullName: task.full_name, commitSha, pullRequestNumber,
     verifiedId: verified?.id ?? null, integratedSha: integration?.sha ?? null, job: job ?? null,
-    repositoryBusy: task.busy === true, configured: task.configured === true, projectActive: task.active === true,
+    stoppedInStaging: task.stopped === true, repositoryBusy: task.busy === true, configured: task.configured === true, projectActive: task.active === true,
     identity: task.identity === true, connected: task.connected === true
   };
 }
@@ -82,7 +86,7 @@ export function stagingBlockers(state: StagingSendState, actor: AuthenticatedUse
   if (!enabled) return ["STAGING_DISABLED"];
   const active = state.job !== null && ["QUEUED", "RUNNING"].includes(state.job.status);
   if (state.status === "STAGING" && active) return ["STAGING_IN_PROGRESS"];
-  if (state.status !== "VERIFIED" && !(state.status === "STAGING" && state.integratedSha)) return ["TASK_NOT_VERIFIED"];
+  if (state.status !== "VERIFIED" && !((state.status === "STAGING" || state.stoppedInStaging) && state.integratedSha)) return ["TASK_NOT_VERIFIED"];
   const reasons: string[] = [];
   if (!canWrite) reasons.push("ROLE_NOT_ALLOWED");
   if (!state.projectActive) reasons.push("PROJECT_NOT_ACTIVE");
@@ -143,10 +147,11 @@ export async function sendToStaging(
     try {
       await client.query("SELECT jev_lock_project_scope($1::uuid)", [command.projectId]);
       const status = (await client.query("SELECT status FROM tasks WHERE id=$1", [taskId.data])).rows[0].status;
-      if (status === "VERIFIED") {
+      if (status !== state.status) throw new ControlError("CONFLICT", "REVIEW_STALE");
+      if (status !== "STAGING") {
         await client.query("SELECT jev_transition_task($1,'STAGING','USER',$2,'send_to_staging',$3::jsonb)",
           [taskId.data, context.actor.id, JSON.stringify({ revision })]);
-      } else if (status !== "STAGING") throw new ControlError("CONFLICT", "TASK_NOT_VERIFIED");
+      }
       // Under the repository lock nobody else can queue: the count makes each retry a new key.
       const job = (await client.query(
         `INSERT INTO jobs (queue, job_type, payload, idempotency_key, max_attempts, correlation_id, project_id, task_id)
