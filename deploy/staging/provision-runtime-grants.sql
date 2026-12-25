@@ -45,7 +45,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
     JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
     WHERE n.nspname = 'public' AND t.relkind IN ('r','p')
-      AND t.relname IN ('tasks','approvals','deployments','environments','task_state_history','github_operations','github_user_identities')
+      AND t.relname IN ('tasks','approvals','deployments','environments','task_state_history','github_operations','github_user_identities','audit_events')
       AND a.attnum > 0 AND NOT a.attisdropped
   LOOP
     EXECUTE format(
@@ -111,6 +111,8 @@ BEGIN
   END IF;
 END;
 $jev_budget_revoke$;
+-- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
+REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
 REVOKE ALL ON TABLE task_runs FROM PUBLIC, jev_runtime;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

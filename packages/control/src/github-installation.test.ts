@@ -93,7 +93,10 @@ afterAll(async () => {
   await pool.query("DELETE FROM github_user_identities WHERE organization_id=$1", [organizationId]);
   await pool.query("DELETE FROM github_repository_installations WHERE repository_id=$1", [repositoryId]);
   await pool.query("DELETE FROM github_installations WHERE installation_id=17");
-  await pool.query("DELETE FROM audit_events WHERE organization_id=$1", [organizationId]);
+  // Owner-only teardown: audit history is append-only (PLT-030).
+  await pool.query(`ALTER TABLE audit_events DISABLE TRIGGER USER;
+    DELETE FROM audit_events WHERE organization_id IN ('${organizationId}', '${foreignOrganizationId}');
+    ALTER TABLE audit_events ENABLE TRIGGER USER`);
   await pool.query("DELETE FROM project_memberships WHERE user_id=$1", [developerId]);
   await pool.query("DELETE FROM auth_sessions WHERE user_id IN ($1,$2)", [userId, developerId]);
   await pool.query("DELETE FROM repositories WHERE id IN ($1,$2)", [repositoryId, foreignRepositoryId]);

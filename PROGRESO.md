@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-021-aprobaciones`, desde `main` (`6a39be8`, PLT-019 ya fusionada en la PR #72); el head vigente se consulta en su PR.
+- Rama de trabajo: `feat/plt-021-aprobaciones`, desde `main` (`6a39be8`), con PLT-015 (PR #73) y PLT-030 (`1066448`, PR #74) ya combinadas; el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -30,7 +30,7 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-042 está DONE en Foundation (0cca18a) y NEXT_TASK da PLT-014. Las piezas 1 (plan de edición, PR #69, 8308023) y 2 (commit atómico, PR #68, 88e4ec7) están fusionadas; la 3 (ejecutor) está en la PR #70: comprobar el CI y la revisión de su SHA y fusionar si procede; aplicar las migraciones 0036 y 0037 y ambos permisos antes que el código. Después, con autorización del operador por el gasto, prueba real de una tarea R0/R1 en un host dedicado con Docker (docs/DEVELOPER_RUNNER.md), con presupuesto CHF fijado. Siguen abiertos: generadores de PLT-040 sin probar con proveedor real, lector y escritura de GitHub del ejecutor sin probar contra GitHub real, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052."
+  "next_action": "PLT-014 pieza 3 está en main (e4fd1cf, PR #70). PLT-015 está implementado en la rama feat/plt-015-verificador y falta: revisión independiente, PR con CI y Greptile sobre su SHA, y fusionar si procede (la migración 0038 pertenece a otra PR abierta: al integrar la segunda, unir las listas de persistence.test.ts y el recuento de verify-db-topology.mjs). Antes de desplegar, aplicar las migraciones pendientes y ambos permisos antes que el código. La prueba real del ejecutor y del verificador exige autorización del operador por el gasto, host dedicado con Docker y presupuesto CHF. Siguen abiertos: PLT-040 sin probar con proveedor real, GitHub real del ejecutor sin probar, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052. next_task no cambia hasta que Foundation lo actualice."
 }
 ```
 
@@ -74,7 +74,61 @@ PLT-021, revisión de staging y aprobación humana (rama `feat/plt-021-aprobacio
 - Limitaciones: ningún código lleva hoy una tarea a `AWAITING_HUMAN` (el job de staging no está registrado), así
   que el flujo solo se ha probado con datos preparados; el panel no lista las tareas ya aprobadas (se llega por la
   fila de staging o por la dirección de la revisión); un despliegue posterior en el mismo entorno se avisa, no
-  bloquea; las verificaciones de PLT-015 (`task_runs`) aún no se leen.
+  bloquea. El informe del agente verificador (`task_runs`)
+  se muestra si no hay uno firmado, y no permite fusionar.
+
+PLT-030, persistencia e inmutabilidad de la auditoría (rama `feat/plt-030-auditoria`, sobre `6a39be8`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Se leyeron el backlog (PLT-030, FND-017),
+  `audit/`, `audit-event.schema.json` y `authz/` en Foundation `0cca18a` (solo lectura). Fuera: interfaz web.
+- Migración 0040 (la 0039 es de otra PR): triggers que rechazan `UPDATE`, `DELETE` y `TRUNCATE` de
+  `audit_events` también al propietario, y tres índices. Las claves foráneas no tienen `ON DELETE`: borrar un
+  proyecto o tarea auditados falla. Los dos scripts de provisión revocan todo y conceden solo `INSERT` (más el
+  `SELECT` común); `verify-db-topology.mjs` comprueba triggers y privilegios, con caso negativo en el smoke.
+- API `GET /audit`: filtros `projectId`, `taskId`, `action`, `actor`, `from`, `to`, cursor `before` y límite 100.
+  ADMIN ve su organización; `PROJECT_MANAGER` y `AUDITOR` sus proyectos (permiso `audit:read` existente);
+  `DEVELOPER` y `CLIENT` 403; filtro fuera del alcance 404. `evidence` sale filtrada por lista de claves.
+- Eventos nuevos, en la transacción de la acción: `AUTH_LOGIN` (éxito y rechazo de cuenta existente),
+  `AUTH_LOGOUT` y `AUTH_PASSWORD_RESET`.
+- Límites: propietario o superusuario pueden desactivar los triggers y no hay cadena de hash (FND-017 no la
+  pide). El runtime puede insertar eventos con actor o fecha arbitrarios. Sin evento: 403 fuera del plano de
+  control (FND-017 pide auditar denegaciones; queda pendiente), intentos con cuenta desconocida, alta de tareas,
+  solicitud de recuperación y despliegues del `STAGING_DEPLOY` aún sin registrar. La razón textual que ya
+  escribe `ControlService` sigue en la base; la API solo devuelve códigos.
+- Pruebas (PostgreSQL local 55432): db 41, auth 5, projects 9, model-gateway 236, work-orders 157 (1 omitida),
+  execution-plan 160 (4 omitidas), control 181, queue 6, workspace 82 (9 omitidas), staging 121 (1 omitida),
+  worker 85 (1 omitida) y api 122 de 123; la restante (`seed-dev.test.ts`) superó los 5 s de tiempo límite y sus
+  3 pruebas pasan con 30 s. `typecheck` y `build` correctos. Smoke restringido correcto con una copia temporal
+  que solo cambia el nombre de base exigido (`plt030_smoke` en vez de `jev_test`). Sin comprobar: CI, datos y
+  volumen reales de staging.
+- Higiene: copia temporal del smoke y base `plt030_smoke` eliminadas; quedan las bases `plt030_api`,
+  `plt030_db` y `plt030_worker`. Las pruebas que limpian auditoría desactivan los triggers como propietario.
+- Reanudación: abrir la PR y comprobar CI y revisión de su SHA. Despliegue: aplicar la 0040 (los índices
+  bloquean escrituras de `audit_events` mientras se crean), reejecutar el script de permisos y desplegar código.
+
+PLT-015, ejecución real del agente verificador (rama `feat/plt-015-verificador`, sobre `e4fd1cf`), 2026-12-25.
+Inicio por encargo del coordinador de la sesión; Foundation consultada en solo lectura (`0cca18a`).
+
+- Cambio: job `VERIFIER_RUN` (cola `verifier`, `apps/worker/src/verifier-job.ts`, `verification-checks.ts`,
+  `verifier-runner.ts`), `POST`/`GET /projects/:projectId/tasks/:taskId/verification`,
+  `VerificationRunService`, `ExecutionPlanService.loadVerifiableTask`, `Workspace.commitDiff` y
+  `baseBranch`, y migración `0039_verification_runs.sql` (`task_runs.head_sha`, unicidad por tarea y SHA,
+  verificación terminada inmutable) con el inventario de triggers de `verify-db-topology.mjs` (40).
+  Sin permisos nuevos. `docker-compose.staging.yml` no cambia. Detalle en `docs/VERIFIER_RUNNER.md`.
+- Decisiones: rechazo determinista sin llamar al modelo; el modelo solo endurece; una ejecución sin
+  veredicto y sin llamada de modelo queda `CANCELLED` y permite reencolar el mismo SHA; una compilación
+  nunca prueba un criterio; `VERIFIED` no lleva informe firmado, así que integración y merge siguen
+  bloqueados.
+- Validaciones (local, Windows, proveedor y GitHub simulados, `JEV_DOCKER_TESTS=1`): worker 128/128
+  (incluye verificación con Docker real y repositorio local), db 41/41, execution-plan 160 y 4 omitidas,
+  control 181/181 y 25/25, queue 6/6, workspace 91/91, api 104/104, typecheck, build,
+  `smoke:restricted-runtime` en PostgreSQL 16 desechable (38 migraciones), `git diff --check` y
+  `check-progress.py --base`. El smoke detectó dos veces el inventario de la compuerta de base de datos
+  (trigger nuevo y CHECK nuevo) y quedó corregido. CI y Greptile: NOT_RUN.
+- Limitaciones: API, navegador, E2E y base de datos no tienen productor de evidencia y bloquean si se
+  exigen; solo R0/R1; sin prueba con proveedor ni GitHub real; criterio de Foundation PLT-015 sin marcar.
+- Higiene: sin dependencias nuevas; arranque de los dos runners compartido en `loadModelRunner`; bases
+  `plt015_*` y contenedor de PostgreSQL del smoke son desechables.
 
 PLT-019, Dashboard MVP (rama `feat/plt-019-dashboard`, sobre `b7a5d81`), 2026-12-25.
 
@@ -660,8 +714,9 @@ valor ficticio del CI usa `jev.iare.io`. Sin despliegue ni llamadas a proveedore
 
 ## Siguiente paso exacto
 
-PLT-021: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. Cuando PLT-015 esté
-fusionada, ampliar `readVerificationReport` para leer sus resultados. No cambia `next_task`.
+PLT-021: abrir su PR, comprobar el CI y la revisión de su SHA y fusionarla si procede. No cambia `next_task`.
+
+PLT-015 (`a08b5ce`) y PLT-030 (`1066448`) están fusionadas. Fijar límites CHF antes de activar cualquiera de los dos runners, cuya prueba real requiere autorización del operador por el gasto. La prueba real de los generadores con proveedor también. Lo siguiente sobre PLT-052 se conserva a continuación.
 
 PLT-042 está DONE en Foundation (`0cca18a`). En PLT-014 las tres piezas están fusionadas (`e4fd1cf`): falta la prueba real con una tarea de bajo riesgo, que requiere autorización del operador por el gasto y un presupuesto CHF. La prueba real de los generadores con proveedor requiere la misma autorización. Lo siguiente sobre PLT-052 se conserva a continuación.
 

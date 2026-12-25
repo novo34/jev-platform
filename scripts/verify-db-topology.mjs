@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 45,
+  assert(expected.size === 48,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -322,7 +322,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -627,6 +627,19 @@ async function validateDeveloperRunPrivileges(pool) {
     "task_runs privileges drifted from the audited developer-run grants");
 }
 
+/** PLT-030: the runtime appends audit events; it can never rewrite or remove them. */
+async function validateAuditPrivileges(pool) {
+  const row = (await pool.query(`
+    SELECT pg_catalog.has_table_privilege('public.audit_events', 'INSERT') AS can_append,
+           pg_catalog.has_table_privilege('public.audit_events', 'UPDATE') OR
+           pg_catalog.has_table_privilege('public.audit_events', 'DELETE') OR
+           pg_catalog.has_table_privilege('public.audit_events', 'TRUNCATE') OR
+           pg_catalog.has_table_privilege('public.audit_events', 'TRIGGER') OR
+           pg_catalog.has_any_column_privilege('public.audit_events', 'UPDATE') AS can_rewrite
+  `)).rows[0];
+  assert(row.can_append && !row.can_rewrite, "audit_events privileges drifted from append-only");
+}
+
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */
 export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
   const runtime = parseConnection(runtimeUrl, "DATABASE_URL");
@@ -698,6 +711,7 @@ export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
     await assertRestrictedRuntimeRole(runtimePool);
     await validateDefinerSurface(runtimePool);
     await validateDeveloperRunPrivileges(runtimePool);
+    await validateAuditPrivileges(runtimePool);
     await validateTriggerInvariants(runtimePool);
     await validateEventTriggers(runtimePool);
     await validateRewriteRules(runtimePool);

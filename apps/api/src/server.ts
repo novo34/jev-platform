@@ -40,7 +40,8 @@ if (githubVariables.some((name) => process.env[name] !== undefined)) {
   githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys);
 }
 const app = buildApi({
-  pool, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1", passwordRecovery: resendPasswordRecovery(process.env),
+  pool, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
+  verifierRunner: process.env.JEV_VERIFIER_RUNNER === "1", passwordRecovery: resendPasswordRecovery(process.env),
   // Without a GitHub App the context is built from product records only.
   executionPlan: githubOperations && { contextSources: [repositoryContextSource(pool, githubOperations)] }
 });
