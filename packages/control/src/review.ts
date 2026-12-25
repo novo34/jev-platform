@@ -1,0 +1,122 @@
+import { createApproval, type Queryable } from "@jev/db";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { ControlError, type ControlCommand, type ControlContext } from "./types.js";
+
+// PLT-021. The one place that says what a human review is looking at. The read
+// model and the decision share it, so both judge the same snapshot.
+const sha = z.string().regex(/^[a-f0-9]{40}$/);
+const decisionPayload = z.object({
+  decision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]),
+  deploymentId: z.uuid().nullable(),
+  commitSha: sha.nullable(),
+  comment: z.string().trim().max(2000).optional()
+}).strict();
+
+export interface ReviewState {
+  status: string;
+  repository: { id: string; fullName: string } | null;
+  deployment: { id: string; status: string; url: string | null; revision: string; createdAt: Date;
+    environment: string; newerRevision: string | null } | null;
+  /** Task head that the deployed revision integrates; null when the ledger does not prove it. */
+  commitSha: string | null;
+  pullRequest: { number: number; url: string } | null;
+}
+
+export async function readReviewState(db: Queryable, projectId: string, taskId: string): Promise<ReviewState | null> {
+  const task = (await db.query(
+    `SELECT t.status, r.id AS repository_id, r.full_name
+       FROM tasks t LEFT JOIN repositories r ON r.id = t.repository_id
+      WHERE t.id = $1 AND t.project_id = $2`, [taskId, projectId])).rows[0];
+  if (!task) return null;
+
+  // Same "latest staging deployment of the task" as the database triggers.
+  const d = (await db.query(
+    `SELECT d.id, d.status, d.url, d.revision, d.created_at, e.name,
+            (SELECT n.revision FROM deployments n
+              WHERE n.environment_id = d.environment_id AND n.insertion_seq > d.insertion_seq
+                AND n.revision IS DISTINCT FROM d.revision
+              ORDER BY n.insertion_seq DESC LIMIT 1) AS newer_revision
+       FROM deployments d
+       JOIN environments e ON e.id = d.environment_id AND e.kind = 'staging'
+        AND e.project_id = d.project_id AND e.repository_id = d.repository_id
+       JOIN tasks t ON t.id = d.task_id AND t.project_id = d.project_id AND t.repository_id = d.repository_id
+      WHERE d.task_id = $1 AND d.project_id = $2
+      ORDER BY d.insertion_seq DESC LIMIT 1`, [taskId, projectId])).rows[0];
+
+  // The deployed revision itself selects the integration.
+  const integrated = d ? (await db.query(
+    `SELECT DISTINCT result->>'headSha' AS head FROM github_operations
+      WHERE task_id = $1 AND project_id = $2 AND action = 'GITHUB_INTEGRATE_STAGING' AND status = 'SUCCESS'
+        AND result->>'sha' = $3`, [taskId, projectId, d.revision])).rows : [];
+  const head = integrated.length === 1 && sha.safeParse(integrated[0].head).success ? integrated[0].head as string : null;
+
+  const prs = (await db.query(
+    `SELECT result->>'number' AS number FROM github_operations
+      WHERE task_id = $1 AND project_id = $2 AND action = 'GITHUB_CREATE_PR' AND status = 'SUCCESS'`,
+    [taskId, projectId])).rows;
+  const number = prs.length === 1 ? Number(prs[0].number) : NaN;
+
+  return {
+    status: task.status,
+    repository: task.repository_id ? { id: task.repository_id, fullName: task.full_name } : null,
+    deployment: d ? { id: d.id, status: d.status, url: /^https?:\/\//i.test(d.url ?? "") ? d.url : null,
+      revision: d.revision, createdAt: d.created_at, environment: d.name, newerRevision: d.newer_revision } : null,
+    commitSha: head,
+    pullRequest: task.full_name && Number.isSafeInteger(number) && number > 0
+      ? { number, url: `https://github.com/${task.full_name}/pull/${number}` } : null
+  };
+}
+
+const notInReview = (status: string) => status !== "AWAITING_HUMAN" && status !== "APPROVED";
+
+/** Why a decision is not possible on this snapshot (empty: possible). Roles are checked apart. */
+export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHANGES_REQUESTED" | "REJECTED"): string[] {
+  if (notInReview(state.status) || (state.status === "APPROVED" && decision !== "CHANGES_REQUESTED")) {
+    return ["TASK_NOT_IN_REVIEW"];
+  }
+  if (decision !== "APPROVED") return [];
+  const reasons: string[] = [];
+  if (!state.deployment) reasons.push("NO_STAGING_DEPLOYMENT");
+  else {
+    if (state.deployment.status !== "READY") reasons.push("STAGING_NOT_READY");
+    if (!state.deployment.url) reasons.push("STAGING_URL_MISSING");
+    if (!state.commitSha) reasons.push("REVISION_NOT_INTEGRATED");
+  }
+  if (!state.pullRequest) reasons.push("NO_PULL_REQUEST");
+  return reasons;
+}
+
+/** REVIEW_TASK, inside the ControlService transaction. The database triggers remain authoritative. */
+export async function decideReview(client: PoolClient, command: ControlCommand, context: ControlContext) {
+  const taskId = z.uuid().safeParse(command.targetId);
+  const parsed = decisionPayload.safeParse(command.payload);
+  if (!taskId.success || !parsed.success) throw new ControlError("INVALID_COMMAND", "INVALID_REVIEW_DECISION");
+  const { decision, deploymentId, commitSha, comment } = parsed.data;
+  if (decision !== "APPROVED" && !comment) throw new ControlError("INVALID_COMMAND", "COMMENT_REQUIRED");
+
+  // Deployments, GitHub operations and task transitions take this lock too.
+  await client.query("SELECT jev_lock_project_scope($1::uuid)", [command.projectId]);
+  const state = await readReviewState(client, command.projectId, taskId.data);
+  if (!state) throw new ControlError("NOT_FOUND", "task not found");
+  if (notInReview(state.status)) throw new ControlError("CONFLICT", "TASK_NOT_IN_REVIEW");
+  if ((state.deployment?.id ?? null) !== deploymentId || state.commitSha !== commitSha) {
+    throw new ControlError("CONFLICT", "REVIEW_STALE");
+  }
+  const [blocker] = decisionBlockers(state, decision);
+  if (blocker) throw new ControlError("CONFLICT", blocker);
+
+  const evidence = { ...(deploymentId ? { stagingDeploymentId: deploymentId } : {}), ...(comment ? { comment } : {}),
+    source: "human_review" };
+  const approvalId = await createApproval(client, {
+    projectId: command.projectId, taskId: taskId.data, actorUserId: context.actor.id, decision,
+    revision: state.deployment?.revision, commitSha: state.commitSha ?? undefined,
+    pullRequestUrl: state.pullRequest?.url, stagingUrl: state.deployment?.url ?? undefined, evidence
+  });
+  // Rework of an APPROVED task is transitioned by jev_create_approval itself (0017).
+  if (state.status === "AWAITING_HUMAN") {
+    await client.query("SELECT jev_transition_task($1,$2,'USER',$3,'human_review',$4::jsonb)",
+      [taskId.data, decision, context.actor.id, JSON.stringify(evidence)]);
+  }
+  return { approvalId, status: decision };
+}

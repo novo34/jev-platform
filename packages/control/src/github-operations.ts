@@ -281,8 +281,37 @@ export class GitHubOperations {
     return actor;
   }
 
-  /** Signed independent verification for the task's current cycle, read under the project lock. */
-  private async verificationAssertion(db: PoolClient, scope: Scope, projectId: string, taskId: string,
+  /**
+   * PLT-021, read only: which local evidence GITHUB_MERGE_PR would miss right now. Empty does not
+   * authorize anything: the merge repeats these checks under lock and also asks GitHub.
+   */
+  async mergeBlockers(input: { organizationId: string; projectId: string; repositoryId: string; repositoryFullName: string;
+    taskId: string; userId: string; pullRequestNumber: number; commitSha: string }): Promise<string[]> {
+    const reasons: string[] = [];
+    if (!this.policy) reasons.push("MERGE_POLICY_NOT_CONFIGURED");
+    const local = (await this.pool.query(
+      `SELECT EXISTS (SELECT 1 FROM github_user_identities WHERE organization_id=$1 AND user_id=$2) AS identity,
+              EXISTS (SELECT 1 FROM github_repository_installations WHERE repository_id=$3) AS connected,
+              EXISTS (SELECT 1 FROM approvals WHERE task_id=$4 AND decision='APPROVED' AND NOT stale
+                AND commit_sha=$5 AND pull_request_url=$6) AS approved`,
+      [input.organizationId, input.userId, input.repositoryId, input.taskId, input.commitSha,
+        `https://github.com/${input.repositoryFullName}/pull/${input.pullRequestNumber}`])).rows[0];
+    if (!local.identity) reasons.push("GITHUB_IDENTITY_REQUIRED");
+    if (!local.connected) reasons.push("REPOSITORY_NOT_CONNECTED");
+    if (!local.approved) reasons.push("APPROVAL_MISSING");
+    try {
+      await this.verificationAssertion(this.pool,
+        { organizationId: input.organizationId, repositoryKey: input.repositoryId, fullName: input.repositoryFullName },
+        input.projectId, input.taskId, input.pullRequestNumber, input.commitSha);
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      reasons.push("SIGNED_EVIDENCE_MISSING");
+    }
+    return reasons;
+  }
+
+  /** Signed independent verification for the task's current cycle; merges read it under the project lock. */
+  private async verificationAssertion(db: Pool | PoolClient, scope: Pick<Scope, "organizationId" | "repositoryKey" | "fullName">, projectId: string, taskId: string,
     pullRequestNumber: number, commitSha: string): Promise<() => void> {
     // Read under the existing project lock: Task transitions cannot substitute
     // evidence or start a new verification cycle while a merge is authorized.

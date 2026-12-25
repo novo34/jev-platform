@@ -279,3 +279,108 @@ test("browser shows the panel, sets a missing budget, marks a notice read and re
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser reviews a task: stale decision, required comment, disabled production merge and expiry", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const taskId = "44444444-4444-4444-8444-444444444444", projectId = "11111111-1111-4111-8111-111111111111";
+  const commands = [], errors = [];
+  let deploymentId = "55555555-5555-4555-8555-555555555555", status = "AWAITING_HUMAN", expired = false;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const open = { allowed: true, reasons: [] };
+  const view = () => ({
+    task: { id: taskId, projectId, projectName: "Proyecto de prueba", title: "Tarea en revisión", status, risk: "R2",
+      criteria: ["Criterio de prueba"], objective: null },
+    repository: { id: "22222222-2222-4222-8222-222222222222", fullName: "demo/repo" },
+    staging: { id: deploymentId, status: "READY", url: "https://staging.example.test", revision: "c".repeat(40),
+      createdAt: "2026-01-02T03:04:05.000Z", environment: "staging", newerRevision: null, stages: null },
+    commitSha: "b".repeat(40), pullRequest: { number: 9, url: "https://github.com/demo/repo/pull/9" },
+    changes: null, report: null, decisions: [],
+    actions: { approve: open, requestChanges: open, reject: open,
+      merge: { allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"] } }
+  });
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (expired) return route.fulfill({ status: 401, json: { error: "UNAUTHENTICATED" } });
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, approvals: { total: 1, items: [{
+      id: taskId, projectId, projectName: "Proyecto de prueba", title: "Tarea en revisión", status, risk: "R2",
+      updatedAt: "2026-01-02T03:04:05.000Z" }] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: view() });
+    if (pathname === "/api/control/commands") {
+      commands.push(request.postDataJSON());
+      if (commands.length === 1) {
+        deploymentId = "66666666-6666-4666-8666-666666666666";
+        return route.fulfill({ status: 409, json: { ok: false, error: { code: "CONFLICT", message: "REVIEW_STALE" } } });
+      }
+      status = "CHANGES_REQUESTED";
+      return route.fulfill({ json: { ok: true, data: {} } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea en revisión" }).click();
+    await page.getByRole("link", { name: "https://staging.example.test" }).waitFor();
+    await page.getByText("No hay informe de verificación.").waitFor();
+    assert.ok(await page.getByRole("button", { name: "Fusionar a producción" }).isDisabled());
+    await page.getByText("Falta una verificación independiente firmada").waitFor();
+
+    await page.getByRole("button", { name: "Aprobar", exact: true }).click();
+    assert.equal(commands.length, 0); // nothing is sent before confirming
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByRole("alert").filter({ hasText: "cambiaron desde que cargaste" }).waitFor();
+    assert.equal(commands[0].payload.deploymentId, "55555555-5555-4555-8555-555555555555");
+
+    await page.getByRole("button", { name: "Pedir cambios" }).click();
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    assert.equal(commands.length, 1); // the comment is required
+    await page.getByLabel("Comentario (obligatorio)").fill("Falta una validación");
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByRole("status").filter({ hasText: "Cambios solicitados" }).waitFor();
+    assert.deepEqual(commands[1], { action: "REVIEW_TASK", projectId, targetId: taskId, payload: {
+      decision: "CHANGES_REQUESTED", deploymentId, commitSha: "b".repeat(40), comment: "Falta una validación" } });
+
+    expired = true;
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await page.getByRole("status").filter({ hasText: "sesión ha caducado" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser never shows a late response of another task", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const slow = "77777777-7777-4777-8777-777777777777", current = "88888888-8888-4888-8888-888888888888";
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const view = (id, title) => ({
+    task: { id, projectId: id, projectName: "Proyecto", title, status: "RUNNING", risk: "R1", criteria: [], objective: null },
+    repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, decisions: [],
+    report: { source: "VERIFIER_RUN", verdict: "REJECTED", commitSha: null, issuer: "modelo", issuedAt: null, reasons: ["CI_FAILED"],
+      criteria: [{ id: "AC1", criterion: "Suma bien", verdict: "NOT_SATISFIED", reason: "resta" }], evidence: [] },
+    actions: { approve: closed, requestChanges: closed, reject: closed, merge: closed }
+  });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === `/api/tasks/${slow}/review`) { await held; return route.fulfill({ json: view(slow, "Tarea lenta") }); }
+    if (pathname === `/api/tasks/${current}/review`) return route.fulfill({ json: view(current, "Tarea actual") });
+    return route.abort();
+  });
+  try {
+    await page.goto(`${origin}/#revision/${slow}`);
+    await page.getByText("Cargando revisión").waitFor();
+    await page.evaluate((id) => { location.hash = `revision/${id}`; }, current);
+    await page.getByRole("heading", { name: "Tarea actual" }).waitFor();
+    await page.getByText("No cumplido").waitFor();
+    const late = page.waitForResponse((response) => response.url().includes(slow));
+    release();
+    await (await late).finished();
+    await page.waitForTimeout(200);
+    assert.ok(await page.getByRole("heading", { name: "Tarea actual" }).isVisible());
+  } finally { await context.close(); }
+});

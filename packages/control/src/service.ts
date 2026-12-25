@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { AuthError, authorizeProject } from "@jev/auth";
 import { recordAudit } from "./audit.js";
+import { decideReview } from "./review.js";
 import { GitHubError } from "./github-app.js";
 import type { GitHubInstallationFlow } from "./github-installation.js";
 import type { GitHubOperations } from "./github-operations.js";
@@ -22,6 +23,7 @@ const ACTION_POLICY: Record<ControlAction, ActionPolicy> = {
   RESUME_PROJECT: { permission: "project:admin", mutating: true },
   START_GITHUB_INSTALLATION: { permission: "project:admin", mutating: true },
   CONNECT_GITHUB_IDENTITY: { permission: "project:write", mutating: true },
+  REVIEW_TASK: { permission: "project:admin", mutating: true },
   GITHUB_READ_REPOSITORY: { permission: "project:read", mutating: false },
   GITHUB_READ_PR: { permission: "project:read", mutating: false },
   GITHUB_READ_CHECKS: { permission: "project:read", mutating: false },
@@ -184,6 +186,8 @@ export class ControlService {
     context: ControlContext
   ): Promise<unknown> {
     switch (command.action) {
+      case "REVIEW_TASK":
+        return decideReview(client, command, context);
       case "START_GITHUB_INSTALLATION":
       case "CONNECT_GITHUB_IDENTITY": {
         if (!this.githubInstallation) throw new GitHubError("GITHUB_INVALID_CONFIGURATION");

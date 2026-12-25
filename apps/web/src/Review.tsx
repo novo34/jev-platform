@@ -1,0 +1,262 @@
+import React, { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "./api.js";
+import { Badge, when } from "./Dashboard.js";
+
+// PLT-021. Human review of one task. The server says what exists and what is
+// allowed; a decision carries the deployment and SHA shown on this screen.
+type Decision = "APPROVED" | "CHANGES_REQUESTED" | "REJECTED";
+interface Action { allowed: boolean; reasons: string[] }
+interface ReviewData {
+  task: { id: string; projectId: string; projectName: string; title: string; status: string; risk: string;
+    criteria: unknown[]; objective: string | null };
+  repository: { id: string; fullName: string } | null;
+  staging: { id: string; status: string; url: string | null; revision: string; createdAt: string; environment: string;
+    newerRevision: string | null; stages: Array<{ stage: string; status: string }> | null } | null;
+  commitSha: string | null;
+  pullRequest: { number: number; url: string } | null;
+  changes: { complete: boolean; files: Array<{ path: string; deleted: boolean }> } | null;
+  report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
+    reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
+    evidence: Array<{ id: string; result: string; reference: string }> } | null;
+  decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
+    comment: string | null; actorName: string }>;
+  actions: { approve: Action; requestChanges: Action; reject: Action; merge: Action };
+}
+
+const REASON: Record<string, string> = {
+  ROLE_NOT_ALLOWED: "Tu rol no puede decidir en este proyecto (se necesita ADMIN o PROJECT_MANAGER).",
+  ADMIN_REQUIRED: "Solo un ADMIN puede fusionar a producción.",
+  TASK_NOT_IN_REVIEW: "La tarea no admite esta decisión en su estado actual.",
+  TASK_NOT_APPROVED: "La tarea todavía no está aprobada.",
+  NO_STAGING_DEPLOYMENT: "La tarea no tiene un despliegue de staging.",
+  STAGING_NOT_READY: "El despliegue de staging no está listo.",
+  STAGING_URL_MISSING: "El despliegue no tiene una URL web válida.",
+  REVISION_NOT_INTEGRATED: "No consta qué commit de la tarea contiene la revisión desplegada.",
+  NO_PULL_REQUEST: "La tarea no tiene una única pull request registrada.",
+  ALREADY_MERGED: "La pull request ya se fusionó.",
+  MERGE_OUTCOME_UNKNOWN: "Hay una fusión anterior sin resultado confirmado; revísala en GitHub.",
+  GITHUB_NOT_CONFIGURED: "La conexión con GitHub no está configurada en el servidor.",
+  MERGE_POLICY_NOT_CONFIGURED: "El servidor no tiene configurada la política de fusión.",
+  GITHUB_IDENTITY_REQUIRED: "Conecta tu identidad de GitHub en Ajustes.",
+  REPOSITORY_NOT_CONNECTED: "El repositorio no está conectado a la GitHub App.",
+  APPROVAL_MISSING: "No hay una aprobación vigente para este commit y esta pull request.",
+  SIGNED_EVIDENCE_MISSING: "Falta una verificación independiente firmada y vigente para este commit. " +
+    "JEV todavía no tiene un componente que la produzca.",
+  REVIEW_STALE: "El despliegue o el commit cambiaron desde que cargaste la página.",
+  COMMENT_REQUIRED: "Escribe un comentario.",
+  GITHUB_CONFLICT: "GitHub informa de un conflicto o de una operación ya en curso."
+};
+const DECISION: Record<Decision, string> = { APPROVED: "Aprobar", CHANGES_REQUESTED: "Pedir cambios", REJECTED: "Rechazar" };
+const DONE: Record<Decision, string> = { APPROVED: "Aprobada", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazada" };
+const ACTION: Record<Decision, "approve" | "requestChanges" | "reject"> =
+  { APPROVED: "approve", CHANGES_REQUESTED: "requestChanges", REJECTED: "reject" };
+const VERDICT: Record<string, string> = { PASSED: "Superada", PASS: "Superada", REJECTED: "Rechazada", FAIL: "Fallida",
+  ABSENT: "Ausente", SATISFIED: "Cumplido", NOT_SATISFIED: "No cumplido", UNVERIFIABLE: "No se pudo comprobar" };
+const verdict = (code: string) => VERDICT[code] ?? code;
+const why = (code: string) => REASON[code] ?? code;
+const item = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
+
+const List = ({ values }: { values: unknown[] }) =>
+  <ul>{values.map((value, index) => <li key={index}>{item(value)}</li>)}</ul>;
+
+function Panel({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
+  return (
+    <section className="panel" aria-labelledby={`${id}-title`}>
+      <h2 id={`${id}-title`}>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+export function Review({ taskId, onExpired }: { taskId: string; onExpired: () => void }) {
+  const [data, setData] = useState<ReviewData>();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState<Decision | "MERGE">();
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api<ReviewData>(`/tasks/${encodeURIComponent(taskId)}/review`));
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) return onExpired();
+      setData(undefined);
+      setError(caught instanceof ApiError && caught.status === 404 ? "La tarea no existe o no tienes acceso."
+        : caught instanceof ApiError && caught.status === 403 ? "Tu rol no tiene acceso a las revisiones."
+          : "No se pudo cargar la revisión.");
+    }
+  }, [taskId, onExpired]);
+
+  useEffect(() => { setData(undefined); setError(""); setNotice(""); heading.current?.focus(); void load(); }, [load]);
+  useEffect(() => { if (pending) dialog.current?.showModal(); else dialog.current?.close(); }, [pending]);
+
+  async function confirm(event: FormEvent) {
+    event.preventDefault();
+    if (!data || !pending) return;
+    if (pending !== "APPROVED" && pending !== "MERGE" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
+    setBusy(true); setError(""); setNotice("");
+    const command = pending === "MERGE"
+      ? { action: "GITHUB_MERGE_PR", projectId: data.task.projectId, targetId: data.repository!.id,
+          payload: { taskId: data.task.id, number: data.pullRequest!.number, approvedSha: data.commitSha } }
+      : { action: "REVIEW_TASK", projectId: data.task.projectId, targetId: data.task.id,
+          payload: { decision: pending, deploymentId: data.staging?.id ?? null, commitSha: data.commitSha,
+            ...(comment.trim() ? { comment: comment.trim() } : {}) } };
+    try {
+      await api("/control/commands", { method: "POST", body: JSON.stringify(command) });
+      setNotice(pending === "MERGE" ? "Pull request fusionada." : `Decisión registrada: ${DONE[pending]}.`);
+      setComment("");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) return onExpired();
+      setError(caught instanceof ApiError && caught.status === 409
+        ? `No se ha aplicado: ${why(caught.message)} Se muestra la situación actual.`
+        : pending === "MERGE" ? "El servidor ha rechazado la fusión: falta evidencia o GitHub no la permite."
+          : caught instanceof ApiError && caught.status === 403 ? why("ROLE_NOT_ALLOWED")
+            : "No se pudo registrar la decisión. Inténtalo de nuevo.");
+    }
+    setPending(undefined);
+    await load();
+    setBusy(false);
+    heading.current?.focus();
+  }
+
+  const reasons = (id: string, action: Action) => action.allowed ? null
+    : <ul id={id} className="muted small">{action.reasons.map((code) => <li key={code}>{why(code)}</li>)}</ul>;
+  const staging = data?.staging;
+
+  return (
+    <>
+      <header>
+        <p className="eyebrow"><a href="#approvals">Volver al panel</a></p>
+        <h1 ref={heading} tabIndex={-1}>{data ? data.task.title : "Revisión"}</h1>
+        {data ? <p className="muted small">
+          {data.task.projectName} · Riesgo {data.task.risk} · <Badge state={data.task.status} />
+        </p> : null}
+        <button type="button" onClick={() => { setError(""); void load(); }} disabled={busy}>Actualizar</button>
+      </header>
+      {notice ? <p role="status">{notice}</p> : null}
+      {error && !pending ? <p className="error" role="alert">{error}</p> : null}
+      {!data && !error ? <p role="status">Cargando revisión…</p> : null}
+      {data ? <>
+        <Panel id="work" title="Qué se pidió">
+          {data.task.objective ? <p>{data.task.objective}</p> : null}
+          <h3>Criterios de aceptación</h3>
+          {data.task.criteria.length ? <List values={data.task.criteria} />
+            : <p className="muted">La tarea no tiene criterios registrados.</p>}
+        </Panel>
+
+        <Panel id="staging" title="Staging">
+          {staging ? <>
+            <p>{staging.url ? <a href={staging.url} target="_blank" rel="noreferrer">{staging.url}</a> : "Sin URL."}</p>
+            <p className="small">{staging.environment} · <Badge state={staging.status} /> · {when(staging.createdAt)}</p>
+            <dl>
+              <dt>Revisión desplegada</dt><dd><code>{staging.revision}</code></dd>
+              <dt>Commit de la tarea</dt><dd>{data.commitSha ? <code>{data.commitSha}</code> : "No consta"}</dd>
+              <dt>Despliegue</dt><dd><code>{staging.id}</code></dd>
+            </dl>
+            {staging.newerRevision ? <p className="error">
+              Este entorno se volvió a desplegar después con la revisión <code>{staging.newerRevision}</code>:
+              la URL puede no mostrar exactamente lo de arriba.
+            </p> : null}
+            <h3>Comprobaciones del despliegue</h3>
+            {staging.stages ? <ul>{staging.stages.map((s) => <li key={s.stage}>{s.stage}: {s.status}</li>)}</ul>
+              : <p className="muted">No hay detalle de las comprobaciones.</p>}
+          </> : <p className="muted">No hay ningún despliegue de staging para esta tarea.</p>}
+        </Panel>
+
+        <Panel id="report" title="Informe de verificación">
+          {data.report ? <>
+            <p>Resultado registrado: <strong>{verdict(data.report.verdict ?? "sin resultado")}</strong></p>
+            <p className="small">
+              Emisor: {data.report.issuer ?? "no consta"}
+              {data.report.issuedAt ? ` · ${when(data.report.issuedAt)}` : ""}
+              {data.report.commitSha ? <> · Commit <code>{data.report.commitSha}</code></> : null}
+            </p>
+            {data.report.commitSha && data.report.commitSha !== data.commitSha
+              ? <p className="error">El informe es de otro commit, no del que estás revisando.</p> : null}
+            {data.report.reasons.length ? <><h3>Motivos</h3><List values={data.report.reasons} /></> : null}
+            {data.report.criteria.length ? <><h3>Criterios</h3><ul>{data.report.criteria.map((c) => (
+              <li key={c.id}><strong>{verdict(c.verdict)}</strong>: {c.criterion}<br /><span className="muted small">{c.reason}</span></li>
+            ))}</ul></> : null}
+            {data.report.evidence.length ? <><h3>Evidencia</h3><ul>{data.report.evidence.map((e) => (
+              <li key={e.id}><strong>{verdict(e.result)}</strong>: {e.reference}</li>
+            ))}</ul></> : null}
+            <p className="muted small">{data.report.source === "SIGNED_REPORT"
+              ? "La firma del informe la comprueba el servidor al fusionar."
+              : "Informe del agente verificador, sin firma: sirve para revisar, pero no permite fusionar."}</p>
+          </> : <p className="muted">No hay informe de verificación.</p>}
+        </Panel>
+
+        <Panel id="changes" title="Cambios">
+          {data.pullRequest ? <p>
+            <a href={`${data.pullRequest.url}/files`} target="_blank" rel="noreferrer">
+              Ver los cambios en la pull request #{data.pullRequest.number}
+            </a>
+          </p> : <p className="muted">No hay pull request registrada.</p>}
+          {data.changes ? <>
+            {data.changes.files.length ? <ul>{data.changes.files.map((file) => (
+              <li key={file.path}><code>{file.path}</code>{file.deleted ? " (borrado)" : ""}</li>
+            ))}</ul> : null}
+            {data.changes.complete ? null
+              : <p className="muted small">Lista incompleta: parte de los cambios no registró los nombres de archivo.</p>}
+          </> : <p className="muted">No hay lista de archivos registrada.</p>}
+        </Panel>
+
+        <Panel id="history" title="Decisiones anteriores">
+          {data.decisions.length ? <ul className="rows">{data.decisions.map((d) => (
+            <li key={d.id}>
+              <strong>{DONE[d.decision]}</strong> por {d.actorName}
+              <span className="muted small"> · {when(d.createdAt)}{d.stale ? " · ya no vigente" : ""}</span>
+              {d.comment ? <p>{d.comment}</p> : null}
+            </li>
+          ))}</ul> : <p className="muted">Todavía no hay decisiones.</p>}
+        </Panel>
+
+        <Panel id="decide" title="Decisión">
+          <div className="actions">
+            {(Object.keys(DECISION) as Decision[]).map((decision) => (
+              <button key={decision} type="button" disabled={busy || !data.actions[ACTION[decision]].allowed}
+                className={decision === "REJECTED" ? "danger" : decision === "APPROVED" ? "primary" : undefined}
+                aria-describedby={data.actions[ACTION[decision]].allowed ? undefined : `why-${decision}`}
+                onClick={() => { setError(""); setNotice(""); setPending(decision); }}>{DECISION[decision]}</button>
+            ))}
+          </div>
+          {(Object.keys(DECISION) as Decision[]).map((decision) => data.actions[ACTION[decision]].allowed ? null
+            : <div key={decision}><h3 className="small">{DECISION[decision]} no está disponible</h3>
+              {reasons(`why-${decision}`, data.actions[ACTION[decision]])}</div>)}
+        </Panel>
+
+        <Panel id="merge" title="Producción">
+          <button type="button" className="primary" disabled={busy || !data.actions.merge.allowed}
+            aria-describedby={data.actions.merge.allowed ? undefined : "why-merge"}
+            onClick={() => { setError(""); setNotice(""); setPending("MERGE"); }}>Fusionar a producción</button>
+          {data.actions.merge.allowed ? <p className="muted small">
+            Al fusionar, el servidor vuelve a comprobar la evidencia, el CI, las revisiones y la protección de la rama.
+          </p> : reasons("why-merge", data.actions.merge)}
+        </Panel>
+
+        <dialog ref={dialog} aria-labelledby="confirm-title" onClose={() => setPending(undefined)}>
+          {pending ? <form onSubmit={confirm}>
+            <h2 id="confirm-title">
+              {pending === "MERGE" ? "Fusionar a producción" : `${DECISION[pending]}: ${data.task.title}`}
+            </h2>
+            <p className="small">Commit <code>{data.commitSha ?? "no consta"}</code></p>
+            {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
+            {pending !== "MERGE" ? <label>
+              {pending === "APPROVED" ? "Comentario (opcional)" : "Comentario (obligatorio)"}
+              <textarea rows={4} maxLength={2000} value={comment} required={pending !== "APPROVED"}
+                onChange={(event) => setComment(event.target.value)} />
+            </label> : null}
+            {error ? <p className="error" role="alert">{error}</p> : null}
+            <div className="actions">
+              <button type="submit" className="primary" disabled={busy}>Confirmar</button>
+              <button type="button" onClick={() => { setError(""); setPending(undefined); }} disabled={busy}>Cancelar</button>
+            </div>
+          </form> : null}
+        </dialog>
+      </> : null}
+    </>
+  );
+}
