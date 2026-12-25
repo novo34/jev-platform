@@ -99,7 +99,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await runtime?.end();
   // Owner-only teardown: these records are append-only for DML.
-  await admin.query(`TRUNCATE TABLE capability_compositions, execution_step_handoffs, context_packs, context_retrieval_runs,
+  await admin.query(`TRUNCATE TABLE task_runs, capability_compositions, execution_step_handoffs, context_packs, context_retrieval_runs,
     adaptive_workflows, plan_revisions, execution_blueprints`);
   await admin.query("TRUNCATE TABLE task_state_history");
   await admin.query(`DROP OWNED BY "${role}"`);

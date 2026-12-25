@@ -47,8 +47,17 @@ export function renderItem({ item, classification, content, provenance }: Contex
 }
 
 // shortcut: known credential shapes only, not a secret scanner; a repository file can carry others; reuse a real one once an executor sends packs out.
-const SECRET_PATTERN =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|:\/\/[^\s/:@"]+:[^\s/@"]+@/;
+/**
+ * The one list of credential shapes: rejects context items here and redacts executor output.
+ * A match covers the whole secret, a private key up to its END line or, without one, to the end.
+ * A prefix counts after a non-word character or a terminal colour code.
+ */
+export const SECRET_PATTERN = new RegExp([
+  String.raw`-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)`,
+  String.raw`(?:(?<![A-Za-z0-9_])|(?<=\x1b\[[0-9;]*m))(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9_]))`,
+  // Only "user:password" of a URL; one already redacted is left as it is.
+  String.raw`(?<=:\/\/)[^\s/:@"]+:(?!\[REDACTED\]@)[^\s/@"]+(?=@)`
+].join("|"));
 
 export const MAX_ITEM_CHARS = 100_000;
 export const MAX_ITEMS_PER_QUERY = 100;

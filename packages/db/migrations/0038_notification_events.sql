@@ -1,6 +1,6 @@
 -- PLT-018: operational events create notifications (FND-016). Forward-only and
 -- additive. No GRANT is issued here (privileges live in the two provisioning
--- scripts). 0037 is reserved by another change and is independent of this one.
+-- scripts).
 --
 -- The notice is written by an AFTER trigger in the SAME transaction as the record
 -- that originates it: every writer is covered, a rollback leaves no notice and no
@@ -83,6 +83,8 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'jobs' THEN
     -- Only the final failure: a retry goes back to QUEUED.
     IF NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status <> 'FAILED' THEN RETURN NULL; END IF;
+    -- A developer run notifies through its own record.
+    IF NEW.job_type = 'DEVELOPER_RUN' THEN RETURN NULL; END IF;
     v_task := NEW.task_id;
     v_project := NEW.project_id;
     IF v_project IS NULL THEN
@@ -91,6 +93,12 @@ BEGIN
     v_kind := 'CRITICAL_FAILURE'; v_title := 'Background job failed';
     v_meta := jsonb_build_object('jobId', NEW.id);
     v_key := 'job:' || NEW.id;
+  ELSIF TG_TABLE_NAME = 'task_runs' THEN
+    IF NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status <> 'FAILED' THEN RETURN NULL; END IF;
+    v_task := NEW.task_id;
+    v_kind := 'CRITICAL_FAILURE'; v_title := 'Agent run failed';
+    v_meta := jsonb_build_object('runId', NEW.id);
+    v_key := 'run:' || NEW.id;
   ELSE -- capability_compositions: the step handoff was refused.
     IF NEW.status = 'GRANTED' THEN RETURN NULL; END IF;
     v_task := NEW.task_id;
@@ -135,6 +143,9 @@ AFTER UPDATE OF status ON github_operations
 FOR EACH ROW EXECUTE FUNCTION jev_notify_operational_event();
 CREATE TRIGGER trg_notify_job
 AFTER UPDATE OF status ON jobs
+FOR EACH ROW EXECUTE FUNCTION jev_notify_operational_event();
+CREATE TRIGGER trg_notify_task_run
+AFTER UPDATE OF status ON task_runs
 FOR EACH ROW EXECUTE FUNCTION jev_notify_operational_event();
 CREATE TRIGGER trg_notify_composition
 AFTER INSERT ON capability_compositions

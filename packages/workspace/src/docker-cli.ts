@@ -50,10 +50,13 @@ export class SpawnDockerCli implements DockerCli {
         resolve({ exitCode: -1, stdout, stderr, timedOut });
         return;
       }
-      // Keep the tail: the end of the output is the most useful part.
+      // Keep the tail: the end of the output is the most useful part. The line cut in two is dropped,
+      // because half a credential is no longer recognized by the sanitizer.
       const append = (current: string, chunk: string) => {
         const next = current + chunk;
-        return next.length > max ? next.slice(next.length - max) : next;
+        if (next.length <= max) return next;
+        const tail = next.slice(next.length - max);
+        return next[next.length - max - 1] === "\n" ? tail : tail.slice(tail.indexOf("\n") + 1 || tail.length);
       };
       // Decode on the stream: a multibyte character can be split between two chunks.
       child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = append(stdout, chunk); });

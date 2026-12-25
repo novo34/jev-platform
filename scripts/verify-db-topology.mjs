@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 44,
+  assert(expected.size === 45,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -612,6 +612,21 @@ async function validateCheckConstraintSurface(pool) {
     "CHECK constraint depends on unaudited executable code");
 }
 
+/** PLT-014: run records can be added and closed, never deleted or re-attributed. */
+async function validateDeveloperRunPrivileges(pool) {
+  const row = (await pool.query(`
+    SELECT pg_catalog.has_table_privilege('public.task_runs', 'DELETE') OR
+           pg_catalog.has_table_privilege('public.task_runs', 'TRUNCATE') OR
+           pg_catalog.has_table_privilege('public.task_runs', 'UPDATE') AS can_rewrite,
+           ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a
+             WHERE a.attrelid = 'public.task_runs'::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped
+               AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
+             ORDER BY a.attname) AS columns
+  `)).rows[0];
+  assert(!row.can_rewrite && row.columns.join(",") === "finished_at,metadata,model,provider,started_at,status",
+    "task_runs privileges drifted from the audited developer-run grants");
+}
+
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */
 export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
   const runtime = parseConnection(runtimeUrl, "DATABASE_URL");
@@ -682,6 +697,7 @@ export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
     const writers = await validateControlledWriters(runtimePool);
     await assertRestrictedRuntimeRole(runtimePool);
     await validateDefinerSurface(runtimePool);
+    await validateDeveloperRunPrivileges(runtimePool);
     await validateTriggerInvariants(runtimePool);
     await validateEventTriggers(runtimePool);
     await validateRewriteRules(runtimePool);

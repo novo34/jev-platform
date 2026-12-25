@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
+  DeveloperRunService,
   ExecutionPlanError,
   ExecutionPlanService,
   ExecutionPlanServiceError,
@@ -12,7 +13,8 @@ import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-041 PR 3. Same authentication and authorization as work-orders.ts
 // (session + project:write), for reads too: context packs carry internal text.
-// Another project's ids are 404. No route runs an agent or calls a provider.
+// Another project's ids are 404. No route runs an agent or calls a provider: the run route
+// (PLT-014) only queues a job for a worker that has the developer runner enabled.
 
 const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   INVALID_INPUT: 400,
@@ -30,7 +32,15 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   STALE_CONTEXT: 409,
   CAPABILITY_BLOCKED: 409,
   CAPABILITY_UNSUPPORTED: 409,
-  STALE_BLUEPRINT: 409
+  STALE_BLUEPRINT: 409,
+  ROLE_NOT_ALLOWED: 409,
+  RISK_NOT_ALLOWED: 409,
+  CREDENTIAL_IN_HANDOFF: 409,
+  TASK_NOT_RUNNING: 409,
+  NO_REPOSITORY: 409,
+  REQUESTER_NOT_ALLOWED: 403,
+  RUN_EXISTS: 409,
+  RUN_NOT_FOUND: 404
 };
 
 function fail(reply: FastifyReply, error: unknown) {
@@ -63,9 +73,11 @@ const BODY_LIMIT = 256 * 1024;
 export function registerExecutionPlanRoutes(
   app: FastifyInstance,
   pool: Pool,
-  options: ExecutionPlanServiceOptions = {}
+  options: ExecutionPlanServiceOptions = {},
+  developerRunner = false
 ): void {
   const service = new ExecutionPlanService(pool, options);
+  const runs = new DeveloperRunService(pool, service);
 
   function route(
     method: "GET" | "POST",
@@ -130,6 +142,25 @@ export function registerExecutionPlanRoutes(
 
   route("GET", "/projects/:projectId/handoffs/:handoffId/composition", { params: params("handoffId") },
     async (actor, { params: p }) => service.getHandoffComposition(actor, p.projectId!, p.handoffId!));
+
+  app.route<{ Params: Record<string, string> }>({
+    method: "POST", url: "/projects/:projectId/handoffs/:handoffId/run", schema: { params: params("handoffId") },
+    handler: async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        const actor = await requireAuthenticatedUser(pool, request);
+        await authorizeProject(pool, actor, request.params.projectId!, "project:write");
+        // Without a runner nothing would close the run, and the handoff would be used up.
+        if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
+        return reply.code(202).send({ run: await runs.enqueue(actor, request.params.projectId!, request.params.handoffId!) });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    }
+  });
+
+  route("GET", "/projects/:projectId/handoffs/:handoffId/run", { params: params("handoffId") },
+    async (actor, { params: p }) => ({ run: await runs.get(actor, p.projectId!, p.handoffId!) }));
 
   route("GET", "/projects/:projectId/handoffs/:handoffId/usage", { params: params("handoffId") },
     async (actor, { params: p }) => ({ usage: await service.compareHandoffUsage(actor, p.projectId!, p.handoffId!) }));

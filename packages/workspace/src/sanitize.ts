@@ -1,3 +1,5 @@
+import { SECRET_PATTERN } from "@jev/execution-plan";
+
 export const REDACTED = "[REDACTED]";
 
 const PATTERNS: RegExp[] = [
@@ -8,6 +10,9 @@ const PATTERNS: RegExp[] = [
   /authorization\s*[:=]\s*[^\r\n]*/gi,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g
 ];
+const SHAPES = new RegExp(SECRET_PATTERN.source, "g");
+// The END line of a key whose BEGIN was cut away: everything before it may be key material.
+const KEY_TAIL = /^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/;
 
 /**
  * Removes the concrete secrets and known credential shapes from any text that
@@ -26,5 +31,5 @@ export function sanitizeOutput(text: string, secrets: readonly string[] = []): s
     for (const variant of variants) if (variant) result = result.split(variant).join(REDACTED);
   }
   for (const pattern of PATTERNS) result = result.replace(pattern, (m) => m.endsWith("@") && /^x-access-token/i.test(m) ? `x-access-token:${REDACTED}@` : REDACTED);
-  return result;
+  return result.replace(SHAPES, REDACTED).replace(KEY_TAIL, REDACTED);
 }

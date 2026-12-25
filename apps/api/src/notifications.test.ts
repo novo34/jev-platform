@@ -168,6 +168,17 @@ describe("PLT-018 operational events", () => {
     await runtime.query("UPDATE jobs SET status='FAILED' WHERE id=$1", [orphan]);
   });
 
+  it("a failed agent run notifies once, without a second notice for its job", async () => {
+    const task = await newTask();
+    const run = (await pool.query(
+      "INSERT INTO task_runs (task_id, status, correlation_id) VALUES ($1,'RUNNING','x') RETURNING id", [task])).rows[0].id;
+    const job = (await runtime.query(
+      "INSERT INTO jobs (job_type, correlation_id, task_id) VALUES ('DEVELOPER_RUN','x',$1) RETURNING id", [task])).rows[0].id;
+    await runtime.query("UPDATE jobs SET status='FAILED' WHERE id=$1", [job]);
+    for (let i = 0; i < 2; i++) await pool.query("UPDATE task_runs SET status='FAILED', finished_at=NOW() WHERE id=$1", [run]);
+    expect((await notices("task_id", task)).map(n => n.title)).toEqual(["Agent run failed"]);
+  });
+
   it("refused step handoffs, once per blueprint step", async () => {
     const task = await newTask();
     const blueprint = randomUUID();
