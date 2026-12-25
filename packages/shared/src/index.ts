@@ -6,6 +6,13 @@ export interface HealthStatus {
   timestamp: string;
 }
 
+/** The verifier's private key belongs to the signer process only (docs/GITHUB_APP.md). */
+export function assertNoSigningKey(env: Record<string, string | undefined>): void {
+  if (env.JEV_VERIFICATION_SIGNING_KEY_FILE) {
+    throw new Error("JEV_VERIFICATION_SIGNING_KEY_FILE belongs to the signer process, never to the API or a worker");
+  }
+}
+
 export function createHealthStatus(service: ServiceName): HealthStatus {
   return {
     service,

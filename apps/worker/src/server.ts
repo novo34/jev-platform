@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { checkDatabase, createDatabasePool } from "@jev/db";
 import { QueueService } from "@jev/queue";
+import { assertNoSigningKey } from "@jev/shared";
 import { buildWorkerHealthServer } from "./app.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
 import { WorkerRuntime } from "./runtime.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
 
+assertNoSigningKey(process.env);
 const host = process.env.WORKER_HOST ?? "0.0.0.0";
 const port = Number(process.env.WORKER_HEALTH_PORT ?? 3002);
 const workerId = process.env.WORKER_ID ?? `worker-${randomUUID()}`;

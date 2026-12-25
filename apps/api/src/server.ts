@@ -1,4 +1,5 @@
 import { checkDatabase, createDatabasePool } from "@jev/db";
+import { assertNoSigningKey } from "@jev/shared";
 import { repositoryContextSource } from "@jev/execution-plan";
 import { parseKey } from "@jev/model-gateway";
 import { buildApi } from "./app.js";
@@ -6,6 +7,7 @@ import { resendPasswordRecovery } from "./password-recovery.js";
 import { readFile } from "node:fs/promises";
 import { GitHubAppClient, GitHubInstallationFlow, GitHubOperations, type GitHubMergePolicy } from "@jev/control";
 
+assertNoSigningKey(process.env);
 const host = process.env.API_HOST ?? "0.0.0.0";
 const port = Number(process.env.API_PORT ?? 3001);
 const encryptionKey = process.env.JEV_SECRET_ENCRYPTION_KEY;

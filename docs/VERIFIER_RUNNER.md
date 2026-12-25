@@ -97,6 +97,21 @@ A run is `SUCCEEDED` (verdict `PASSED` or `REJECTED`) or ends without verdict, l
 was (stale head, changed criteria, provider error). There is one verification per task and head SHA.
 Finished rows are immutable.
 
+## Signature
+
+With `JEV_VERIFICATION_SIGNER_URL` and its secret on the runner worker, a passing run is signed by the separate
+[signer](GITHUB_APP.md#the-jev-signer-plt-013) before the task becomes `VERIFIED`; one without the other stops the
+start. Rejections are not signed.
+
+| Signer | Run ends | Head |
+| --- | --- | --- |
+| not ready before the model call | `CANCELLED` (`SIGNER_UNAVAILABLE`, or `SIGNATURE_REFUSED` for a wrong secret), nothing spent | can be queued again |
+| unreachable or `5xx` when signing | only the signature is retried (after 2, 10 and 30 s), then `FAILED` (`SIGNER_UNAVAILABLE`) | used |
+| refuses (`409`) | `FAILED` (`SIGNATURE_REFUSED`, `signerRefusal` in the trace) | used |
+
+A `FAILED` run keeps its cost and trace and leaves the task in `VERIFYING`. There is no later signature-only
+retry: finished runs are immutable, so it takes a new head.
+
 ## Activation and cost
 
 Off by default; `docker-compose.staging.yml` does not enable it. Set `JEV_VERIFIER_RUNNER=1` on the
@@ -112,8 +127,9 @@ attempt (the gateway may repeat it once without cache marks). Maximum cost:
 ## Known limits
 
 - Only R0 and R1, like the developer runner.
-- `VERIFIED` here carries no signed `technicalVerification`: `GITHUB_INTEGRATE_STAGING` and
-  `GITHUB_MERGE_PR` still refuse the task until a signing producer exists.
+- Without a signer `VERIFIED` carries no `technicalVerification` and `GITHUB_INTEGRATE_STAGING` and
+  `GITHUB_MERGE_PR` refuse the task. A task already `VERIFIED` that way needs a new verification cycle.
+- The signer relies on what this worker recorded ([what it cannot detect](GITHUB_APP.md#the-jev-signer-plt-013)).
 - CI passes when everything reported is green and at least one check succeeded; a required check that
   never reports is not noticed (branch protection covers it).
 - The test-removal rule counts lines that look like tests or assertions, so some refactors are rejected.

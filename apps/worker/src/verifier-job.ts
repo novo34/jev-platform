@@ -9,6 +9,7 @@ import { STAGING_DEPLOYMENT_PROVIDER } from "@jev/staging";
 import { WorkspaceError, sanitizeOutput, type PreviewSpec, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
 import { RunError, codeOf, toJsonb } from "./developer-job.js";
 import type { JobHandler } from "./runtime.js";
+import { SignerError, type SignedVerification, type VerificationSigner } from "./signer-client.js";
 import {
   diffViolations, hasSecret, judge, parsePatch, renderDiff, requiredTypes,
   type Evidence, type EvidenceType, type FileDiff, type Judged
@@ -33,6 +34,8 @@ export interface VerifierJobDeps {
   control: VerificationControl;
   cloneToken: (projectId: string, repoFullName: string) => Promise<{ token: string }>;
   target: ProviderTarget;
+  /** Independent signer. Without it VERIFIED carries no technicalVerification and cannot be integrated or merged. */
+  signer?: VerificationSigner;
   /** Operator configuration by repository full name. Nothing here comes from the repository or the task. */
   preview?: { repositories: ReadonlyMap<string, PreviewSpec>; browserImage?: string };
 }
@@ -232,6 +235,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
         return ["DIFF_TOO_LARGE"];
       }
       await revalidate();
+      // Nothing is paid for a verdict that could not be signed.
+      await deps.signer?.ready(context.signal);
       const response = await deps.gateway.execute({
         requestId: runId, organizationId: task.organizationId, projectId: task.projectId, taskId: task.taskId,
         ...(task.orderId ? { orderId: task.orderId } : {}), agentRole: "verifier", segments,
@@ -253,6 +258,15 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       if (!reasons.length && (await readCi(deps.control, actor, task, correlationId, head)).result !== "PASS") reasons.push("CI_CHANGED");
       const verdict = reasons.length ? "REJECTED" : "PASSED";
       Object.assign(trace, { verdict, reasons, cost: await developerRunCost(pool, task.projectId, task.taskId, runId) });
+      let signed: SignedVerification | undefined;
+      if (verdict === "PASSED" && deps.signer) {
+        // The signer reads the database, so the proposed result has to be there before it is asked.
+        const stored = await pool.query("UPDATE task_runs SET metadata = metadata || $2::jsonb WHERE id = $1 AND finished_at IS NULL",
+          [runId, toJsonb({ ...trace, verdict: undefined, proposedVerdict: verdict, basis: task.basis })]);
+        if (stored.rowCount !== 1) throw new RunError("cancelled");
+        signed = await deps.signer.sign(runId, context.signal);
+        trace.report = signed.report;
+      }
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -269,7 +283,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
         // VERIFIED is not an approval: review, staging and merge keep their own gates.
         await client.query("SELECT jev_transition_task($1, $2, 'AGENT', 'verifier', $3, $4::jsonb)",
           [task.taskId, verdict === "PASSED" ? "VERIFIED" : "RUNNING", `verification_${verdict.toLowerCase()}`,
-            toJsonb({ verificationId: runId, headSha: head, reasons })]);
+            toJsonb({ verificationId: runId, headSha: head, reasons,
+              ...(signed ? { technicalVerification: signed.technicalVerification } : {}) })]);
         await audit(client, "verification.finished", verdict === "PASSED" ? "SUCCESS" : "FAILED", { verdict, reasons });
         await client.query("COMMIT");
       } catch (error) {
@@ -292,6 +307,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       // No verdict: the task stays where it is. Without a model call the head can be queued again.
       const status = paid ? "FAILED" : "CANCELLED";
       delete trace.verdict;
+      if (error instanceof SignerError && error.reason) trace.signerRefusal = error.reason;
       Object.assign(trace, { error: code, cost: await developerRunCost(pool, claimed.project_id, claimed.task_id, runId) });
       await pool.query(
         "UPDATE task_runs SET status = $2, finished_at = NOW(), metadata = metadata || $3::jsonb WHERE id = $1 AND finished_at IS NULL",
