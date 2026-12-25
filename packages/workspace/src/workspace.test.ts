@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertTaskBranch } from "@jev/control";
 import {
-  COMMAND_ALLOWLIST, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, FakeDockerCli, WorkspaceError, WorkspaceExecutor, isTaskBranch, sanitizeOutput,
+  COMMAND_ALLOWLIST, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, FakeDockerCli, SpawnDockerCli, WorkspaceError, WorkspaceExecutor, isTaskBranch, sanitizeOutput,
   type WorkspaceSpec
 } from "./index.js";
 
@@ -437,5 +437,21 @@ describe("withWorkspace cleanup", () => {
       expect(warn).toHaveBeenCalled();
       expect(warn.mock.calls.flat().join("\n")).not.toContain(TOKEN);
     } finally { warn.mockRestore(); }
+  });
+});
+
+describe("credential redaction", () => {
+  it("drops the line cut in two by the output limit, so half a credential cannot survive", async () => {
+    const script = 'process.stdout.write("x".repeat(50) + " token abcdefghij\\nlast line\\n")';
+    const result = await new SpawnDockerCli({ binary: process.execPath, maxOutputChars: 20 })
+      .run(["-e", script], { timeoutMs: 10_000 });
+    expect(result.stdout).toBe("last line\n");
+  });
+
+  it("covers a private key whose BEGIN line was cut away, and keeps the URL shape", () => {
+    const end = `-----END ${"PRIVATE"} KEY-----`;
+    expect(sanitizeOutput(`MIIEpQIBAAKCAQEA\n${end}\nafter`)).toBe("[REDACTED]\nafter");
+    expect(sanitizeOutput("https://x-access-token:abc@github.com/a postgres://u:p4ss@db/x"))
+      .toBe("https://x-access-token:[REDACTED]@github.com/a postgres://[REDACTED]@db/x");
   });
 });

@@ -29,6 +29,11 @@ A rejected answer or failed check is retried in a new workspace with a bounded, 
 - Attempts: 1 + `tasks.max_retries` (1 when NULL), never more than 3.
 - Actions (branch, each npm command, model call, edit application, commit, PR): `tasks.max_actions`,
   never more than 30. An attempt that could not reach the PR is refused before calling the model.
+- Time: each attempt has its own workspace deadline (60 minutes); the runner's job limit covers the
+  three of them plus 15 minutes. The heartbeat runs apart from the job, so a slow model call does not
+  make other workers take it for lost.
+- Command output is redacted before it is cut, stored or sent back to the model: the job token and the
+  credential shapes of `SECRET_PATTERN` (`packages/execution-plan`). It is not a secret scanner.
 - One model call: 200 000 prompt bytes, 16 000 output tokens, one provider attempt (the gateway may
   repeat it once without cache marks if the provider rejects them). Maximum cost per attempt:
   `200 256 × highest input or cache rate + 16 000 × output rate` per million.

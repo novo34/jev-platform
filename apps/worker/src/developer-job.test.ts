@@ -18,6 +18,7 @@ import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { createDeveloperRunHandler } from "./developer-job.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
+import { WorkerRuntime } from "./runtime.js";
 
 // PLT-014 end to end: real database (as the restricted role), services, gateway, control path and
 // workspace executor. Only the provider, GitHub and the Docker daemon are fakes.
@@ -105,6 +106,7 @@ const providers = new ProviderRegistry().register({
 const pricing = new PricingCatalog({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } });
 
 // --- Fake Docker daemon. ---
+let testOutput: string;
 let repo: Record<string, string>, testExits: number[], scripts: Record<string, string>, docker: FakeDockerCli;
 function fakeDocker(): FakeDockerCli {
   const fake = new FakeDockerCli();
@@ -129,7 +131,7 @@ function fakeDocker(): FakeDockerCli {
   fake.when(["inspect"], { stdout: "{}" });
   fake.when((args) => args[0] === "exec" && args.at(-1) === "test", () => {
     const exitCode = testExits.shift() ?? 0;
-    return { exitCode, stdout: exitCode ? "AssertionError: expected 2 to be 3 \u0000" : "ok" };
+    return { exitCode, stdout: exitCode ? testOutput : "ok" };
   });
   return fake;
 }
@@ -233,6 +235,7 @@ beforeEach(async () => {
   branches = new Map([["main", BASE]]); commits = new Map([[BASE, { message: "seed", tree: "a".repeat(40), parents: [] }]]);
   trees = new Map(); blobs = new Map(); pulls = []; githubCalls = [];
   repo = { "src/a/sum.js": "export const sum = (a, b) => a - b;\n" };
+  testOutput = "AssertionError: expected 2 to be 3 \u0000";
   testExits = []; scripts = { test: "node test.js" }; answers = [edit()]; prompts = [];
 });
 afterAll(async () => {
@@ -296,6 +299,58 @@ describe("developer run", () => {
     expect(githubCalls.filter((call) => call.startsWith("PATCH"))).toHaveLength(1);
     expect(prompts).toHaveLength(1);
     expect(pulls).toHaveLength(1);
+  });
+
+  // Credential shapes built at run time so that no scanner sees one in this file.
+  const pem = (end: boolean) => `-----BEGIN RSA ${"PRIVATE"} KEY-----\n${"MIIEpQIBAAKCAQEA".repeat(8)}` +
+    (end ? `\n-----END RSA ${"PRIVATE"} KEY-----` : "");
+  const secrets: Array<[string, string, string]> = [
+    ["an sk- key", `sk-${"a1B2".repeat(8)}`, "a1B2a1B2"],
+    ["an AWS key after a colour code", `\u001b[32mAKIA${"QWERTYUIOP123456"}\u001b[39m`, "QWERTYUIOP"],
+    ["a private key block", pem(true), "MIIEpQIB"],
+    ["an unterminated private key", pem(false), "MIIEpQIB"],
+    ["a URL password", `postgres://app:${"hunter2".repeat(3)}@db.internal/x`, "hunter2"],
+    // The 1000 and 3500 character tails start in the middle of these.
+    ["a key across the trace cut", `sk-${"c3D4".repeat(10)}${" z".repeat(485)}`, "c3D4c3D4"],
+    ["a key across the feedback cut", `sk-${"e5F6".repeat(10)}${" z".repeat(1735)}`, "e5F6e5F6"]
+  ];
+  it.each(secrets)("keeps %s printed by a failing test out of the record and the next prompt", async (_name, printed, marker) => {
+    const { handoffId } = await scenario();
+    testExits = [1];
+    testOutput = `failure before\n${printed}`;
+    const { run } = await queueAndRun(handoffId);
+    expect(run.status).toBe("SUCCEEDED");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]!.prompt).toContain("CHECKS_FAILED");
+    const row = await one("SELECT metadata::text AS m FROM task_runs WHERE handoff_id=$1", [handoffId]);
+    expect(row.m).not.toContain(marker);
+    expect(prompts[1]!.prompt).not.toContain(marker);
+  });
+
+  it("is not taken for lost by another worker's recovery while the model takes long", async () => {
+    const { handoffId } = await scenario();
+    answers = [async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      // What any ordinary worker does periodically, with a threshold shorter than the model call.
+      await new QueueService(runtime).recoverStaleJobs(1_000);
+      return edit();
+    }];
+    // One queue poll must only see its own job.
+    await admin.query("UPDATE jobs SET status='CANCELLED' WHERE queue='developer' AND status='QUEUED'");
+    await runs.enqueue(actor, project, handoffId);
+    const runner = new WorkerRuntime(new QueueService(runtime), {
+      workerId: `runner-${randomUUID()}`, queue: "developer", pollIntervalMs: 60_000, heartbeatIntervalMs: 100,
+      handlers: { DEVELOPER_RUN: handler() }
+    });
+    await runner.start();
+    try {
+      expect(await runner.pollOnce()).toBe(true);
+    } finally {
+      await runner.stop();
+    }
+    expect((await runs.get(actor, project, handoffId)).status).toBe("SUCCEEDED");
+    // Leave no orphan of the cancelled or recovered jobs for later tests to count.
+    await closeOrphanedDeveloperRuns(runtime);
   });
 
   it("feeds a failing test back and publishes only the corrected plan", async () => {
@@ -525,6 +580,8 @@ describe("runner activation", () => {
     try {
       const loaded = await loadDeveloperRunner(env, runtime, new FakeDockerCli());
       expect([loaded!.queue, Object.keys(loaded!.handlers!)]).toEqual(["developer", ["DEVELOPER_RUN"]]);
+      // Longer than what the runner's own limits allow: three attempts of one hour each.
+      expect(loaded!.jobTimeoutMs).toBeGreaterThan(3 * 60 * 60_000);
       await expect(loadDeveloperRunner({ ...env, JEV_DEVELOPER_MODEL: "unpriced" }, runtime, new FakeDockerCli()))
         .rejects.toThrow(/price/);
       await expect(loadDeveloperRunner(env, runtime, new FakeDockerCli().when(["version"], { exitCode: 1 })))

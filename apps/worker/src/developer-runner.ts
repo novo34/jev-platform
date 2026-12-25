@@ -8,8 +8,8 @@ import {
   CachePolicy, MODEL_PROVIDERS, ModelGateway, PricingCatalog, ProviderCredentialStore, createDefaultProviderRegistry,
   parseKey, type ModelProvider
 } from "@jev/model-gateway";
-import { SpawnDockerCli, WorkspaceExecutor, type DockerCli } from "@jev/workspace";
-import { createDeveloperRunHandler } from "./developer-job.js";
+import { DEFAULT_LIMITS, SpawnDockerCli, WorkspaceExecutor, type DockerCli } from "@jev/workspace";
+import { DEVELOPER_LIMITS, createDeveloperRunHandler } from "./developer-job.js";
 import type { WorkerRuntimeOptions } from "./runtime.js";
 
 const REQUIRED = [
@@ -24,7 +24,7 @@ const REQUIRED = [
  */
 export async function loadDeveloperRunner(
   env: Record<string, string | undefined>, pool: Pool, docker: DockerCli = new SpawnDockerCli()
-): Promise<Pick<WorkerRuntimeOptions, "queue" | "handlers" | "onRecovery"> | undefined> {
+): Promise<Pick<WorkerRuntimeOptions, "queue" | "handlers" | "onRecovery" | "jobTimeoutMs"> | undefined> {
   if (env.JEV_DEVELOPER_RUNNER !== "1") return undefined;
   const invalid = (reason: string): never => { throw new Error(`JEV_DEVELOPER_RUNNER=1 cannot start: ${reason}`); };
   const missing = REQUIRED.filter((name) => !env[name]?.trim());
@@ -50,6 +50,8 @@ export async function loadDeveloperRunner(
   return {
     // The runner processes only developer runs; other jobs stay with the ordinary workers.
     queue: DEVELOPER_RUN_QUEUE,
+    // Every attempt has its own workspace deadline; the default job limit would cut a healthy run.
+    jobTimeoutMs: (1 + DEVELOPER_LIMITS.maxRetries) * DEFAULT_LIMITS.taskTimeoutMs + 15 * 60_000,
     handlers: {
       [DEVELOPER_RUN_JOB_TYPE]: createDeveloperRunHandler({
         pool, plan: new ExecutionPlanService(pool), executor, gateway,
