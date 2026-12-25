@@ -269,7 +269,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0035_capability_composition.sql",
       "0036_github_commit_files_action.sql",
       "0037_developer_runs.sql",
-      "0038_notification_events.sql"
+      "0038_notification_events.sql",
+      "0040_audit_append_only.sql"
     ]);
   });
 });

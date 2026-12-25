@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-019-dashboard`, desde `main` (`b7a5d81`, PLT-018 ya fusionada en la PR #71); el head vigente se consulta en su PR.
+- Rama de trabajo: `feat/plt-030-auditoria`, desde `main` (`6a39be8`, PLT-019 ya fusionada en la PR #72); el head vigente se consulta en su PR.
 - Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,37 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+PLT-030, persistencia e inmutabilidad de la auditoría (rama `feat/plt-030-auditoria`, sobre `6a39be8`), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; no cambia `next_task`. Se leyeron el backlog (PLT-030, FND-017),
+  `audit/`, `audit-event.schema.json` y `authz/` en Foundation `0cca18a` (solo lectura). Fuera: interfaz web.
+- Migración 0040 (la 0039 es de otra PR): triggers que rechazan `UPDATE`, `DELETE` y `TRUNCATE` de
+  `audit_events` también al propietario, y tres índices. Las claves foráneas no tienen `ON DELETE`: borrar un
+  proyecto o tarea auditados falla. Los dos scripts de provisión revocan todo y conceden solo `INSERT` (más el
+  `SELECT` común); `verify-db-topology.mjs` comprueba triggers y privilegios, con caso negativo en el smoke.
+- API `GET /audit`: filtros `projectId`, `taskId`, `action`, `actor`, `from`, `to`, cursor `before` y límite 100.
+  ADMIN ve su organización; `PROJECT_MANAGER` y `AUDITOR` sus proyectos (permiso `audit:read` existente);
+  `DEVELOPER` y `CLIENT` 403; filtro fuera del alcance 404. `evidence` sale filtrada por lista de claves.
+- Eventos nuevos, en la transacción de la acción: `AUTH_LOGIN` (éxito y rechazo de cuenta existente),
+  `AUTH_LOGOUT` y `AUTH_PASSWORD_RESET`.
+- Límites: propietario o superusuario pueden desactivar los triggers y no hay cadena de hash (FND-017 no la
+  pide). El runtime puede insertar eventos con actor o fecha arbitrarios. Sin evento: 403 fuera del plano de
+  control (FND-017 pide auditar denegaciones; queda pendiente), intentos con cuenta desconocida, alta de tareas,
+  solicitud de recuperación y despliegues del `STAGING_DEPLOY` aún sin registrar. La razón textual que ya
+  escribe `ControlService` sigue en la base; la API solo devuelve códigos.
+- Pruebas (PostgreSQL local 55432): db 41, auth 5, projects 9, model-gateway 236, work-orders 157 (1 omitida),
+  execution-plan 160 (4 omitidas), control 181, queue 6, workspace 82 (9 omitidas), staging 121 (1 omitida),
+  worker 85 (1 omitida) y api 122 de 123; la restante (`seed-dev.test.ts`) superó los 5 s de tiempo límite y sus
+  3 pruebas pasan con 30 s. `typecheck` y `build` correctos. Smoke restringido correcto con una copia temporal
+  que solo cambia el nombre de base exigido (`plt030_smoke` en vez de `jev_test`). Sin comprobar: CI, datos y
+  volumen reales de staging.
+- Higiene: copia temporal del smoke y base `plt030_smoke` eliminadas; quedan las bases `plt030_api`,
+  `plt030_db` y `plt030_worker`. Las pruebas que limpian auditoría desactivan los triggers como propietario.
+- Reanudación: abrir la PR y comprobar CI y revisión de su SHA. Despliegue: aplicar la 0040 (los índices
+  bloquean escrituras de `audit_events` mientras se crean), reejecutar el script de permisos y desplegar código.
+
+### Sesión anterior: PLT-019
 
 PLT-019, Dashboard MVP (rama `feat/plt-019-dashboard`, sobre `b7a5d81`), 2026-12-25.
 

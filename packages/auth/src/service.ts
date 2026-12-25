@@ -30,6 +30,17 @@ function toAuthenticatedUser(row: UserRow, sessionId: string): AuthenticatedUser
   };
 }
 
+type Db = Pick<Pool, "query">;
+
+/** PLT-030: sign-in events. Only the outcome and a code, never the email or anything typed. */
+async function auditLogin(db: Db, user: UserRow, code?: "INVALID_CREDENTIALS" | "USER_INACTIVE"): Promise<void> {
+  await db.query(
+    `INSERT INTO audit_events (organization_id, actor_type, actor_id, action, target_type, target_id, result, evidence)
+     VALUES ($1, 'USER', $2, 'AUTH_LOGIN', 'USER', $2, $3, $4::jsonb)`,
+    [user.organization_id, user.id, code ? "BLOCKED" : "SUCCESS", JSON.stringify(code ? { code } : {})]
+  );
+}
+
 export async function login(
   pool: Pool,
   input: { organizationId: string; email: string; password: string }
@@ -44,11 +55,14 @@ export async function login(
 
   const row = result.rows[0];
 
+  // Unknown accounts are not audited: there is no actor to attribute them to.
   if (!row?.password_hash || !verifyPassword(input.password, row.password_hash)) {
+    if (row) await auditLogin(pool, row, "INVALID_CREDENTIALS");
     throw new AuthError("INVALID_CREDENTIALS");
   }
 
   if (row.status !== "ACTIVE") {
+    await auditLogin(pool, row, "USER_INACTIVE");
     throw new AuthError("USER_INACTIVE");
   }
 
@@ -68,6 +82,7 @@ export async function login(
     );
     if (!session.rows[0]) throw new AuthError("INVALID_CREDENTIALS");
     sessionId = session.rows[0].id;
+    await auditLogin(client, row);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -117,7 +132,14 @@ export async function authenticateToken(
 }
 
 export async function logout(pool: Pool, sessionId: string): Promise<void> {
-  await pool.query("DELETE FROM auth_sessions WHERE id = $1", [sessionId]);
+  // One statement: the session ends and its audit event is written, or neither.
+  await pool.query(
+    `WITH ended AS (DELETE FROM auth_sessions WHERE id = $1 RETURNING user_id)
+     INSERT INTO audit_events (organization_id, actor_type, actor_id, action, target_type, target_id, result)
+     SELECT u.organization_id, 'USER', u.id::text, 'AUTH_LOGOUT', 'USER', u.id::text, 'SUCCESS'
+       FROM ended JOIN users u ON u.id = ended.user_id`,
+    [sessionId]
+  );
 }
 
 const ROLE_PERMISSIONS: Record<Exclude<HumanRole, "ADMIN">, ReadonlySet<ProjectPermission>> = {
@@ -126,6 +148,9 @@ const ROLE_PERMISSIONS: Record<Exclude<HumanRole, "ADMIN">, ReadonlySet<ProjectP
   AUDITOR: new Set(["project:read", "audit:read"]),
   CLIENT: new Set(["project:read"])
 };
+
+export const rolesWith = (permission: ProjectPermission): string[] =>
+  Object.entries(ROLE_PERMISSIONS).filter(([, granted]) => granted.has(permission)).map(([role]) => role);
 
 export async function authorizeProject(
   pool: Pick<Pool, "query">,
