@@ -48,6 +48,29 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-015, evidencia de base de datos, API, E2E y navegador (rama `feat/plt-015-evidencias`, sobre `45fe847` de la PR #77,
+aún sin fusionar), 2026-12-25.
+
+- Alcance: por encargo de la sesión coordinadora; criterio 2 de PLT-015 en Foundation. No cambia `next_task`. Sin
+  migración, permisos ni dependencias npm nuevas.
+- Corregido: el encolado gastaba la única verificación del SHA con el CI sin crear; ahora responde `CI_ABSENT` sin fila
+  ni job, igual que con solo checks saltados o un listado incompleto. El worker sigue rechazándolo.
+- Productor: vista previa del head en el host del runner, configurada solo por el operador
+  (`JEV_VERIFIER_PREVIEW_JSON`, `JEV_VERIFIER_BROWSER_IMAGE`), con red interna aislada del host, PostgreSQL desechable y
+  sondas propias. Exige Docker 28. Diseño y límites en [docs/VERIFIER_RUNNER.md](docs/VERIFIER_RUNNER.md).
+- Pruebas locales: workspace 109 (16 de Docker aparte; con Docker real 29.1.2 `docker.integration` 10/10 y
+  `preview.integration` 6/6 con Chromium, 5 y 1 omitida sin él), worker 138/138 (con la prueba de Docker real), api 146/146,
+  execution-plan 160 (4 omitidas), build, typecheck, `check-secrets`, `git diff --check` y `check-progress`. La integración
+  comprobó sin salida a Internet ni al host, portada rota = FAIL con pruebas en verde, y sin restos al terminar.
+- No comprobado: CI (incluido el job `workspace-docker`, que ahora también ejecuta la vista previa sin navegador),
+  Greptile, revisión independiente, Docker en Linux (probado en Docker Desktop), proveedores y GitHub reales, la vista
+  previa dentro de una verificación completa con Docker real (el job está probado con daemon simulado) y repositorios
+  reales distintos de la app de ejemplo.
+- Riesgos: la aplicación de la PR puede devolver justo los textos esperados; las imágenes de la vista previa fijan el
+  digest, pero hay que renovarlo a mano.
+- Higiene: sin contenedores, redes ni volúmenes `jev.workspace` al terminar; la imagen de Playwright queda descargada.
+- Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA (tras fusionar o junto con la PR #77).
+
 PLT-014 y PLT-015, prueba real con proveedor y GitHub (código de `8d01e92`, sin cambios), 2026-12-25.
 
 - Autorizada por el operador en el chat: `novo34/jev-staging-demo`, tope de 5 CHF, sin fusionar nada. Ejecución local con

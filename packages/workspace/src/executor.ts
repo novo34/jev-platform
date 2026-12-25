@@ -9,6 +9,7 @@ import {
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
   isRepoFullName, isTaskBranch, isTaskId, type WorkspaceLimits
 } from "./policy.js";
+import { runPreview, type PreviewOptions, type PreviewResult, type PreviewSpec } from "./preview.js";
 import { sanitizeOutput } from "./sanitize.js";
 
 export type WorkspaceErrorCode =
@@ -194,8 +195,8 @@ export class WorkspaceExecutor {
     return result;
   }
 
-  /** Removes every container and volume labelled jev.workspace. Call at startup, not while tasks run. */
-  async sweepOrphans(): Promise<{ containers: string[]; volumes: string[] }> {
+  /** Removes every container, volume and network labelled jev.workspace. Call at startup, not while tasks run. */
+  async sweepOrphans(): Promise<{ containers: string[]; volumes: string[]; networks: string[] }> {
     const timeoutMs = 60_000;
     const list = async (args: string[]): Promise<string[]> => {
       const result = await this.docker.run(args, { timeoutMs });
@@ -212,8 +213,14 @@ export class WorkspaceExecutor {
       const result = await this.docker.run(["volume", "rm", "-f", ...volumes], { timeoutMs });
       if (result.exitCode !== 0) throw new WorkspaceError("docker_failed", sanitizeOutput(`sweep volume rm failed: ${result.stderr}`));
     }
-    this.log({ level: "info", message: `sweep removed ${containers.length} containers and ${volumes.length} volumes` });
-    return { containers, volumes };
+    // After the containers: a network with endpoints cannot be removed.
+    const networks = await list(["network", "ls", "-q", "--filter", `label=${LABEL_WORKSPACE}`]);
+    if (networks.length) {
+      const result = await this.docker.run(["network", "rm", ...networks], { timeoutMs });
+      if (result.exitCode !== 0) throw new WorkspaceError("docker_failed", sanitizeOutput(`sweep network rm failed: ${result.stderr}`));
+    }
+    this.log({ level: "info", message: `sweep removed ${containers.length} containers, ${volumes.length} volumes and ${networks.length} networks` });
+    return { containers, volumes, networks };
   }
 
   private async provision(ws: Workspace, spec: WorkspaceSpec): Promise<void> {
@@ -273,11 +280,16 @@ export class Workspace {
   readonly cloneName: string;
   readonly gitName: string;
   readonly editName: string;
+  readonly netName: string;
+  readonly dbName: string;
+  readonly probeName: string;
+  readonly browserName: string;
   /** @internal */
   baseSha: string | undefined;
   /** @internal */
   mergeBaseSha: string | undefined;
   private applied = false;
+  private previewed = false;
   readonly records: CommandRecord[] = [];
   private state: State = "created";
   private cleaned = false;
@@ -297,6 +309,37 @@ export class Workspace {
     this.cloneName = `jev-clone-${init.id}`;
     this.gitName = `jev-git-${init.id}`;
     this.editName = `jev-edit-${init.id}`;
+    this.netName = `jev-net-${init.id}`;
+    this.dbName = `jev-db-${init.id}`;
+    this.probeName = `jev-probe-${init.id}`;
+    this.browserName = `jev-browser-${init.id}`;
+  }
+
+  /** @internal */
+  get image(): string { return this.init.image; }
+
+  /** @internal */
+  limitFlags(): string[] {
+    const { limits } = this.init;
+    return ["--cpus", limits.cpus, "--memory", limits.memory, "--memory-swap", limits.memorySwap, "--pids-limit", String(limits.pidsLimit)];
+  }
+
+  /**
+   * PLT-015: starts the installed application with a throwaway database on a network without way out and
+   * probes it. A failure of the application is a failed check; a failure of Docker throws.
+   */
+  async preview(spec: PreviewSpec, options: PreviewOptions): Promise<PreviewResult> {
+    await this.ensureWithinDeadline();
+    if (this.state !== "installed") throw new WorkspaceError("install_required", "install() must succeed before preview()");
+    if (this.previewed) throw new WorkspaceError("already_applied", "the preview already ran");
+    // Set before anything is created, so that destroy() covers a half-made preview.
+    this.previewed = true;
+    try {
+      return await runPreview(this, spec, options);
+    } catch (error) {
+      await this.destroy();
+      throw this.wrap(error);
+    }
   }
 
   /** @internal */
@@ -566,7 +609,7 @@ export class Workspace {
     return record;
   }
 
-  /** Removes container(s) and volume. Idempotent and never throws; resolves false if something could not be removed. */
+  /** Removes container(s), preview network and volume. Idempotent and never throws; resolves false if something could not be removed. */
   async destroy(again = false): Promise<boolean> {
     this.state = "dead";
     if (this.deadlineTimer) { clearTimeout(this.deadlineTimer); this.deadlineTimer = undefined; }
@@ -584,7 +627,9 @@ export class Workspace {
   private async doDestroy(): Promise<boolean> {
     let ok = true;
     const steps: string[][] = [
-      ["rm", "-f", this.cloneName, this.gitName, this.editName, this.containerName],
+      ["rm", "-f", this.cloneName, this.gitName, this.editName, this.containerName,
+        ...(this.previewed ? [this.dbName, this.probeName, this.browserName] : [])],
+      ...(this.previewed ? [["network", "rm", "-f", this.netName]] : []),
       ["volume", "rm", "-f", this.volumeName, this.baseName]
     ];
     for (const args of steps) {

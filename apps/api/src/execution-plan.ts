@@ -46,7 +46,8 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   TASK_NOT_VERIFYING: 409,
   NO_PULL_REQUEST: 409,
   PULL_REQUEST_UNAVAILABLE: 502,
-  CI_PENDING: 409
+  CI_PENDING: 409,
+  CI_ABSENT: 409
 };
 
 function fail(reply: FastifyReply, error: unknown) {

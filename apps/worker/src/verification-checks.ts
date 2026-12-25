@@ -11,7 +11,7 @@ export interface Evidence {
   /** Cited by the model. */
   id: string;
   type: EvidenceType;
-  origin: "github" | "workspace" | "staging" | "none";
+  origin: "github" | "workspace" | "staging" | "preview" | "none";
   sha: string;
   result: "PASS" | "FAIL" | "ABSENT";
   reference: string;
@@ -135,8 +135,9 @@ const keys = (value: unknown, expected: string[]): value is Record<string, unkno
 /** A citation counts only if the server finds it: real diff lines with a change, or a passed check. */
 function cited(entry: unknown, files: FileDiff[], evidence: Evidence[]): boolean {
   if (keys(entry, ["check"])) {
-    // Building or listing the diff proves no criterion.
-    return evidence.some((item) => item.id === entry.check && item.result === "PASS" && !["BUILD", "DIFF"].includes(item.type));
+    // Building, listing the diff or a generic health answer proves no criterion.
+    return evidence.some((item) => item.id === entry.check && item.result === "PASS" &&
+      !["BUILD", "DIFF"].includes(item.type) && !(item.type === "API" && item.origin === "preview"));
   }
   if (!keys(entry, ["file", "side", "start", "end"]) || (entry.side !== "new" && entry.side !== "old")) return false;
   const { start, end } = entry as { start: number; end: number };

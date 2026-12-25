@@ -9,7 +9,8 @@ to `RUNNING` (rejected, with reasons).
 
 `POST /projects/:projectId/tasks/:taskId/verification` (`project:write`) reads the pull request the
 controlled path opened for the task, records a `task_runs` row with its head SHA and a `VERIFIER_RUN`
-job (queue `verifier`, payload `{verificationId}`, one attempt). Refused while CI is pending. `GET` on
+job (queue `verifier`, payload `{verificationId}`, one attempt). Refused, without creating a row, while CI is pending
+(`CI_PENDING`) or has no result yet (`CI_ABSENT`: no checks, only skipped ones or an incomplete listing). `GET` on
 the same path lists the runs with verdict, reasons, criteria, evidence records and cost.
 
 Criteria: the acceptance criteria of the AcceptanceContract in force (`AC1`…) and the blueprint's
@@ -22,14 +23,14 @@ after the clone, before any repository code runs.
 ## Rejections without a model call (it cannot lift them)
 
 CI failed, pending, absent or incomplete; `npm ci`, `build`, `test` or `lint` red, or no `test` script;
-empty, binary, unreadable or over-limit diff; a credential-shaped text in the diff (never sent); paths
+a failed preview check; empty, binary, unreadable or over-limit diff; a credential-shaped text in the diff (never sent); paths
 outside the `authorized_resources` of the handoffs that ran; `.git`, workflows, actions, package
 manifests and lockfiles; symlinks and submodules; deleted, disabled or removed tests; required
 evidence that is absent.
 
 Then the model answers `SATISFIED`, `NOT_SATISFIED` or `UNVERIFIABLE` per criterion. It passes only if
 all are `SATISFIED` and every citation exists: diff lines that include a change, or a passed check
-(a build never proves a criterion). Omitted criteria, invented citations and any other format reject.
+(a build or a health answer never proves a criterion). Omitted criteria, invented citations and any other format reject.
 
 ## Evidence producers
 
@@ -39,9 +40,55 @@ all are `SATISFIED` and every citation exists: diff lines that include a change,
 | BUILD, TEST, LINT | the verifier's own workspace |
 | DIFF | trusted git in the workspace |
 | STAGING_DEPLOYMENT | `deployments` row of `STAGING_DEPLOY` for the task and SHA |
-| API, BROWSER, E2E, DATABASE | **none**: requiring it rejects |
+| DATABASE, API, E2E | the preview of the head, if the operator configured it for the repository |
+| BROWSER | the preview, if the operator also set a browser image |
 
-A required evidence name that is not recognised counts as `OTHER`, which has no producer either.
+A required evidence name that is not recognised counts as `OTHER`, which has no producer. Without its
+configuration a type has no producer either, and requiring it rejects.
+
+## Preview
+
+Set by the operator on the runner, never read from the repository, the task or the model:
+
+- `JEV_VERIFIER_PREVIEW_JSON`: by repository full name. Unknown keys or bad values stop the runner.
+
+```json
+{"owner/repo": {
+  "startCommand": "npm start", "migrationCommand": "node src/migrate.js", "seedCommand": "node src/seed.js",
+  "appPort": 3000, "healthPath": "/health",
+  "e2eRoutes": [{"path": "/", "status": 200, "bodyIncludes": "JEV staging demo"}],
+  "expectedTables": ["greetings"]
+}}
+```
+
+  `startCommand` is required; `appPort` (1024 or higher) defaults to 3000, `healthPath` to `/health` and `status`
+  to 200. The application gets `DATABASE_URL`, `JEV_STAGING_REVISION` (the head), `PORT` and, with a seed,
+  `STAGING_SEED_SYNTHETIC_ONLY=1`. No other secret or variable.
+- `JEV_VERIFIER_BROWSER_IMAGE` (optional): an official Playwright image pinned by digest (`name@sha256:...`); it
+  needs `node` 22 or later and Chromium under `/ms-playwright`. Tested with `mcr.microsoft.com/playwright:v1.62.1-noble`
+  (about 950 MB to download, 3.5 GB on disk).
+
+It runs only if CI passed and install, build, tests, lint and diff rules did not reject. The task container is
+restarted (leftover processes die), joined to an `--internal` network without a host address
+(`gateway_mode_ipv4=isolated`, **Docker 28 or later**, checked at start) and keeps its limits and restrictions.
+A throwaway PostgreSQL (digest-pinned, data in memory, random one-use passwords, the application is not a
+superuser) joins the same network; no port is published. Probes run in their own containers (the Node image, and
+the browser image) and report only statuses and booleans. Everything is removed afterwards, also by the startup
+sweep.
+
+| Check | PASS means |
+| --- | --- |
+| DATABASE | migrate and seed exit 0, the database answers and has `expectedTables` (none configured: no evidence) |
+| API | `healthPath` answers 200 and a declared revision (`revision` in JSON or `x-jev-staging-revision`) is the head |
+| E2E | every configured route answers its status with its text in the body |
+| BROWSER | every route with a status below 300 loads in headless Chromium with that status, its text visible and no uncaught errors |
+
+A failed check rejects (`PREVIEW_FAILED:<type>`), required or not. A migration or seed failure stops there. A
+failure of Docker (image pull, network, database start, a probe that cannot run) is not a rejection: the run ends
+`CANCELLED` and the head can be queued again.
+
+The model may cite E2E, BROWSER and DATABASE, and sees what each one checked. It may not cite API: a health
+answer is generic. A citation proves only what the operator chose to check.
 
 ## Outcomes
 
@@ -70,6 +117,9 @@ attempt (the gateway may repeat it once without cache marks). Maximum cost:
 - CI passes when everything reported is green and at least one check succeeded; a required check that
   never reports is not noticed (branch protection covers it).
 - The test-removal rule counts lines that look like tests or assertions, so some refactors are rejected.
-- Tests run code written by another model; they can influence their own result.
+- Tests run code written by another model; they can influence their own result. So can the previewed application:
+  it can answer exactly the texts the routes look for.
+- The preview supports one Node application (the workspace image) and PostgreSQL 16; no other services, secrets or
+  extensions that need a superuser. It does not prove anything about the deployed staging.
 - The whole history of the branch is cloned to find the merge base.
 - After a rejection the developer runner cannot rework the same pull request (PLT-014 limit).

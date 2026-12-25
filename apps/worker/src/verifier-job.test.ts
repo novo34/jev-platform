@@ -14,7 +14,7 @@ import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
 import type { QueueJob } from "@jev/queue";
-import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
+import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type PreviewSpec } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { createVerifierRunHandler } from "./verifier-job.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
@@ -280,8 +280,6 @@ describe("verifier run", () => {
   const test = (hunk: string, status: "M" | "D" = "M"): Change => ({ path: "src/a/sum.test.js", status, hunk });
   it.each<[string, () => unknown, RegExp, { resources?: string[]; requiredEvidence?: string[] }?]>([
     ["red CI", () => { ci = [{ name: "build-test", status: "completed", conclusion: "failure" }]; }, /^CI_FAILED$/],
-    ["no CI", () => { ci = []; }, /^CI_ABSENT$/],
-    ["only skipped checks", () => { ci = [{ name: "x", status: "completed", conclusion: "skipped" }]; }, /^CI_ABSENT$/],
     ["its own tests failing", () => { failing = "test"; }, /^CHECKS_FAILED:npm test$/],
     ["no test script", () => { delete scripts.test; }, /^NO_TEST_SCRIPT$/],
     ["a deleted test", () => { changes = [SUM, test("@@ -1 +0,0 @@\n-it('adds', () => {});\n", "D")]; }, /^TEST_DELETED:/],
@@ -375,6 +373,90 @@ describe("verifier run", () => {
     expect(await execute(queued.id)).toMatchObject({ verdict: "REJECTED" });
     expect((await runs.list(actor, project, taskId))[0]!.trace.reasons).toContain("CI_PENDING");
     expect(prompts).toEqual([]);
+  });
+
+  it.each<[string, typeof ci]>([
+    ["no checks yet", []],
+    ["only skipped checks", [{ name: "x", status: "completed", conclusion: "skipped" }]]
+  ])("does not spend the head's verification with %s, and rejects if it happens later", async (_name, absent) => {
+    const taskId = await scenario();
+    ci = absent;
+    await expect(runs.enqueue(actor, project, taskId)).rejects.toMatchObject({ code: "CI_ABSENT" });
+    expect(await runs.list(actor, project, taskId)).toEqual([]);
+    expect((await one("SELECT count(*)::int AS n FROM jobs WHERE task_id=$1", [taskId])).n).toBe(0);
+    ci = green();
+    const queued = await runs.enqueue(actor, project, taskId);
+    ci = absent;
+    expect(await execute(queued.id)).toMatchObject({ verdict: "REJECTED" });
+    expect((await runs.list(actor, project, taskId))[0]!.trace.reasons).toContain("CI_ABSENT");
+    expect(prompts).toEqual([]);
+  });
+
+  const previewSpec: PreviewSpec = { startCommand: "npm start", appPort: 3000, healthPath: "/health",
+    e2eRoutes: [{ path: "/", status: 200, bodyIncludes: "Home" }], expectedTables: ["greetings"] };
+  /** A verification with a preview, on the fake daemon; `found` is what the probe sees on the route. */
+  async function previewed(options: { found?: boolean; broken?: (args: string[]) => boolean; requiredEvidence?: string[] } = {}) {
+    const taskId = await scenario({ requiredEvidence: options.requiredEvidence });
+    const queued = await runs.enqueue(actor, project, taskId);
+    const job = handler({
+      preview: { repositories: new Map([[repoName, previewSpec]]) },
+      executor: { withWorkspace: (spec, work) => new WorkspaceExecutor({ docker, logger: () => undefined }).withWorkspace(spec, work) }
+    });
+    let network = "";
+    docker.when(["network", "create"], (call) => { network = call.args.at(-1)!; return {}; });
+    docker.when((args) => args[0] === "inspect" && args.join(" ").includes("range"), () => ({ stdout: network }));
+    docker.when((args) => args.includes("psql"), { stdout: "public.greetings" });
+    docker.when((args) => args[0] === "run" && args.some((arg) => arg.startsWith("jev-probe-")), { stdout: JSON.stringify({
+      health: { ok: true, status: 200, revision: "ok" }, routes: [{ status: 200, found: options.found ?? true }] }) });
+    if (options.broken) docker.when(options.broken, { exitCode: 125 });
+    const result = await job(await claim(queued.id), { signal: new AbortController().signal });
+    return { taskId, result, run: (await runs.list(actor, project, taskId))[0]! };
+  }
+  const evidenceOf = (run: { trace: Record<string, unknown> }) =>
+    (run.trace.evidence as Array<{ id: string; result: string; sha: string; origin: string }>)
+      .filter((item) => item.origin === "preview" || item.origin === "none").map((item) => `${item.id} ${item.result} ${item.sha === prHead}`);
+
+  it("produces DATABASE, API and E2E evidence of the head and shows the model what was checked", async () => {
+    answer = verdicts({ AC2: ["SATISFIED", [{ check: "preview:e2e" }]] });
+    const { run } = await previewed({ requiredEvidence: ["database migration", "api", "e2e"] });
+    expect([run.trace.reasons, run.verdict]).toEqual([[], "PASSED"]);
+    expect(evidenceOf(run)).toEqual(["preview:database PASS true", "preview:api PASS true", "preview:e2e PASS true"]);
+    expect(prompts[0]!.prompt).toContain('text \\"Home\\" found');
+    expect(docker.callsMatching(["network", "rm"])).toHaveLength(1);
+  });
+
+  it("does not take a generic health answer as proof of a criterion", async () => {
+    answer = verdicts({ AC2: ["SATISFIED", [{ check: "preview:api" }]] });
+    expect((await previewed()).run.trace.reasons).toEqual(["CRITERION_UNVERIFIABLE:AC2"]);
+  });
+
+  it("never invents BROWSER evidence without an operator browser image", async () => {
+    const { run } = await previewed({ requiredEvidence: ["browser screenshot"] });
+    expect(run.trace.reasons).toEqual(["EVIDENCE_ABSENT:BROWSER"]);
+    expect(evidenceOf(run)).toContain("absent:BROWSER ABSENT true");
+    expect(prompts).toEqual([]);
+  });
+
+  it("rejects a failed preview without asking the model", async () => {
+    const { run, taskId } = await previewed({ found: false });
+    expect(run).toMatchObject({ verdict: "REJECTED", cost: { calls: 0 }, trace: { reasons: ["PREVIEW_FAILED:E2E"] } });
+    expect(prompts).toEqual([]);
+    expect(await taskStatus(taskId)).toBe("RUNNING");
+  });
+
+  it("gives no verdict when Docker fails the preview, and the head can be queued again", async () => {
+    const { run, taskId } = await previewed({ broken: (args) => args[0] === "network" && args[1] === "create" });
+    expect(run).toMatchObject({ status: "CANCELLED", verdict: null, trace: { error: "docker_failed" } });
+    expect(await taskStatus(taskId)).toBe("VERIFYING");
+    expect((await runs.enqueue(actor, project, taskId)).status).toBe("QUEUED");
+  });
+
+  it("does not start the preview of a head that is already rejected", async () => {
+    failing = "test";
+    const { run } = await previewed({ requiredEvidence: ["e2e"] });
+    // The criteria ask for tests, which failed; E2E was not run and is not reported as absent.
+    expect(run.trace.reasons).toEqual(["CHECKS_FAILED:npm test", "EVIDENCE_ABSENT:TEST"]);
+    expect(docker.callsMatching(["network", "create"])).toEqual([]);
   });
 
   it("gives no verdict without budget and lets the same head be queued again", async () => {
