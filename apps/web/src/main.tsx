@@ -1,5 +1,7 @@
-import React, { FormEvent, useEffect, useState } from "react";
+import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
+import { api, ApiError } from "./api.js";
+import { Dashboard } from "./Dashboard.js";
 import "./styles.css";
 
 type ProviderName = "openai" | "deepseek" | "qwen" | "glm" | "anthropic";
@@ -19,39 +21,6 @@ interface BrowserSession {
 }
 
 const DEFAULT_ORGANIZATION_ID = "00000000-0000-4000-8000-000000000001";
-
-class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-  }
-}
-
-async function api<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...options,
-    credentials: "same-origin",
-    headers: {
-      ...(options.body != null ? { "Content-Type": "application/json" } : {}),
-      "X-JEV-Browser-Session": "1",
-      ...(options.headers ?? {})
-    }
-  });
-
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({ error: "REQUEST_FAILED" }));
-    throw new ApiError(response.status, body.message ??
-      (typeof body.error === "object" ? body.error?.message : body.error) ?? `HTTP ${response.status}`);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return response.json() as Promise<T>;
-}
 
 function Login({
   onLogin,
@@ -312,17 +281,7 @@ function GitHubSettings({ session }: { session: BrowserSession }) {
   );
 }
 
-function Settings({
-  session,
-  onLogout,
-  loggingOut,
-  logoutError
-}: {
-  session: BrowserSession;
-  onLogout: () => void;
-  loggingOut: boolean;
-  logoutError: string;
-}) {
+function Settings({ session }: { session: BrowserSession }) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [error, setError] = useState("");
 
@@ -343,24 +302,9 @@ function Settings({
   }, []);
 
   return (
-    <main className="app-shell">
-      <aside className="sidebar">
-        <div>
-          <p className="eyebrow">JEV Platform</p>
-          <strong>{session.user.displayName}</strong>
-          <p className="muted small">{session.user.role}</p>
-        </div>
-        <nav>
-          <button className="nav-item active">Settings</button>
-          <button className="nav-item active-sub">Providers</button>
-        </nav>
-        <button className="nav-item" onClick={onLogout} disabled={loggingOut}>Cerrar sesión</button>
-          {logoutError ? <p role="alert">{logoutError}</p> : null}
-      </aside>
-
-      <section className="content">
+    <>
         <header>
-          <p className="eyebrow">Settings</p>
+          <p className="eyebrow">Ajustes</p>
           <h1>Model Providers</h1>
           <p className="muted">
             Añade o rota las claves sin guardarlas en GitHub ni mostrarlas de
@@ -386,7 +330,52 @@ function Settings({
           })}
         </div>
         <GitHubSettings session={session} />
-      </section>
+    </>
+  );
+}
+
+// The view lives in the URL hash so reload and back work without a router.
+// Any other hash is an anchor inside the panel.
+function Shell({
+  session,
+  onLogout,
+  loggingOut,
+  logoutError,
+  onExpired
+}: {
+  session: BrowserSession;
+  onLogout: () => void;
+  loggingOut: boolean;
+  logoutError: string;
+  onExpired: () => void;
+}) {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const changed = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  const settings = hash === "#ajustes";
+
+  return (
+    <main className="app-shell">
+      <aside className="sidebar">
+        <div>
+          <p className="eyebrow">JEV Platform</p>
+          <strong>{session.user.displayName}</strong>
+          <p className="muted small">{session.user.role}</p>
+          <nav aria-label="Principal">
+            <a className="nav-item" href="#panel" aria-current={settings ? undefined : "page"}>Panel</a>
+            <a className="nav-item" href="#ajustes" aria-current={settings ? "page" : undefined}>Ajustes</a>
+          </nav>
+        </div>
+        <button className="nav-item" onClick={onLogout} disabled={loggingOut}>Cerrar sesión</button>
+        {logoutError ? <p role="alert">{logoutError}</p> : null}
+      </aside>
+
+      <div className="content">
+        {settings ? <Settings session={session} /> : <Dashboard onExpired={onExpired} />}
+      </div>
     </main>
   );
 }
@@ -446,6 +435,8 @@ function App() {
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [error, setError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const expire = useCallback(() => { setExpired(true); setSession(null); }, []);
 
   useEffect(() => {
     if (resetToken !== null) {
@@ -492,7 +483,17 @@ function App() {
     );
   }
 
-  if (!session) return <Login notice={resetCompleted ? "Contraseña actualizada. Inicia sesión." : undefined} onLogin={setSession} />;
+  if (!session) {
+    return <Login
+      notice={expired ? "Tu sesión ha caducado. Inicia sesión de nuevo."
+        : resetCompleted ? "Contraseña actualizada. Inicia sesión." : undefined}
+      onLogin={(next) => {
+        // The first screen after signing in is always the panel.
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        setExpired(false);
+        setSession(next);
+      }} />;
+  }
 
   async function logout() {
     setError("");
@@ -511,7 +512,7 @@ function App() {
     }
   }
 
-  return <Settings session={session} onLogout={() => void logout()} loggingOut={loggingOut} logoutError={error} />;
+  return <Shell session={session} onLogout={() => void logout()} loggingOut={loggingOut} logoutError={error} onExpired={expire} />;
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
