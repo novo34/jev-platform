@@ -48,6 +48,9 @@ const emptyDashboard = {
   staging: { ...none, ready: 0, failed: 0 }
 };
 
+const noAgent = { allowed: false, reasons: ["TASK_NOT_REWORKABLE"], run: null };
+const agents = { rework: { ...noAgent, motive: [] }, verify: noAgent };
+
 async function pageWithSession(controlResponse) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -295,7 +298,7 @@ test("browser reviews a task: stale decision, required comment, disabled product
     staging: { id: deploymentId, status: "READY", url: "https://staging.example.test", revision: "c".repeat(40),
       createdAt: "2026-01-02T03:04:05.000Z", environment: "staging", newerRevision: null, stages: null },
     commitSha: "b".repeat(40), pullRequest: { number: 9, url: "https://github.com/demo/repo/pull/9" },
-    changes: null, report: null, decisions: [],
+    changes: null, report: null, decisions: [], agents,
     actions: { approve: open, requestChanges: open, reject: open,
       merge: { allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"] } }
   });
@@ -367,7 +370,7 @@ test("browser sends a verified task to staging at 375 px and follows it until it
     if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
     if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
       task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
-      decisions: [], stagingRun,
+      decisions: [], stagingRun, agents,
       actions: { sendToStaging: { ...sendable, commitSha: "b".repeat(40) }, approve: closed, requestChanges: closed,
         reject: closed, merge: closed } } });
     if (pathname === "/api/control/commands") {
@@ -400,6 +403,65 @@ test("browser sends a verified task to staging at 375 px and follows it until it
   } finally { await context.close(); }
 });
 
+test("browser sends a rejected task back to the developer and verifies it, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "12121212-1212-4212-8212-121212121212", projectId = "11111111-1111-4111-8111-111111111111";
+  const posts = [], errors = [];
+  let status = "CHANGES_REQUESTED", run = null, refusal = "BRANCH_MOVED";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const task = () => ({ id: taskId, projectId, projectName: "Proyecto", title: "Tarea devuelta", status, risk: "R1",
+    criteria: [], objective: null, updatedAt: "2026-01-02T03:04:05.000Z" });
+  const motive = [{ source: "REVIEW", text: "Falta validar " + "x".repeat(300) }];
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Dev", role: "DEVELOPER" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard,
+      problems: { total: 1, blocked: 0, failed: 0, changesRequested: 1, items: [task()] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
+      task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
+      decisions: [], stagingRun: null,
+      actions: { sendToStaging: { ...closed, commitSha: null }, approve: closed, requestChanges: closed, reject: closed, merge: closed },
+      agents: {
+        rework: status === "VERIFYING" ? { ...noAgent, motive: [] } : { allowed: true, reasons: [], motive, run },
+        verify: status === "VERIFYING" ? { allowed: true, reasons: [], run: null } : noAgent } } });
+    if (route.request().method() === "POST") {
+      posts.push(pathname);
+      if (refusal) {
+        const error = refusal;
+        refusal = undefined;
+        return route.fulfill({ status: 409, json: { error, message: "english detail" } });
+      }
+      if (pathname.endsWith("/rework")) { status = "RUNNING"; run = { status: "RUNNING", error: null, verdict: null }; }
+      return route.fulfill({ status: 202, json: { run: {} } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea devuelta" }).click();
+    await page.getByText("Comentario de la revisión").waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+    await page.getByRole("button", { name: "Volver a trabajar" }).click();
+    assert.equal(posts.length, 0); // nothing is launched before confirming
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByRole("alert").filter({ hasText: "un commit que no publicó JEV" }).waitFor();
+
+    await page.getByRole("button", { name: "Volver a trabajar" }).click();
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByText("Trabajando").waitFor();
+    status = "VERIFYING";
+    await page.getByRole("button", { name: "Verificar" }).click({ timeout: 15_000 }); // polled, no reload
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByRole("status").filter({ hasText: "Verificación en cola" }).waitFor();
+    assert.deepEqual(posts, ["rework", "rework", "verification"].map((name) => `/api/projects/${projectId}/tasks/${taskId}/${name}`));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("browser never shows a late response of another task", async () => {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -407,7 +469,7 @@ test("browser never shows a late response of another task", async () => {
   const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
   const view = (id, title) => ({
     task: { id, projectId: id, projectName: "Proyecto", title, status: "RUNNING", risk: "R1", criteria: [], objective: null },
-    repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, decisions: [],
+    repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, decisions: [], agents,
     report: { source: "VERIFIER_RUN", verdict: "REJECTED", commitSha: null, issuer: "modelo", issuedAt: null, reasons: ["CI_FAILED"],
       criteria: [{ id: "AC1", criterion: "Suma bien", verdict: "NOT_SATISFIED", reason: "resta" }], evidence: [] },
     actions: { approve: closed, requestChanges: closed, reject: closed, merge: closed }

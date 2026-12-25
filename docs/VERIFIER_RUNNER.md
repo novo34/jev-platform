@@ -94,7 +94,8 @@ answer is generic. A citation proves only what the operator chose to check.
 
 A run is `SUCCEEDED` (verdict `PASSED` or `REJECTED`) or ends without verdict, leaving the task in
 `VERIFYING`: `CANCELLED` if the model was not called (same head can be queued again), `FAILED` if it
-was (stale head, changed criteria, provider error). There is one verification per task and head SHA.
+was (stale head, changed criteria, provider error). A person can ask again for the same head after either,
+and each attempt that calls the model is paid. There is one verdict and one open run per task and head SHA.
 Finished rows are immutable.
 
 ## Signature
@@ -106,11 +107,11 @@ start. Rejections are not signed.
 | Signer | Run ends | Head |
 | --- | --- | --- |
 | not ready before the model call | `CANCELLED` (`SIGNER_UNAVAILABLE`, or `SIGNATURE_REFUSED` for a wrong secret), nothing spent | can be queued again |
-| unreachable or `5xx` when signing | only the signature is retried (after 2, 10 and 30 s), then `FAILED` (`SIGNER_UNAVAILABLE`) | used |
-| refuses (`409`) | `FAILED` (`SIGNATURE_REFUSED`, `signerRefusal` in the trace) | used |
+| unreachable or `5xx` when signing | only the signature is retried (after 2, 10 and 30 s), then `FAILED` (`SIGNER_UNAVAILABLE`) | can be queued again, and paid again |
+| refuses (`409`) | `FAILED` (`SIGNATURE_REFUSED`, `signerRefusal` in the trace) | can be queued again, and paid again |
 
 A `FAILED` run keeps its cost and trace and leaves the task in `VERIFYING`. There is no later signature-only
-retry: finished runs are immutable, so it takes a new head.
+retry: finished runs are immutable, so it takes another verification.
 
 ## Activation and cost
 
@@ -139,4 +140,5 @@ attempt (the gateway may repeat it once without cache marks). Maximum cost:
 - The preview supports one Node application (the workspace image) and PostgreSQL 16; no other services, secrets or
   extensions that need a superuser. It does not prove anything about the deployed staging.
 - The whole history of the branch is cloned to find the merge base.
-- After a rejection the developer runner cannot rework the same pull request (PLT-014 limit).
+- After a rejection a person can send the task back with "Volver a trabajar"
+  ([rework](DEVELOPER_RUNNER.md#rework-same-branch-same-pull-request)).

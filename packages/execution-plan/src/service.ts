@@ -68,6 +68,8 @@ export type ExecutionPlanServiceErrorCode =
   | "RISK_NOT_ALLOWED"
   | "CREDENTIAL_IN_HANDOFF"
   | "TASK_NOT_RUNNING"
+  | "TASK_NOT_REWORKABLE"
+  | "BRANCH_MOVED"
   | "NO_REPOSITORY"
   | "REQUESTER_NOT_ALLOWED"
   | "RUN_EXISTS"
@@ -644,7 +646,7 @@ export class ExecutionPlanService {
    * PLT-014: whether a handoff can be executed by the developer now. Fails closed; called before
    * anything is spent and again before anything is published.
    */
-  async loadRunnableHandoff(handoffId: string): Promise<RunnableHandoff> {
+  async loadRunnableHandoff(handoffId: string, statuses: readonly string[] = ["RUNNING"]): Promise<RunnableHandoff> {
     const row = !UUID_PATTERN.test(handoffId) ? undefined : (await this.pool.query(
       `SELECT h.document, h.blueprint_revision, t.id AS task_id, t.project_id, t.order_id, t.status, t.title,
               t.risk, t.branch_name, t.max_actions, t.max_retries, t.repository_id, p.organization_id,
@@ -663,7 +665,7 @@ export class ExecutionPlanService {
     )).rows[0];
     if (!row) throw new ExecutionPlanServiceError("HANDOFF_NOT_FOUND");
     if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
-    if (row.status !== "RUNNING" || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
+    if (!statuses.includes(row.status) || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
     if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
     const task: TaskScope = {
       taskId: row.task_id, projectId: row.project_id, organizationId: row.organization_id,

@@ -6,6 +6,8 @@ import { Badge, when } from "./Dashboard.js";
 // allowed; a decision carries the deployment and SHA shown on this screen.
 type Decision = "APPROVED" | "CHANGES_REQUESTED" | "REJECTED";
 interface Action { allowed: boolean; reasons: string[] }
+interface AgentRun { status: string; error: string | null; verdict: string | null }
+type Launch = "REWORK" | "VERIFY";
 interface ReviewData {
   task: { id: string; projectId: string; projectName: string; title: string; status: string; risk: string;
     criteria: unknown[]; objective: string | null };
@@ -19,6 +21,8 @@ interface ReviewData {
   report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
     reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
+  agents: { rework: Action & { motive: Array<{ source: string; text: string }>; run: AgentRun | null };
+    verify: Action & { run: AgentRun | null } };
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
   actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action; merge: Action };
@@ -55,7 +59,35 @@ const REASON: Record<string, string> = {
   SHA_MOVED: "La rama de la tarea ha cambiado desde la verificación: ese commit ya no es el último.",
   GITHUB_FORBIDDEN: "GitHub o el servidor han rechazado la integración: revisa la firma, la rama de staging y tus permisos.",
   GITHUB_UNAVAILABLE: "GitHub no responde. Vuelve a intentarlo: no se duplica nada.",
-  GITHUB_RATE_LIMITED: "GitHub limita las peticiones. Espera unos minutos y vuelve a intentarlo."
+  GITHUB_RATE_LIMITED: "GitHub limita las peticiones. Espera unos minutos y vuelve a intentarlo.",
+  DEVELOPER_RUNNER_DISABLED: "El agente desarrollador está apagado en el servidor.",
+  VERIFIER_RUNNER_DISABLED: "El agente verificador está apagado en el servidor.",
+  TASK_NOT_REWORKABLE: "La tarea no admite una corrección en su estado actual.",
+  TASK_NOT_VERIFYING: "La tarea no está pendiente de verificación.",
+  RUN_EXISTS: "Ya hay un agente trabajando en esta tarea, o este commit ya tiene verificación.",
+  BRANCH_MOVED: "Alguien ha subido a la rama un commit que no publicó JEV. No se sobrescribe: revísalo en GitHub.",
+  PULL_REQUEST_UNAVAILABLE: "No se pudo leer la pull request en GitHub. Vuelve a intentarlo.",
+  CI_PENDING: "El CI del último commit sigue en curso. Vuelve a intentarlo cuando termine.",
+  CI_ABSENT: "Todavía no hay resultado de CI para el último commit.",
+  STALE_CONTEXT: "El pedido o sus criterios cambiaron mientras se preparaba. Vuelve a intentarlo.",
+  STALE_BLUEPRINT: "El plan de la tarea cambió mientras se preparaba. Vuelve a intentarlo.",
+  CONTEXT_BLOCKED: "No se puede reunir el contexto que necesita el agente.",
+  CAPABILITY_BLOCKED: "Tus permisos o los del agente no alcanzan para este paso.",
+  RISK_NOT_ALLOWED: "El riesgo de la tarea ya no permite que la haga un agente.",
+  REQUESTER_NOT_ALLOWED: "Tu sesión o tus permisos no permiten lanzar el agente.",
+  CREDENTIAL_IN_HANDOFF: "El paso contiene un texto con forma de credencial."
+};
+const SOURCE: Record<string, string> = { REVIEW: "Comentario de la revisión", VERIFIER: "Verificador",
+  STAGING: "Envío a staging", RUN: "Último intento del agente" };
+const RUN_STATUS: Record<string, string> = { QUEUED: "En cola", RUNNING: "Trabajando", SUCCEEDED: "Terminado",
+  FAILED: "Fallido", CANCELLED: "Cancelado" };
+const LAUNCH: Record<Launch, { path: string; title: string; done: string; hint: string }> = {
+  REWORK: { path: "rework", title: "Volver a trabajar", done: "El agente desarrollador tiene la tarea.",
+    hint: "El agente corrige sobre la misma rama y la misma pull request, con el motivo delante. " +
+      "Llama al modelo y gasta presupuesto. La tarea pasa a En ejecución: si había fallado el envío a staging, " +
+      "ya no se podrá reintentar ese envío y habrá que verificar el commit nuevo." },
+  VERIFY: { path: "verification", title: "Verificar", done: "Verificación en cola.",
+    hint: "El verificador revisa el último commit de la pull request. Llama al modelo y gasta presupuesto." }
 };
 const DECISION: Record<Decision, string> = { APPROVED: "Aprobar", CHANGES_REQUESTED: "Pedir cambios", REJECTED: "Rechazar" };
 const DONE: Record<Decision, string> = { APPROVED: "Aprobada", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazada" };
@@ -70,6 +102,8 @@ const whySend = (code: string) => code === "ADMIN_REQUIRED" ? "Solo un ADMIN pue
   : code === "ROLE_NOT_ALLOWED" ? "Tu rol no puede enviar tareas de este proyecto a staging." : why(code);
 const deploying = (data?: ReviewData) =>
   data?.task.status === "STAGING" && ["QUEUED", "RUNNING"].includes(data.stagingRun?.status ?? "");
+const busyRun = (run?: AgentRun | null) => ["QUEUED", "RUNNING"].includes(run?.status ?? "");
+const working = (data?: ReviewData) => deploying(data) || busyRun(data?.agents.rework.run) || busyRun(data?.agents.verify.run);
 const item = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
 
 const List = ({ values }: { values: unknown[] }) =>
@@ -88,7 +122,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING">();
+  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | Launch>();
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -109,16 +143,34 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   useEffect(() => { setData(undefined); setError(""); setNotice(""); heading.current?.focus(); void load(); }, [load]);
   // Follows the deployment until the task leaves STAGING or its job ends.
   const running = deploying(data);
+  const following = working(data);
   useEffect(() => {
-    if (!running) return;
+    if (!following) return;
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
-  }, [running, load]);
+  }, [following, load]);
   useEffect(() => { if (pending) dialog.current?.showModal(); else dialog.current?.close(); }, [pending]);
+
+  async function launch(kind: Launch) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api(`/projects/${data!.task.projectId}/tasks/${data!.task.id}/${LAUNCH[kind].path}`, { method: "POST" });
+      setNotice(LAUNCH[kind].done);
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) return onExpired();
+      // The routes answer with a code, sometimes followed by an English detail in `message`.
+      setError(`No se ha lanzado: ${caught instanceof ApiError ? why(caught.code) : "no hay conexión con el servidor."}`);
+    }
+    setPending(undefined);
+    await load();
+    setBusy(false);
+    heading.current?.focus();
+  }
 
   async function confirm(event: FormEvent) {
     event.preventDefault();
     if (!data || !pending) return;
+    if (pending === "REWORK" || pending === "VERIFY") return launch(pending);
     if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
     setBusy(true); setError(""); setNotice("");
     const command = pending === "STAGING"
@@ -218,6 +270,34 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
           </> : <p className="muted">No hay ningún despliegue de staging para esta tarea.</p>}
         </Panel>
 
+        {(["REWORK", "VERIFY"] as Launch[]).map((kind) => {
+          const action = data.agents[kind === "REWORK" ? "rework" : "verify"];
+          const shown = busyRun(action.run) || (kind === "VERIFY" ? data.task.status === "VERIFYING"
+            : ["RUNNING", "CHANGES_REQUESTED", "FAILED", "BLOCKED"].includes(data.task.status));
+          if (!shown) return null;
+          const id = `agent-${LAUNCH[kind].path}`;
+          return <Panel key={kind} id={id} title={kind === "REWORK" ? "Corrección del agente" : "Verificación"}>
+            <div role="status">
+              {action.run ? <p>Última ejecución: <strong>{RUN_STATUS[action.run.status] ?? action.run.status}</strong>
+                {action.run.verdict ? ` · ${verdict(action.run.verdict)}` : ""}
+                {action.run.error ? <> · <code>{action.run.error}</code></> : null}</p> : null}
+            </div>
+            {kind === "REWORK" && data.agents.rework.motive.length ? <>
+              <h3>Motivo</h3>
+              <ul>{data.agents.rework.motive.map((reason, index) => <li key={index}>
+                <strong>{SOURCE[reason.source] ?? reason.source}</strong>
+                <pre className="reason">{reason.text}</pre>
+              </li>)}</ul>
+            </> : null}
+            {busyRun(action.run) ? null : <>
+              <button type="button" className="primary" disabled={busy || !action.allowed}
+                aria-describedby={action.allowed ? undefined : `why-${id}`}
+                onClick={() => { setError(""); setNotice(""); setPending(kind); }}>{LAUNCH[kind].title}</button>
+              {action.allowed ? <p className="muted small">{LAUNCH[kind].hint}</p> : reasons(`why-${id}`, action)}
+            </>}
+          </Panel>;
+        })}
+
         <Panel id="report" title="Informe de verificación">
           {data.report ? <>
             <p>Resultado registrado: <strong>{verdict(data.report.verdict ?? "sin resultado")}</strong></p>
@@ -292,12 +372,15 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
         <dialog ref={dialog} aria-labelledby="confirm-title" onClose={() => setPending(undefined)}>
           {pending ? <form onSubmit={confirm}>
             <h2 id="confirm-title">
-              {pending === "MERGE" ? "Fusionar a producción" : pending === "STAGING" ? `Enviar a staging: ${data.task.title}`
+              {pending === "REWORK" || pending === "VERIFY" ? `${LAUNCH[pending].title}: ${data.task.title}`
+                : pending === "MERGE" ? "Fusionar a producción" : pending === "STAGING" ? `Enviar a staging: ${data.task.title}`
                 : `${DECISION[pending]}: ${data.task.title}`}
             </h2>
-            <p className="small">Commit <code>{(pending === "STAGING" ? data.actions.sendToStaging.commitSha : data.commitSha) ?? "no consta"}</code></p>
-            {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
-            {pending !== "MERGE" && pending !== "STAGING" ? <label>
+            {pending === "REWORK" || pending === "VERIFY" ? <p>{LAUNCH[pending].hint}</p> : <>
+              <p className="small">Commit <code>{(pending === "STAGING" ? data.actions.sendToStaging.commitSha : data.commitSha) ?? "no consta"}</code></p>
+              {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
+            </>}
+            {pending === "APPROVED" || pending === "CHANGES_REQUESTED" || pending === "REJECTED" ? <label>
               {pending === "APPROVED" ? "Comentario (opcional)" : "Comentario (obligatorio)"}
               <textarea rows={4} maxLength={2000} value={comment} required={pending !== "APPROVED"}
                 onChange={(event) => setComment(event.target.value)} />
