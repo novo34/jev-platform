@@ -15,8 +15,9 @@ interface ReviewData {
   commitSha: string | null;
   pullRequest: { number: number; url: string } | null;
   changes: { complete: boolean; files: Array<{ path: string; deleted: boolean }> } | null;
-  report: { verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
-    reasons: unknown[]; criteria: unknown[]; evidence: unknown[] } | null;
+  report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
+    reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
+    evidence: Array<{ id: string; result: string; reference: string }> } | null;
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
   actions: { approve: Action; requestChanges: Action; reject: Action; merge: Action };
@@ -49,6 +50,9 @@ const DECISION: Record<Decision, string> = { APPROVED: "Aprobar", CHANGES_REQUES
 const DONE: Record<Decision, string> = { APPROVED: "Aprobada", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazada" };
 const ACTION: Record<Decision, "approve" | "requestChanges" | "reject"> =
   { APPROVED: "approve", CHANGES_REQUESTED: "requestChanges", REJECTED: "reject" };
+const VERDICT: Record<string, string> = { PASSED: "Superada", PASS: "Superada", REJECTED: "Rechazada", FAIL: "Fallida",
+  ABSENT: "Ausente", SATISFIED: "Cumplido", NOT_SATISFIED: "No cumplido", UNVERIFIABLE: "No se pudo comprobar" };
+const verdict = (code: string) => VERDICT[code] ?? code;
 const why = (code: string) => REASON[code] ?? code;
 const item = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
 
@@ -164,7 +168,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
 
         <Panel id="report" title="Informe de verificación">
           {data.report ? <>
-            <p>Resultado registrado: <strong>{data.report.verdict ?? "sin resultado"}</strong></p>
+            <p>Resultado registrado: <strong>{verdict(data.report.verdict ?? "sin resultado")}</strong></p>
             <p className="small">
               Emisor: {data.report.issuer ?? "no consta"}
               {data.report.issuedAt ? ` · ${when(data.report.issuedAt)}` : ""}
@@ -172,8 +176,16 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
             </p>
             {data.report.commitSha && data.report.commitSha !== data.commitSha
               ? <p className="error">El informe es de otro commit, no del que estás revisando.</p> : null}
-            <List values={[...data.report.reasons, ...data.report.criteria, ...data.report.evidence]} />
-            <p className="muted small">La firma del informe la comprueba el servidor al fusionar.</p>
+            {data.report.reasons.length ? <><h3>Motivos</h3><List values={data.report.reasons} /></> : null}
+            {data.report.criteria.length ? <><h3>Criterios</h3><ul>{data.report.criteria.map((c) => (
+              <li key={c.id}><strong>{verdict(c.verdict)}</strong>: {c.criterion}<br /><span className="muted small">{c.reason}</span></li>
+            ))}</ul></> : null}
+            {data.report.evidence.length ? <><h3>Evidencia</h3><ul>{data.report.evidence.map((e) => (
+              <li key={e.id}><strong>{verdict(e.result)}</strong>: {e.reference}</li>
+            ))}</ul></> : null}
+            <p className="muted small">{data.report.source === "SIGNED_REPORT"
+              ? "La firma del informe la comprueba el servidor al fusionar."
+              : "Informe del agente verificador, sin firma: sirve para revisar, pero no permite fusionar."}</p>
           </> : <p className="muted">No hay informe de verificación.</p>}
         </Panel>
 

@@ -7,19 +7,31 @@ import { requireAuthenticatedUser } from "./auth.js";
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
 // through /control/commands; this only reports what exists and what is allowed.
 export interface VerificationReport {
-  source: string; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
+  source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
   reasons: unknown[]; criteria: unknown[]; evidence: unknown[];
 }
 
 /**
- * The only place the review reads a verification report from. Today: the report attached to the last
- * VERIFIED transition. It is shown as recorded; its signature is judged by the merge, not here.
+ * The only place the review reads a verification report from: the signed one attached to the last VERIFIED
+ * transition or else the verifier run of the reviewed commit (PLT-015, unsigned). It is shown as
+ * recorded; a signature is judged by the merge, not here.
  */
-export async function readVerificationReport(pool: Pool, taskId: string): Promise<VerificationReport | null> {
+export async function readVerificationReport(pool: Pool, taskId: string, commitSha: string | null): Promise<VerificationReport | null> {
   const row = (await pool.query(
     `SELECT evidence->'technicalVerification'->>'payload' AS payload FROM task_state_history
       WHERE task_id = $1 AND to_status = 'VERIFIED' ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId])).rows[0];
-  if (!row?.payload) return null;
+  if (!row?.payload) {
+    const run = (await pool.query(
+      `SELECT metadata, model, finished_at FROM task_runs
+        WHERE task_id = $1 AND head_sha = $2 AND status = 'SUCCEEDED' ORDER BY finished_at DESC LIMIT 1`,
+      [taskId, commitSha])).rows[0];
+    if (run) {
+      const { verdict = null, reasons = [], criteria = [], evidence = [] } = run.metadata;
+      return { source: "VERIFIER_RUN", verdict, commitSha, issuer: run.model, issuedAt: run.finished_at.toISOString(),
+        reasons, criteria, evidence };
+    }
+    return null;
+  }
   try {
     const report = JSON.parse(Buffer.from(row.payload, "base64url").toString("utf8")) as Record<string, unknown>;
     const text = (value: unknown) => typeof value === "string" ? value : null;
@@ -117,7 +129,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           commitSha: state.commitSha,
           pullRequest: state.pullRequest,
           changes: await changedFiles(pool, task.id),
-          report: await readVerificationReport(pool, task.id),
+          report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           actions: {
             approve: action("APPROVED"), requestChanges: action("CHANGES_REQUESTED"), reject: action("REJECTED"),

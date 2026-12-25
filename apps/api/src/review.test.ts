@@ -263,6 +263,19 @@ describe("PLT-021 human review", () => {
     expect(githubCalls.filter((call) => call.startsWith("PUT"))).toEqual([]);
   });
 
+  it("shows the verifier run of the reviewed commit, which does not enable the merge", async () => {
+    const { task } = await inReview();
+    const verdict = { verdict: "PASSED", reasons: [], evidence: [{ id: "ci", result: "PASS", reference: "GitHub checks: PASS" }],
+      criteria: [{ id: "AC1", criterion: "c", verdict: "SATISFIED", reason: "r" }] };
+    for (const [sha, metadata] of [["f".repeat(40), { verdict: "REJECTED" }], [head, verdict]] as const) {
+      await pool.query(`INSERT INTO task_runs (task_id, status, correlation_id, head_sha, model, finished_at, metadata)
+        VALUES ($1,'SUCCEEDED','t',$2,'m',NOW(),$3)`, [task, sha, JSON.stringify(metadata)]);
+    }
+    const view = (await review(task)).json();
+    expect(view.report).toMatchObject({ source: "VERIFIER_RUN", commitSha: head, ...verdict });
+    expect(view.actions.merge.reasons).toContain("SIGNED_EVIDENCE_MISSING");
+  });
+
   it("reports no local blocker once a trusted signed report exists, and shows the report", async () => {
     const f = await inReview({ signed: true });
     expect((await decide(f, "APPROVED")).statusCode).toBe(200);
