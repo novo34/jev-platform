@@ -193,7 +193,8 @@ jobs:
           set -euo pipefail
           for image in \
             "$(sed -n 's/^  "\(node:22-alpine@sha256:[0-9a-f]\{64\}\)";$/\1/p' packages/workspace/src/policy.ts)" \
-            "$(sed -n 's/^  "\(alpine\/git:v2.47.2@sha256:[0-9a-f]\{64\}\)";$/\1/p' packages/workspace/src/policy.ts)"; do
+            "$(sed -n 's/^  "\(alpine\/git:v2.47.2@sha256:[0-9a-f]\{64\}\)";$/\1/p' packages/workspace/src/policy.ts)" \
+            "$(sed -n 's/^  "\(postgres:16-alpine@sha256:[0-9a-f]\{64\}\)";$/\1/p' packages/workspace/src/policy.ts)"; do
             [ -n "$image" ] || { echo "Pinned image not found in policy.ts" >&2; exit 1; }
             grep -qF "\"$image\"" packages/workspace/src/policy.ts
             docker pull "$image"
@@ -204,16 +205,19 @@ jobs:
         working-directory: packages/workspace
         env:
           JEV_DOCKER_TESTS: "1"
-        run: npx vitest run src/docker.integration.test.ts
+        # One file at a time: each one asserts that nothing labelled is left.
+        run: npx vitest run --no-file-parallelism src/docker.integration.test.ts src/preview.integration.test.ts
 
       - name: Verify no labelled containers or volumes remain
         if: always()
         run: |
           containers="$(docker ps -aq --filter label=jev.workspace)"
           volumes="$(docker volume ls -q --filter label=jev.workspace)"
-          if [ -n "$containers" ] || [ -n "$volumes" ]; then
+          networks="$(docker network ls -q --filter label=jev.workspace)"
+          if [ -n "$containers" ] || [ -n "$volumes" ] || [ -n "$networks" ]; then
             echo "Leftover jev.workspace resources:" >&2
             echo "containers: $containers" >&2
             echo "volumes: $volumes" >&2
+            echo "networks: $networks" >&2
             exit 1
           fi

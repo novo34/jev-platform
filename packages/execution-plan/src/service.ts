@@ -75,7 +75,8 @@ export type ExecutionPlanServiceErrorCode =
   | "TASK_NOT_VERIFYING"
   | "NO_PULL_REQUEST"
   | "PULL_REQUEST_UNAVAILABLE"
-  | "CI_PENDING";
+  | "CI_PENDING"
+  | "CI_ABSENT";
 
 export class ExecutionPlanServiceError extends Error {
   constructor(

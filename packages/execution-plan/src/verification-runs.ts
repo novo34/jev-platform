@@ -162,8 +162,13 @@ export class VerificationRunService {
     const correlationId = requestId ?? `verifier-run:${runId}`;
     const pr = await readPullRequestHead(this.pool, this.control, actor, task, correlationId);
     // Queueing now would spend the head's only verification on an unfinished CI.
-    if ((await readCi(this.control, actor, task, correlationId, pr.headSha)).result === "PENDING") {
+    const ci = (await readCi(this.control, actor, task, correlationId, pr.headSha)).result;
+    if (ci === "PENDING") {
       throw new ExecutionPlanServiceError("CI_PENDING", "CI is still running for the head of the pull request");
+    }
+    // Checks not created yet, only skipped ones or an incomplete listing: none of them is a CI result.
+    if (ci === "ABSENT") {
+      throw new ExecutionPlanServiceError("CI_ABSENT", "no CI result yet for the head of the pull request");
     }
     const client = await this.pool.connect();
     try {

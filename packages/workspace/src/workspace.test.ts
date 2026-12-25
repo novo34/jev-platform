@@ -314,7 +314,7 @@ describe("sweepOrphans", () => {
     fake.when(["ps"], { stdout: "c1\nc2\n" });
     fake.when(["volume", "ls"], { stdout: "jev-ws-a\n" });
     const result = await executor(fake).sweepOrphans();
-    expect(result).toEqual({ containers: ["c1", "c2"], volumes: ["jev-ws-a"] });
+    expect(result).toEqual({ containers: ["c1", "c2"], volumes: ["jev-ws-a"], networks: [] });
     expect(fake.calls[0]!.args).toContain("label=jev.workspace");
     expect(fake.callsMatching(["rm", "-f"])[0]!.args).toEqual(["rm", "-f", "c1", "c2"]);
     expect(fake.callsMatching(["volume", "rm"])[0]!.args).toEqual(["volume", "rm", "-f", "jev-ws-a"]);
@@ -324,7 +324,7 @@ describe("sweepOrphans", () => {
     const fake = new FakeDockerCli();
     fake.when(["ps"], { stdout: "--all\n" });
     const result = await executor(fake).sweepOrphans();
-    expect(result).toEqual({ containers: [], volumes: [] });
+    expect(result).toEqual({ containers: [], volumes: [], networks: [] });
     expect(fake.callsMatching(["rm"])).toHaveLength(0);
   });
 });

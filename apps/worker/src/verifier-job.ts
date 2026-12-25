@@ -6,7 +6,7 @@ import {
 } from "@jev/execution-plan";
 import type { ModelGateway, PromptSegment, ProviderTarget } from "@jev/model-gateway";
 import { STAGING_DEPLOYMENT_PROVIDER } from "@jev/staging";
-import { WorkspaceError, sanitizeOutput, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
+import { WorkspaceError, sanitizeOutput, type PreviewSpec, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
 import { RunError, codeOf, toJsonb } from "./developer-job.js";
 import type { JobHandler } from "./runtime.js";
 import {
@@ -33,7 +33,12 @@ export interface VerifierJobDeps {
   control: VerificationControl;
   cloneToken: (projectId: string, repoFullName: string) => Promise<{ token: string }>;
   target: ProviderTarget;
+  /** Operator configuration by repository full name. Nothing here comes from the repository or the task. */
+  preview?: { repositories: ReadonlyMap<string, PreviewSpec>; browserImage?: string };
 }
+
+/** Evidence only a preview can produce. */
+const PREVIEW_TYPES: readonly EvidenceType[] = ["DATABASE", "API", "E2E", "BROWSER"];
 
 const safe = (text: string) => sanitizeOutput(text).slice(0, 500);
 
@@ -59,13 +64,15 @@ function promptFor(runId: string, task: VerifiableTask, evidence: Evidence[], fi
     { kind: "system", id: "verifier", version: "1", content: SYSTEM_PROMPT },
     { kind: "task_context", id: "a-criteria", version: "1", content: data("criteria", JSON.stringify(task.criteria)) },
     { kind: "task_context", id: "b-evidence", version: "1",
-      content: data("evidence", JSON.stringify(evidence.map(({ id, type, result }) => ({ id, type, result })))) },
+      // What a preview checked is operator configuration; without it the model cannot tell what a PASS proves.
+      content: data("evidence", JSON.stringify(evidence.map(({ id, type, result, origin, reference }) =>
+        ({ id, type, result, ...(origin === "preview" ? { checked: reference } : {}) })))) },
     { kind: "task_context", id: "c-diff", version: "1", content: data("diff", renderDiff(files)) },
     { kind: "input", id: "request", version: "1", content: "Return the JSON verdict for every criterion now." }
   ];
 }
 
-interface Inspection { files: FileDiff[] | null; reasons: string[] }
+interface Inspection { files: FileDiff[] | null; reasons: string[]; previewSkipped?: boolean }
 
 export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
   const { pool } = deps;
@@ -130,7 +137,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
     };
 
     /** The diff from trusted git and the repository's own checks, in a new workspace at the head. */
-    const inspect = async (task: VerifiableTask): Promise<Inspection> => {
+    const inspect = async (task: VerifiableTask, ciPassed: boolean): Promise<Inspection> => {
+      const preview = deps.preview?.repositories.get(task.repoFullName);
       const work = async (workspace: Workspace): Promise<Inspection> => {
         const reasons: string[] = [];
         let files: FileDiff[] | null = null;
@@ -175,6 +183,15 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
             break;
           }
         }
+        if (!preview) return { files, reasons };
+        // Nothing else of a head that is already rejected is executed.
+        if (reasons.length || !ciPassed) return { files, reasons, previewSkipped: true };
+        const seen = await workspace.preview(preview, { revision: head, browserImage: deps.preview!.browserImage });
+        for (const check of seen.checks) {
+          record(`preview:${check.type.toLowerCase()}`, check.type, "preview", check.ok ? "PASS" : "FAIL", check.detail);
+          if (!check.ok) reasons.push(`PREVIEW_FAILED:${check.type}`);
+        }
+        if (seen.log) trace.failedOutput = safe(seen.log);
         return { files, reasons };
       };
       const { token } = await deps.cloneToken(task.projectId, task.repoFullName);
@@ -188,7 +205,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       const { task, actor } = await revalidate();
       await audit(pool, "verification.started", "SUCCESS", { requestedBy: claimed.requested_by });
       const ci = await collectCi(task, actor);
-      const { files, reasons } = await inspect(task);
+      const { files, reasons, previewSkipped } = await inspect(task, ci === "PASS");
       if (ci !== "PASS") reasons.push(`CI_${ci === "FAIL" ? "FAILED" : ci}`);
 
       const staging = (await pool.query(
@@ -202,6 +219,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       // What is required and has no producer here is absent, and absent blocks.
       for (const [type, name] of requiredTypes(task.requiredEvidence, task.criteria.map((entry) => entry.verification))) {
         const found = trace.evidence.filter((item) => item.type === type);
+        // Not run is not the same as absent: the rejection already has its reason.
+        if (previewSkipped && PREVIEW_TYPES.includes(type) && !found.length) continue;
         if (!found.length) record(`absent:${type}`, type, "none", "ABSENT", name);
         if (!found.some((item) => item.result === "PASS")) reasons.push(`EVIDENCE_ABSENT:${type}`);
       }

@@ -14,6 +14,10 @@ export const DEFAULT_IMAGE =
 export const DEFAULT_GIT_IMAGE =
   "alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c";
 
+/** Throwaway database of a preview (PLT-015). */
+export const DEFAULT_POSTGRES_IMAGE =
+  "postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e";
+
 /** Operator defaults (2026-11-17): 1 CPU, 2 GB RAM without extra swap, 256 pids, 15 min/command, 60 min/task. */
 export const DEFAULT_LIMITS = Object.freeze({
   cpus: "1",
