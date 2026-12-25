@@ -17,6 +17,8 @@ services:
       # Generic names collide on the shared dokploy-network ("postgres" may be another application's).
       JEV_STAGING_DB_HOST: jev-staging-postgres
       JEV_STAGING_DOKPLOY_URL: ${JEV_STAGING_DOKPLOY_URL:?Dokploy URL required}
+      # Set to `dokploy` only with http://dokploy:3000; empty requires https.
+      JEV_STAGING_DOKPLOY_CONTAINER_HOST: ${JEV_STAGING_DOKPLOY_CONTAINER_HOST:-}
       JEV_STAGING_DOKPLOY_API_KEY: ${JEV_STAGING_DOKPLOY_API_KEY:?Dokploy API key required}
       JEV_STAGING_BASE_DOMAIN: ${JEV_STAGING_BASE_DOMAIN:?base domain required}
       JEV_STAGING_DOKPLOY_ENVIRONMENT_ID: ${JEV_STAGING_DOKPLOY_ENVIRONMENT_ID:?Dokploy environment required}

@@ -42,7 +42,8 @@ tiene otros trabajos, pero nunca un runner de desarrollo o verificación ni el f
 | Variable | Valor |
 |---|---|
 | `JEV_STAGING_DEPLOYER` | `1` |
-| `JEV_STAGING_DOKPLOY_URL` | URL de Dokploy; `https` (`http` solo en loopback o con el nombre de un servicio de Docker, `http://dokploy:3000`) |
+| `JEV_STAGING_DOKPLOY_URL` | URL de Dokploy; `https` (`http` solo en loopback o con la variable siguiente) |
+| `JEV_STAGING_DOKPLOY_CONTAINER_HOST` | opcional: nombre exacto del contenedor de Dokploy en esta misma máquina (`dokploy`) al que se permite `http` |
 | `JEV_STAGING_DOKPLOY_API_KEY_FILE` o `JEV_STAGING_DOKPLOY_API_KEY` | clave de API |
 | `JEV_STAGING_BASE_DOMAIN` | las URL son `https://<slug>.staging.<dominio>` |
 | `JEV_STAGING_DOKPLOY_ENVIRONMENT_ID` | environment de Dokploy |

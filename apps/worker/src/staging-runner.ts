@@ -112,7 +112,8 @@ export async function loadStagingDeployer(
   const stagingBaseDomain = env.JEV_STAGING_BASE_DOMAIN!.trim().toLowerCase();
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(stagingBaseDomain)) invalid("JEV_STAGING_BASE_DOMAIN is not a domain");
   const repositories = parseStagingRepositories(env.JEV_STAGING_REPOSITORIES_JSON!, env);
-  const client = new DokployClient({ baseUrl: env.JEV_STAGING_DOKPLOY_URL!.trim(), apiKey: apiKey! });
+  const client = new DokployClient({ baseUrl: env.JEV_STAGING_DOKPLOY_URL!.trim(), apiKey: apiKey!,
+    containerHost: env.JEV_STAGING_DOKPLOY_CONTAINER_HOST?.trim() || undefined });
   const adapterFactory = createDokployAdapterFactory(client, overrides);
 
   const deploy = createStagingJobHandler({

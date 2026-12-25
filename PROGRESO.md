@@ -53,7 +53,7 @@ PLT-013, configuración para encender el circuito en staging (rama `feat/plt-013
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, permisos ni dependencias nuevas.
 - Hecho: `deploy/staging/circuit.compose.yml`, opcional: firmante aislado, worker con envío a staging y puertos solo en
   la dirección privada para runners en otra máquina. Guía en [deploy/staging/README.md](deploy/staging/README.md#verified-circuit-optional).
-  El cliente de Dokploy admite `http` con el nombre de un servicio de Docker. CI valida que los tres puertos queden en esa dirección.
+  El cliente de Dokploy admite `http` solo con el contenedor que el operador nombre (`JEV_STAGING_DOKPLOY_CONTAINER_HOST`). CI valida que los tres puertos queden en esa dirección.
 - Límites: los runners no caben en el servidor de staging (controlan Docker y piden unos 4 GB libres); un Docker-in-Docker
   rootless no aplica límites de memoria, CPU ni procesos.
 - Evidencia local: `docker compose config` de los tres ficheros, pruebas del paquete `staging`, typecheck,

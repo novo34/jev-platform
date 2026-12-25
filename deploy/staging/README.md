@@ -57,7 +57,7 @@ Set on the Compose environment in Dokploy (each secret random, 32 characters or 
 | `JEV_STAGING_SIGNER_SECRET` | **Secret** shared by signer and verifier runner |
 | `JEV_STAGING_SIGNING_KEY_FILE`, `_SIGNING_KEY_ID`, `_SIGNING_ISSUER` | Private key file on the host, readable by uid 1000, and the names used to create it (`scripts/generate-verification-keys.mjs`) |
 | `JEV_STAGING_GITHUB_VERIFICATION_KEYS` | The public JSON that script prints |
-| `JEV_STAGING_DOKPLOY_URL`, `_DOKPLOY_API_KEY`, `_DOKPLOY_ENVIRONMENT_ID`, `_BASE_DOMAIN`, `_REPOSITORIES_JSON` | [docs/STAGING_SEND.md](../../docs/STAGING_SEND.md#activación). From this stack Dokploy is `http://dokploy:3000` |
+| `JEV_STAGING_DOKPLOY_URL`, `_DOKPLOY_API_KEY`, `_DOKPLOY_ENVIRONMENT_ID`, `_BASE_DOMAIN`, `_REPOSITORIES_JSON` | [docs/STAGING_SEND.md](../../docs/STAGING_SEND.md#activación). From this stack Dokploy is `http://dokploy:3000`, which also needs `JEV_STAGING_DOKPLOY_CONTAINER_HOST=dokploy` |
 
 Restrict the three ports with the tailnet ACL to the runner machine. Traffic is plain HTTP and PostgreSQL inside the
 Tailscale tunnel, so the address must belong to it.
