@@ -23,6 +23,8 @@ interface BuildApiOptions {
   /** PLT-040 PR 6: injectable intent gateway/targets (tests); default builds the real gateway lazily from env. */
   workOrders?: WorkOrderRoutesOptions;
   executionPlan?: ExecutionPlanServiceOptions;
+  /** PLT-014: lets the API queue developer runs. Off by default. */
+  developerRunner?: boolean;
 }
 
 export function buildApi(options: BuildApiOptions = {}) {
@@ -55,7 +57,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerCacheMetricsRoutes(app, options.pool);
     registerBudgetRoutes(app, options.pool);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
-    registerExecutionPlanRoutes(app, options.pool, options.executionPlan);
+    registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner);
   }
 
   return app;

@@ -42,6 +42,55 @@ for (const { edit, target, mode } of planned) {
 `;
 
 /**
+ * `node -e READ_SCRIPT <root>` with `{resources, maxFiles, maxFileBytes, maxTotalBytes}` on stdin.
+ * Prints `{files, omitted}`. No segment may be a symlink; git metadata and node_modules are skipped.
+ */
+export const READ_SCRIPT = `
+const fs = require("fs");
+const root = process.argv[1];
+const { resources, maxFiles, maxFileBytes, maxTotalBytes } = JSON.parse(fs.readFileSync(0, "utf8"));
+const files = [], omitted = [], seen = new Set();
+let total = 0;
+const omit = (path, reason) => { if (omitted.length < 100) omitted.push({ path, reason }); };
+const stat = (path) => {
+  try { return fs.lstatSync(root + "/" + path); }
+  catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; }
+};
+const visit = (path) => {
+  const found = stat(path);
+  if (!found || seen.has(path)) return;
+  seen.add(path);
+  if (found.isSymbolicLink()) return omit(path, "symlink");
+  if (found.isDirectory()) {
+    for (const name of fs.readdirSync(root + "/" + path).sort()) {
+      if (name !== ".git" && name !== "node_modules") visit(path + "/" + name);
+    }
+    return;
+  }
+  if (!found.isFile()) return;
+  if (files.length >= maxFiles) return omit(path, "file_limit");
+  if (found.size > maxFileBytes) return omit(path, "too_large");
+  if (total + found.size > maxTotalBytes) return omit(path, "total_limit");
+  const bytes = fs.readFileSync(root + "/" + path);
+  const content = bytes.toString("utf8");
+  if (bytes.includes(0) || !Buffer.from(content).equals(bytes)) return omit(path, "binary");
+  total += bytes.length;
+  files.push({ path, content });
+};
+for (const resource of resources) {
+  const parts = resource.split("/");
+  if (parts.includes("..") || parts.includes(".git")) continue;
+  const linked = parts.slice(0, -1).some((_, i) => {
+    const found = stat(parts.slice(0, i + 1).join("/"));
+    return found !== null && found.isSymbolicLink();
+  });
+  if (linked) omit(resource, "symlink");
+  else visit(resource);
+}
+process.stdout.write(JSON.stringify({ files, omitted }));
+`;
+
+/**
  * `sh -c DIFF_SCRIPT sh <baseSha>` with the NUL-separated created paths on stdin, over the workspace
  * volume (read-only) and the base volume: the objects copied right after the clone, before any repository
  * code, and never mounted in the task container. Install scripts own /workspace/.git, so nothing in it is

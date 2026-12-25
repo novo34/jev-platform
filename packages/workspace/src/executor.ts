@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { validateEditPlan, type EditPlan, type EditPolicy, type FileEdit } from "@jev/execution-plan";
 import type { DockerCli, DockerRunResult } from "./docker-cli.js";
-import { APPLY_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, parseDiffOutput } from "./edits.js";
+import { APPLY_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, READ_SCRIPT, parseDiffOutput } from "./edits.js";
 import {
   BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
@@ -48,6 +48,12 @@ export interface AppliedEdits {
   files: { path: string; op: FileEdit["op"] }[];
   /** Complete diff, sanitized like every other text that leaves the executor. The plan is the authoritative content. */
   diff: string;
+}
+
+export interface ReadLimits { maxFiles: number; maxFileBytes: number; maxTotalBytes: number }
+export interface SourceFiles {
+  files: { path: string; content: string }[];
+  omitted: { path: string; reason: "symlink" | "binary" | "too_large" | "file_limit" | "total_limit" }[];
 }
 
 export interface WorkspaceLogEvent { level: "info" | "warn"; message: string; workspaceId?: string }
@@ -441,6 +447,25 @@ export class Workspace {
     } catch (error) {
       await this.destroy();
       throw this.wrap(error);
+    }
+  }
+
+  /**
+   * Text files under `resources`, never through a symlink. Only before install(): the volume is then
+   * exactly the cloned commit, untouched by repository code.
+   */
+  async readFiles(resources: readonly string[], limits: ReadLimits): Promise<SourceFiles> {
+    await this.ensureWithinDeadline();
+    if (this.state !== "created") throw new WorkspaceError("already_installed", "files are read before install()");
+    const result = await this.docker([
+      ...this.helperArgs(this.editName, ":ro"), "-i", "--entrypoint", "node", this.init.image, "-e", READ_SCRIPT, WORKSPACE_DIR
+    ], { stdin: JSON.stringify({ resources, ...limits }) });
+    try {
+      const parsed = JSON.parse(result.stdout) as SourceFiles;
+      if (!Array.isArray(parsed.files) || !Array.isArray(parsed.omitted)) throw new Error();
+      return parsed;
+    } catch {
+      throw new WorkspaceError("docker_failed", "the workspace files could not be read");
     }
   }
 

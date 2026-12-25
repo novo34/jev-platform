@@ -103,6 +103,8 @@ BEGIN
   END IF;
 END;
 $jev_budget_revoke$;
+-- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
+REVOKE ALL ON TABLE task_runs FROM PUBLIC, jev_runtime;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM jev_runtime;
 GRANT USAGE ON SCHEMA public TO jev_runtime;
@@ -226,6 +228,9 @@ BEGIN
   END IF;
 END;
 $jev_budget_grant$;
+-- PLT-014: a run's identity (task, handoff, requester) is immutable for the runtime; never DELETE.
+GRANT INSERT ON TABLE task_runs TO jev_runtime;
+GRANT UPDATE (status, provider, model, started_at, finished_at, metadata) ON TABLE task_runs TO jev_runtime;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;

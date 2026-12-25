@@ -18,6 +18,7 @@ import {
 import {
   CONTEXT_PREAMBLE,
   isSafeContextItem,
+  SECRET_PATTERN,
   MAX_ITEMS_PER_QUERY,
   productContextSources,
   recordProvenance,
@@ -62,7 +63,15 @@ export type ExecutionPlanServiceErrorCode =
   | "STALE_CONTEXT"
   | "CAPABILITY_BLOCKED"
   | "CAPABILITY_UNSUPPORTED"
-  | "STALE_BLUEPRINT";
+  | "STALE_BLUEPRINT"
+  | "ROLE_NOT_ALLOWED"
+  | "RISK_NOT_ALLOWED"
+  | "CREDENTIAL_IN_HANDOFF"
+  | "TASK_NOT_RUNNING"
+  | "NO_REPOSITORY"
+  | "REQUESTER_NOT_ALLOWED"
+  | "RUN_EXISTS"
+  | "RUN_NOT_FOUND";
 
 export class ExecutionPlanServiceError extends Error {
   constructor(
@@ -82,6 +91,25 @@ export interface ExecutionPlanServiceOptions {
   harnessAdapters?: readonly HarnessAdapter[];
   contextBudgets?: Readonly<Record<string, number>>;
   ambiguityThreshold?: number;
+}
+
+/** Everything a developer run needs, read from server records. */
+export interface RunnableHandoff {
+  organizationId: string;
+  projectId: string;
+  taskId: string;
+  orderId: string | null;
+  repositoryId: string;
+  repoFullName: string;
+  branch: string;
+  title: string;
+  risk: "R0" | "R1";
+  maxActions: number | null;
+  maxRetries: number | null;
+  handoff: ExecutionStepHandoffDocument;
+  contextPack: string;
+  /** Person who created the handoff. */
+  createdBy: string;
 }
 
 export interface PendingRevalidation {
@@ -587,6 +615,83 @@ export class ExecutionPlanService {
       tokenBudget: row.token_budget as number,
       measurementMethod: row.measurement_method as string,
       providerInputTokens: calls.map((call) => Number(call.input))
+    };
+  }
+
+  /**
+   * PLT-014: whether a handoff can be executed by the developer now. Fails closed; called before
+   * anything is spent and again before anything is published.
+   */
+  async loadRunnableHandoff(handoffId: string): Promise<RunnableHandoff> {
+    const row = !UUID_PATTERN.test(handoffId) ? undefined : (await this.pool.query(
+      `SELECT h.document, h.blueprint_revision, t.id AS task_id, t.project_id, t.order_id, t.status, t.title,
+              t.risk, t.branch_name, t.max_actions, t.max_retries, t.repository_id, p.organization_id,
+              p.status AS project_status, o.work_type, r.full_name, c.document AS pack, c.rounds,
+              k.agent_role, k.status AS composition_status, k.document AS composition, k.created_by
+         FROM execution_step_handoffs h
+         JOIN tasks t ON t.id = h.task_id
+         JOIN projects p ON p.id = t.project_id AND p.organization_id = h.organization_id
+         LEFT JOIN orders o ON o.id = t.order_id
+         LEFT JOIN repositories r ON r.id = t.repository_id AND r.project_id = p.id
+         LEFT JOIN capability_compositions k ON k.handoff_id = h.id
+         JOIN LATERAL (SELECT cp.document, rr.rounds FROM context_packs cp
+                  LEFT JOIN context_retrieval_runs rr ON rr.id = cp.retrieval_run_id
+                 WHERE cp.id = h.context_pack_id AND cp.status = 'READY') c ON TRUE
+        WHERE h.id = $1`, [handoffId]
+    )).rows[0];
+    if (!row) throw new ExecutionPlanServiceError("HANDOFF_NOT_FOUND");
+    if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
+    if (row.status !== "RUNNING" || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
+    if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
+    const task: TaskScope = {
+      taskId: row.task_id, projectId: row.project_id, organizationId: row.organization_id,
+      orderId: row.order_id, workType: row.work_type ?? "GENERAL", risk: row.risk
+    };
+    const latest = await this.latestBlueprint(this.pool, task);
+    if (!latest || latest.blueprint_id !== row.document.blueprint_id || latest.revision !== row.blueprint_revision) {
+      throw new ExecutionPlanServiceError("STALE_BLUEPRINT");
+    }
+    await this.assertCurrentIntent(this.pool, task, row.pack);
+
+    const role = (await this.pool.query(
+      "SELECT permissions, forbidden_actions FROM agent_roles WHERE id = 'developer'"
+    )).rows[0] as { permissions: string[]; forbidden_actions: string[] } | undefined;
+    const needed = ["code_write", "command_execute"];
+    if (row.agent_role !== "developer" || row.document.agent_role !== "developer" || !role ||
+      !needed.every((entry) => role.permissions.includes(entry) && !role.forbidden_actions.includes(entry))) {
+      throw new ExecutionPlanServiceError("ROLE_NOT_ALLOWED");
+    }
+    if (row.composition_status !== "GRANTED" ||
+      !needed.every((entry) => (row.composition as CapabilityCompositionDocument).granted_capabilities.includes(entry))) {
+      throw new ExecutionPlanServiceError("CAPABILITY_BLOCKED");
+    }
+
+    const brief = task.orderId
+      ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId)
+      : null;
+    const workflow = await this.latestWorkflow(this.pool, task);
+    const risk = maxRisk([
+      task.risk,
+      ...(brief?.document.risk_signals ?? []).flatMap((signal) =>
+        Object.hasOwn(RISK_SIGNAL_MINIMUMS, signal) ? [RISK_SIGNAL_MINIMUMS[signal]!] : []),
+      ...(latest.revision > 1 ? [RISK_SIGNAL_MINIMUMS.plan_mutation!] : []),
+      ...(workflow ? [workflow.document.risk] : [])
+    ]);
+    if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
+
+    // This text goes to the model provider and into the pull request; context sources and output are screened apart.
+    const step = row.document as ExecutionStepHandoffDocument;
+    if ([row.title as string, step.objective, ...step.inputs, ...step.expected_outputs, ...step.exit_criteria,
+      ...(step.authorized_resources ?? [])].some((text) => SECRET_PATTERN.test(text))) {
+      throw new ExecutionPlanServiceError("CREDENTIAL_IN_HANDOFF");
+    }
+
+    return {
+      organizationId: task.organizationId, projectId: task.projectId, taskId: task.taskId, orderId: task.orderId,
+      repositoryId: row.repository_id, repoFullName: row.full_name, branch: row.branch_name ?? `feat/jev-${task.taskId}`,
+      title: row.title, risk, maxActions: row.max_actions, maxRetries: row.max_retries,
+      handoff: row.document, contextPack: renderContext(row.pack, row.rounds?.at(-1)?.items ?? []),
+      createdBy: row.created_by
     };
   }
 
