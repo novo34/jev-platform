@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import type { ExecutionBlueprintDocument } from "./types.js";
 import { authorizeProject, type AuthenticatedUser } from "@jev/auth";
+import { stepStates, succeededSteps } from "./coordination.js";
 import { REWORKABLE_STATUSES, lastPublishedCommit } from "./rework.js";
 import { ExecutionPlanServiceError, type ExecutionPlanService, type RunnableHandoff } from "./service.js";
 import { readPullRequestHead, type VerificationControl } from "./verification-runs.js";
@@ -14,6 +16,10 @@ export const DEVELOPER_RUN_QUEUE = "developer";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Db = Pick<PoolClient, "query">;
+const LAST_HANDOFF = `SELECT h.document, k.harness FROM task_runs r
+  JOIN execution_step_handoffs h ON h.id = r.handoff_id
+  JOIN capability_compositions k ON k.handoff_id = h.id
+ WHERE r.task_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
 
 export interface DeveloperRunCost {
   /** Recorded spend of the calls of this handoff. */
@@ -162,10 +168,7 @@ export class DeveloperRunService {
       throw new ExecutionPlanServiceError("TASK_NOT_REWORKABLE");
     }
     const previous = (await this.pool.query(
-      `SELECT h.document, k.harness FROM task_runs r
-         JOIN execution_step_handoffs h ON h.id = r.handoff_id
-         JOIN capability_compositions k ON k.handoff_id = h.id
-        WHERE r.task_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [taskId])).rows[0];
+      LAST_HANDOFF, [taskId])).rows[0];
     const published = await lastPublishedCommit(this.pool, taskId);
     if (!previous || !published || !task.default_branch) throw new ExecutionPlanServiceError("NO_PULL_REQUEST");
     if (!control) throw new ExecutionPlanServiceError("PULL_REQUEST_UNAVAILABLE");
@@ -177,11 +180,13 @@ export class DeveloperRunService {
       throw new ExecutionPlanServiceError("BRANCH_MOVED", "the branch has a commit that JEV did not publish");
     }
 
-    const pack = await this.plan.buildContextPack(actor, projectId, taskId);
-    const handoff = await this.plan.createHandoff(actor, projectId, taskId, {
-      stepId: previous.document.step_id, contextPackId: pack.id, agentRole: "developer", harness: previous.harness,
-      authorizedResources: previous.document.authorized_resources ?? []
-    });
+    // The same step again, unless a revised plan removed it or put unfinished steps before it.
+    const { blueprint, steps } = await this.steps(taskId);
+    const again = steps.find((step) => step.stepId === previous.document.step_id && !step.waitingOn.length);
+    const stepId = again?.stepId ?? steps.find((step) => step.state === "READY")?.stepId ?? previous.document.step_id;
+    const handoff = await this.handoff(actor, projectId, taskId, stepId, previous.harness, again
+      ? previous.document.authorized_resources ?? []
+      : blueprint.steps.find((step) => step.step_id === stepId)?.affected_resources ?? []);
     const runnable = await this.plan.loadRunnableHandoff(handoff.handoff_id, REWORKABLE_STATUSES);
     try {
       await this.insert(actor, projectId, runnable, requestId, { headSha: published.sha, pullRequest: pr.number });
@@ -192,6 +197,42 @@ export class DeveloperRunService {
       throw error;
     }
     return this.get(actor, projectId, handoff.handoff_id);
+  }
+
+  /**
+   * PLT-016: runs the next step whose dependencies are done, with that step's resources and the harness
+   * of the last run. The first run of a task is always chosen by a person. The caller authorized project:write.
+   */
+  async next(actor: AuthenticatedUser, projectId: string, taskId: string, requestId?: string): Promise<DeveloperRun> {
+    const task = UUID_PATTERN.test(taskId) && UUID_PATTERN.test(projectId) ? (await this.pool.query(
+      `SELECT t.status FROM tasks t JOIN projects p ON p.id = t.project_id
+        WHERE t.id = $1 AND p.id = $2 AND p.organization_id = $3`, [taskId, projectId, actor.organizationId]
+    )).rows[0] : undefined;
+    if (!task) throw new ExecutionPlanServiceError("TASK_NOT_FOUND");
+    if (task.status !== "RUNNING") throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
+    const previous = (await this.pool.query(LAST_HANDOFF, [taskId])).rows[0];
+    const { blueprint, steps } = previous ? await this.steps(taskId) : { blueprint: undefined, steps: [] };
+    const next = steps.find((step) => step.state === "READY");
+    if (!next) throw new ExecutionPlanServiceError("NO_NEXT_STEP");
+    const handoff = await this.handoff(actor, projectId, taskId, next.stepId, previous.harness,
+      blueprint!.steps.find((step) => step.step_id === next.stepId)!.affected_resources);
+    return this.enqueue(actor, projectId, handoff.handoff_id, requestId);
+  }
+
+  private async steps(taskId: string) {
+    const blueprint = (await this.pool.query(
+      "SELECT document FROM execution_blueprints WHERE task_id = $1 ORDER BY revision DESC LIMIT 1", [taskId]
+    )).rows[0]?.document as ExecutionBlueprintDocument;
+    return { blueprint, steps: stepStates(blueprint, await succeededSteps(this.pool, taskId, blueprint)) };
+  }
+
+  private async handoff(
+    actor: AuthenticatedUser, projectId: string, taskId: string, stepId: string, harness: string,
+    authorizedResources: readonly string[]
+  ) {
+    const pack = await this.plan.buildContextPack(actor, projectId, taskId);
+    return this.plan.createHandoff(actor, projectId, taskId,
+      { stepId, contextPackId: pack.id, agentRole: "developer", harness, authorizedResources });
   }
 
   /** The run, its job, their audit and (for a rework) the task going back to RUNNING: all or nothing. */
@@ -243,6 +284,10 @@ export class DeveloperRunService {
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
+      // Raised by the database (migration 0047), whatever process or role asked.
+      if ((error as { code?: string }).code === "JV001") {
+        throw new ExecutionPlanServiceError("RESOURCE_LOCKED", "another active task of this repository holds these resources");
+      }
       if ((error as { code?: string }).code === "23505") {
         throw new ExecutionPlanServiceError("RUN_EXISTS", "the handoff was already run or the task has an open run");
       }

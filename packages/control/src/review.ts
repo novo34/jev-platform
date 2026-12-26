@@ -141,6 +141,30 @@ export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHA
   return reasons;
 }
 
+/** Active states with no direct way to REJECTED: an idle task there can hold what another one waits for, and vice versa. */
+const STOPPABLE_STATUSES: readonly string[] = ["RUNNING", "VERIFYING"];
+/** States from which a person can discard a task without an open run. */
+export const DISCARDABLE_STATUSES: readonly string[] = ["CHANGES_REQUESTED", "BLOCKED", "FAILED", ...STOPPABLE_STATUSES];
+
+/** PLT-016 DISCARD_TASK: REJECTED, which releases what the task holds. Branch and pull request stay in GitHub. */
+export async function discardTask(client: PoolClient, command: ControlCommand, context: ControlContext) {
+  const taskId = z.uuid().safeParse(command.targetId);
+  const parsed = z.object({ comment: z.string().trim().min(1).max(2000) }).strict().safeParse(command.payload);
+  if (!taskId.success || !parsed.success) throw new ControlError("INVALID_COMMAND", "COMMENT_REQUIRED");
+  await client.query("SELECT jev_lock_project_scope($1::uuid)", [command.projectId]);
+  const task = (await client.query(
+    `SELECT status, EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id AND r.finished_at IS NULL) AS busy
+       FROM tasks t WHERE id = $1 AND project_id = $2`, [taskId.data, command.projectId])).rows[0];
+  if (!task) throw new ControlError("NOT_FOUND", "task not found");
+  if (!DISCARDABLE_STATUSES.includes(task.status)) throw new ControlError("CONFLICT", "TASK_NOT_DISCARDABLE");
+  if (task.busy) throw new ControlError("CONFLICT", "RUN_EXISTS");
+  for (const status of STOPPABLE_STATUSES.includes(task.status) ? ["BLOCKED", "REJECTED"] : ["REJECTED"]) {
+    await client.query("SELECT jev_transition_task($1,$4,'USER',$2,'task_discarded',$3::jsonb)",
+      [taskId.data, context.actor.id, JSON.stringify({ comment: parsed.data.comment, from: task.status }), status]);
+  }
+  return { status: "REJECTED" };
+}
+
 /** REVIEW_TASK, inside the ControlService transaction. The database triggers remain authoritative. */
 export async function decideReview(client: PoolClient, command: ControlCommand, context: ControlContext) {
   const taskId = z.uuid().safeParse(command.targetId);

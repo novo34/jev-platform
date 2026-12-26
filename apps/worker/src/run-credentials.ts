@@ -84,6 +84,8 @@ export async function loadRunCredentials(
   };
   return {
     control,
+    /** PLT-016: no choice travels with the request; the API computes the step or does nothing. */
+    chain: () => post("next-step", {}),
     async cloneToken(_projectId: string, repoFullName: string): Promise<{ token: string }> {
       const body = await post("clone-token", {});
       if (body.repoFullName !== repoFullName || typeof body.token !== "string") {

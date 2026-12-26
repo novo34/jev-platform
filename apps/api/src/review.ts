@@ -2,11 +2,11 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
-  decisionBlockers, readReviewState, readRollbackState, readStagingSendState, readTaskChanges, readTaskMigrations,
+  DISCARDABLE_STATUSES, decisionBlockers, readReviewState, readRollbackState, readStagingSendState, readTaskChanges, readTaskMigrations,
   rollbackBlockers, stagingBlockers,
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
-import { REWORKABLE_STATUSES, readReworkReasons } from "@jev/execution-plan";
+import { REWORKABLE_STATUSES, readCoordination, readReworkReasons } from "@jev/execution-plan";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
@@ -94,6 +94,13 @@ async function rollbackAction(pool: Pool, projectId: string, taskId: string, may
   };
 }
 
+/** PLT-016: a task without an open run can be given up, which releases the resources it holds. */
+function discardAction(mayDecide: boolean, status: string, busy: boolean) {
+  const reasons = [...(mayDecide ? [] : ["ROLE_NOT_ALLOWED"]),
+    ...(DISCARDABLE_STATUSES.includes(status) ? [] : ["TASK_NOT_DISCARDABLE"]), ...(busy ? ["RUN_EXISTS"] : [])];
+  return { allowed: reasons.length === 0, reasons };
+}
+
 /**
  * What a person can launch from the review: a correction by the developer and a verification. The
  * server repeats every check when asked, and only then looks at GitHub (moved branch, CI).
@@ -124,6 +131,8 @@ async function agentActions(pool: Pool, taskId: string, status: string, mayWrite
   return {
     rework: { ...action(developerRunner, "DEVELOPER_RUNNER_DISABLED", REWORKABLE_STATUSES.includes(status), "TASK_NOT_REWORKABLE"),
       motive: await readReworkReasons(pool, taskId), run: await last("handoff_id") },
+    busy: row.busy as boolean,
+    nextStep: action(developerRunner, "DEVELOPER_RUNNER_DISABLED", status === "RUNNING", "TASK_NOT_RUNNING"),
     verify: { ...action(verifierRunner, "VERIFIER_RUNNER_DISABLED", status === "VERIFYING", "TASK_NOT_VERIFYING"),
       run: await last("head_sha") }
   };
@@ -197,7 +206,10 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           agents,
+          coordination: await readCoordination(pool, task.id),
           actions: {
+            discard: discardAction(canDecide, task.status, agents.busy),
+            nextStep: agents.nextStep,
             sendToStaging: { allowed: sendReasons.length === 0, reasons: sendReasons, commitSha: send.commitSha },
             approve: action("APPROVED"), requestChanges: action("CHANGES_REQUESTED"), reject: action("REJECTED"),
             merge: await mergeAction(pool, operations, actor, task.projectId, task.id, state)

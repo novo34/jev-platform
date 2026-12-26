@@ -7,7 +7,16 @@ import { Badge, when } from "./Dashboard.js";
 type Decision = "APPROVED" | "CHANGES_REQUESTED" | "REJECTED";
 interface Action { allowed: boolean; reasons: string[] }
 interface AgentRun { status: string; error: string | null; verdict: string | null }
-type Launch = "REWORK" | "VERIFY";
+type Launch = "REWORK" | "VERIFY" | "NEXT";
+interface Coordination {
+  roles: Array<{ role: string; state: string }>;
+  turn: string | null;
+  stepId: string | null;
+  blockers: Array<{ code: string; stepIds?: string[]; taskId?: string; taskTitle?: string }>;
+  steps: Array<{ stepId: string; objective: string; state: string; waitingOn: string[] }>;
+  holds: string[];
+  handovers: Array<{ at: string; to: string; actorType: string | null; cause: string | null }>;
+}
 interface ReviewData {
   task: { id: string; projectId: string; projectName: string; title: string; status: string; risk: string;
     criteria: unknown[]; objective: string | null };
@@ -31,7 +40,8 @@ interface ReviewData {
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
   actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action;
-    merge: Action & { unconfirmedCommandId: string | null } };
+    merge: Action & { unconfirmedCommandId: string | null }; discard?: Action; nextStep?: Action };
+  coordination?: Coordination;
 }
 
 const REASON: Record<string, string> = {
@@ -87,6 +97,11 @@ const REASON: Record<string, string> = {
   RISK_NOT_ALLOWED: "El riesgo de la tarea ya no permite que la haga un agente.",
   REQUESTER_NOT_ALLOWED: "Tu sesión o tus permisos no permiten lanzar el agente.",
   CREDENTIAL_IN_HANDOFF: "El paso contiene un texto con forma de credencial.",
+  DEPENDENCIES_PENDING: "El paso depende de otros que no han terminado bien.",
+  RESOURCE_LOCKED: "Otra tarea activa del repositorio está usando estos archivos.",
+  NO_NEXT_STEP: "No queda ningún paso del plan por ejecutar.",
+  TASK_NOT_RUNNING: "La tarea no está en ejecución.",
+  TASK_NOT_DISCARDABLE: "Solo se descarta una tarea con cambios solicitados, bloqueada o fallida.",
   NOTHING_TO_ROLL_BACK: "Staging no está roto por esta tarea: no hay nada que deshacer.",
   NO_PREVIOUS_READY: "No hay ninguna versión anterior de este entorno que se desplegara correctamente."
 };
@@ -103,8 +118,18 @@ const LAUNCH: Record<Launch, { path: string; title: string; done: string; hint: 
       "Llama al modelo y gasta presupuesto. La tarea pasa a En ejecución: si había fallado el envío a staging, " +
       "ya no se podrá reintentar ese envío y habrá que verificar el commit nuevo." },
   VERIFY: { path: "verification", title: "Verificar", done: "Verificación en cola.",
-    hint: "El verificador revisa el último commit de la pull request. Llama al modelo y gasta presupuesto." }
+    hint: "El verificador revisa el último commit de la pull request. Llama al modelo y gasta presupuesto." },
+  NEXT: { path: "next-step", title: "Ejecutar siguiente paso", done: "El siguiente paso está en cola.",
+    hint: "El agente desarrollador ejecuta el siguiente paso del plan sobre la misma rama. " +
+      "Llama al modelo y gasta presupuesto." }
 };
+const ROLE: Record<string, string> = { architect: "Arquitecto", developer: "Desarrollador", verifier: "Verificador",
+  integrator: "Integrador", person: "Una persona" };
+const ROLE_STATE: Record<string, string> = { DONE: "Hecho", WORKING: "Trabajando", TURN: "Le toca", BLOCKED: "Bloqueado",
+  PENDING: "Pendiente" };
+const STEP_STATE: Record<string, string> = { DONE: "Hecho", READY: "Listo", BLOCKED: "Esperando" };
+const DISCARD_HINT = "La tarea pasa a Rechazada y libera sus archivos. No se puede deshacer. " +
+  "La rama y la pull request siguen en GitHub: ciérralas allí.";
 const DECISION: Record<Decision, string> = { APPROVED: "Aprobar", CHANGES_REQUESTED: "Pedir cambios", REJECTED: "Rechazar" };
 const DONE: Record<Decision, string> = { APPROVED: "Aprobada", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazada" };
 const ACTION: Record<Decision, "approve" | "requestChanges" | "reject"> =
@@ -150,7 +175,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | "ROLLBACK" | Launch>();
+  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | "ROLLBACK" | "DISCARD" | Launch>();
   const [comment, setComment] = useState("");
   const [ticked, setTicked] = useState({ list: false, unknown: false });
   const [busy, setBusy] = useState(false);
@@ -202,13 +227,15 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   async function confirm(event: FormEvent) {
     event.preventDefault();
     if (!data || !pending) return;
-    if (pending === "REWORK" || pending === "VERIFY") return launch(pending);
+    if (pending === "REWORK" || pending === "VERIFY" || pending === "NEXT") return launch(pending);
     if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && pending !== "ROLLBACK" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
     setBusy(true); setError(""); setNotice("");
     const migrations = { migrationIds: data.migrations.ids, migrationsUndetermined: data.migrations.undetermined };
     // Repeating the unconfirmed command never merges again: the server only asks GitHub what happened.
     const unconfirmed = data.actions.merge.unconfirmedCommandId;
-    const command = pending === "ROLLBACK"
+    const command = pending === "DISCARD"
+      ? { action: "DISCARD_TASK", projectId: data.task.projectId, targetId: data.task.id, payload: { comment: comment.trim() } }
+      : pending === "ROLLBACK"
       ? { action: "ROLLBACK_STAGING", projectId: data.task.projectId, targetId: data.task.id,
           payload: { revision: data.rollback!.toRevision } }
       : pending === "STAGING"
@@ -223,7 +250,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
             ...(comment.trim() ? { comment: comment.trim() } : {}), ...(pending === "APPROVED" ? migrations : {}) } };
     try {
       await api("/control/commands", { method: "POST", body: JSON.stringify(command) });
-      setNotice(pending === "ROLLBACK" ? "Rollback en cola." : pending === "STAGING" ? "Enviada a staging."
+      setNotice(pending === "DISCARD" ? "Tarea descartada." : pending === "ROLLBACK" ? "Rollback en cola." : pending === "STAGING" ? "Enviada a staging."
         : pending === "MERGE" ? "Pull request fusionada: la tarea queda terminada." : `Decisión registrada: ${DONE[pending]}.`);
       setComment("");
     } catch (caught) {
@@ -248,6 +275,9 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
     : <ul id={id} className="muted small">{action.reasons.map((code) => <li key={code}>{why(code)}</li>)}</ul>;
   const staging = data?.staging;
   const rollback = data?.rollback;
+  const agentsNow = data?.coordination;
+  const canContinue = Boolean(data?.task.status === "RUNNING" && agentsNow?.turn === "developer" && agentsNow.stepId &&
+    agentsNow.steps.some((step) => step.state === "DONE"));
 
   return (
     <>
@@ -269,6 +299,37 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
           {data.task.criteria.length ? <List values={data.task.criteria} />
             : <p className="muted">La tarea no tiene criterios registrados.</p>}
         </Panel>
+
+        {agentsNow ? <Panel id="agents" title="Agentes">
+          <ul>{agentsNow.roles.map((entry) => <li key={entry.role}>
+            {ROLE[entry.role]}: <strong>{ROLE_STATE[entry.state] ?? entry.state}</strong></li>)}</ul>
+          <p>{agentsNow.turn ? <>Ahora toca: <strong>{ROLE[agentsNow.turn]}</strong>
+            {agentsNow.stepId ? <> · paso <code>{agentsNow.stepId}</code></> : null}</> : "La tarea ha terminado."}</p>
+          {agentsNow.blockers.length ? <><h3>Qué lo impide</h3><ul>{agentsNow.blockers.map((blocker) => <li key={blocker.code}>
+            {why(blocker.code)}
+            {blocker.stepIds ? <> Faltan: <code>{blocker.stepIds.join(", ")}</code></> : null}
+            {blocker.taskId ? <> <a href={`#revision/${blocker.taskId}`}>{blocker.taskTitle}</a></> : null}
+          </li>)}</ul></> : null}
+          {agentsNow.steps.length > 1 ? <><h3>Pasos del plan</h3><ol>{agentsNow.steps.map((step) => <li key={step.stepId}>
+            <code>{step.stepId}</code> {step.objective}: {STEP_STATE[step.state]}
+            {step.waitingOn.length ? <> a <code>{step.waitingOn.join(", ")}</code></> : null}
+          </li>)}</ol></> : null}
+          {agentsNow.holds.length ? <><h3>Archivos reservados por esta tarea</h3>
+            <ul>{agentsNow.holds.map((path) => <li key={path}><code>{path || "todo el repositorio"}</code></li>)}</ul></> : null}
+          <h3>Relevos</h3>
+          <ol className="small">{agentsNow.handovers.map((relay, index) => <li key={index}>
+            <Badge state={relay.to} /> {when(relay.at)} · {relay.actorType === "AGENT" ? "agente" : relay.actorType === "USER"
+              ? "persona" : "sistema"} · <code>{relay.cause}</code>
+          </li>)}</ol>
+          {canContinue ? <>
+            <button type="button" className="primary" disabled={busy || !data.actions.nextStep?.allowed}
+              aria-describedby={data.actions.nextStep?.allowed ? undefined : "why-next"}
+              onClick={() => { setError(""); setNotice(""); setPending("NEXT"); }}>{LAUNCH.NEXT.title}</button>
+            {data.actions.nextStep && !data.actions.nextStep.allowed ? reasons("why-next", data.actions.nextStep) : null}
+          </> : null}
+          {data.actions.discard?.allowed ? <button type="button" className="danger" disabled={busy}
+            onClick={() => { setError(""); setNotice(""); setPending("DISCARD"); }}>Descartar tarea</button> : null}
+        </Panel> : null}
 
         {["VERIFIED", "STAGING"].includes(data.task.status) || (data.stagingRun && ["BLOCKED", "FAILED"].includes(data.task.status))
           ? <Panel id="send" title="Envío a staging">
@@ -449,7 +510,8 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
         <dialog ref={dialog} aria-labelledby="confirm-title" onClose={() => setPending(undefined)}>
           {pending ? <form onSubmit={confirm}>
             <h2 id="confirm-title">
-              {pending === "REWORK" || pending === "VERIFY" ? `${LAUNCH[pending].title}: ${data.task.title}`
+              {pending === "REWORK" || pending === "VERIFY" || pending === "NEXT" ? `${LAUNCH[pending].title}: ${data.task.title}`
+                : pending === "DISCARD" ? `Descartar tarea: ${data.task.title}`
                 : pending === "ROLLBACK" ? `Volver a la versión anterior: ${data.task.title}`
                 : pending === "MERGE" ? "Fusionar a producción" : pending === "STAGING" ? `Enviar a staging: ${data.task.title}`
                 : `${DECISION[pending]}: ${data.task.title}`}
@@ -457,7 +519,10 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
             {pending === "ROLLBACK" ? <>
               <p>{ROLLBACK_HINT}</p>
               <p className="small">De <code>{rollback?.fromRevision}</code> a <code>{rollback?.toRevision}</code></p>
-            </> : pending === "REWORK" || pending === "VERIFY" ? <p>{LAUNCH[pending].hint}</p> : <>
+            </> : pending === "REWORK" || pending === "VERIFY" || pending === "NEXT" ? <p>{LAUNCH[pending].hint}</p>
+            : pending === "DISCARD" ? <><p>{DISCARD_HINT}</p><label>Motivo (obligatorio)
+              <textarea rows={4} maxLength={2000} value={comment} required
+                onChange={(event) => setComment(event.target.value)} /></label></> : <>
               <p className="small">Commit <code>{(pending === "STAGING" ? data.actions.sendToStaging.commitSha : data.commitSha) ?? "no consta"}</code></p>
               {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
             </>}

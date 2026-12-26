@@ -48,6 +48,26 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-016, ejecución multiagente (rama `feat/plt-016-multiagente`, sobre PLT-033 `3d3c5c3`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Migración 0047; sin dependencias ni permisos nuevos.
+- Hecho: dependencias comprobadas al encolar y en el worker, bloqueo de recursos en la base, turno y relevos en la
+  revisión, «Ejecutar siguiente paso», `DISCARD_TASK` y encadenado opcional en la API (`JEV_AGENT_CHAINING`, apagado; el runner solo lo pide).
+  Contrato, punto de liberación y límites en [docs/AGENT_COORDINATION.md](docs/AGENT_COORDINATION.md).
+- Cambia: la tarea no pasa a `VERIFYING` hasta completar todos los pasos; dos tareas ya no pueden editar a la vez
+  archivos solapados de un repositorio.
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): worker 209 (2 omitidas), api 185,
+  control 188 y 25 de node, execution-plan 160 (4 omitidas), db 46, navegador 18, build, typecheck,
+  `check-secrets`, `check-security-findings`, `check-progress` y `git diff --check`.
+- Pendiente, heredado de PLT-033: `verify-db-topology` falla porque `jev_runner_transition` (SECURITY DEFINER) no
+  está en su lista de funciones permitidas y, con `jev_runner` provisionado, también por su EXECUTE sobre
+  `jev_lock_project_scope`. No se ha cambiado esa puerta. Una prueba de copias falla si dos caen en el mismo segundo.
+- No comprobado: PostgreSQL 16, Docker, modelo, GitHub y Dokploy reales, datos reales, despliegue. Sin CI, Greptile
+  ni revisión independiente.
+- Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA; aplicar 0046 y 0047 antes que el código.
+
+### Sesión anterior
+
 PLT-033, endurecimiento y revisión de amenazas (rama `feat/plt-033-seguridad`, sobre PLT-020), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0046`.
@@ -79,6 +99,8 @@ PLT-020, Project Control Center (rama `feat/plt-020-proyecto`, sobre PLT-022 `21
 - Evidencia local (PostgreSQL 18 desechable): api 172 (25 archivos, sin paralelismo de ficheros), navegador 17, build, typecheck,
   `check-secrets`, `check-progress` y `git diff --check`.
 - Reanudación: revisión independiente y, si el operador lo pide, commit y PR.
+
+### Sesión anterior
 
 PLT-022, Quality Center (rama `feat/plt-022-calidad`, sobre PLT-044 `4e543ba`), 2026-12-26.
 

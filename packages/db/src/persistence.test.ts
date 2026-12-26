@@ -277,7 +277,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0043_retry_failed_verification.sql",
       "0044_task_promotion.sql",
       "0045_requirement_graph.sql",
-      "0046_runner_boundary.sql"
+      "0046_runner_boundary.sql",
+      "0047_resource_locks.sql"
     ]);
   });
 });

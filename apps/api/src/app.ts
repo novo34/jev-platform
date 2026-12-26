@@ -19,7 +19,7 @@ import { registerRequirementGraphRoutes } from "./requirement-graph.js";
 import { registerReviewRoutes } from "./review.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import { registerRunCredentialRoutes } from "./run-credentials.js";
-import type { ExecutionPlanServiceOptions } from "@jev/execution-plan";
+import { DeveloperRunService, ExecutionPlanService, type ExecutionPlanServiceOptions } from "@jev/execution-plan";
 import { registerExecutionPlanRoutes } from "./execution-plan.js";
 import { registerWorkOrderRoutes, type WorkOrderRoutesOptions } from "./work-orders.js";
 import { ControlService, type GitHubInstallationFlow, type GitHubOperations } from "@jev/control";
@@ -36,6 +36,8 @@ interface BuildApiOptions {
   executionPlan?: ExecutionPlanServiceOptions;
   /** PLT-014: lets the API queue developer runs. Off by default. */
   developerRunner?: boolean;
+  /** PLT-016: queue the next step of a plan after a successful run. Off by default: each step pays for a model call. */
+  agentChaining?: boolean;
   /** PLT-015: lets the API queue verifications. Off by default. */
   verifierRunner?: boolean;
   /** Lets the API send tasks to staging. Off by default. */
@@ -124,7 +126,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerCacheMetricsRoutes(app, options.pool);
     if (options.runnerSecret) {
       registerRunCredentialRoutes(app, options.pool, options.runnerSecret, options.providerEncryptionKey,
-        control, options.githubOperations);
+        control, options.githubOperations, options.developerRunner && options.agentChaining
+          ? new DeveloperRunService(options.pool, new ExecutionPlanService(options.pool, options.executionPlan)) : undefined);
     }
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);

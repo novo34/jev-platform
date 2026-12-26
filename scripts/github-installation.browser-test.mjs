@@ -583,6 +583,72 @@ test("browser sends a rejected task back to the developer and verifies it, at 37
   } finally { await context.close(); }
 });
 
+test("browser shows whose turn it is, runs the next step and discards a blocked task, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "23232323-2323-4232-8232-232323232323", projectId = "11111111-1111-4111-8111-111111111111";
+  const other = "45454545-4545-4454-8454-454545454545";
+  const posts = [], errors = [];
+  let status = "RUNNING";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const open = { allowed: true, reasons: [] };
+  const task = () => ({ id: taskId, projectId, projectName: "Proyecto", title: "Tarea en dos pasos", status, risk: "R1",
+    criteria: [], objective: null, updatedAt: "2026-01-02T03:04:05.000Z" });
+  const roles = (developer) => ["architect", "developer", "verifier", "integrator"].map((role) =>
+    ({ role, state: role === "architect" ? "DONE" : role === "developer" ? developer : "PENDING" }));
+  const coordination = () => ({
+    roles: roles(status === "RUNNING" ? "TURN" : "BLOCKED"), turn: "developer", stepId: "b",
+    blockers: status === "RUNNING" ? [] : [{ code: "RESOURCE_LOCKED", taskId: other, taskTitle: "Otra tarea" }],
+    steps: [{ stepId: "a", objective: "primero", state: "DONE", waitingOn: [] },
+      { stepId: "b", objective: "segundo", state: "READY", waitingOn: [] }],
+    holds: ["src/" + "carpeta-muy-larga-".repeat(8)],
+    handovers: [{ at: "2026-01-02T03:04:05.000Z", to: "RUNNING", actorType: "USER", cause: "approved_start" }]
+  });
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard,
+      problems: { total: 1, blocked: 1, failed: 0, changesRequested: 0, items: [task()] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
+      task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
+      decisions: [], stagingRun: null, agents, coordination: coordination(), migrations: { ids: [], undetermined: false },
+      actions: { sendToStaging: { ...closed, commitSha: null }, approve: closed, requestChanges: closed, reject: closed,
+        merge: closed, nextStep: status === "RUNNING" ? open : closed,
+        discard: status === "BLOCKED" ? open : closed } } });
+    if (request.method() === "POST") {
+      posts.push([pathname, request.postDataJSON()]);
+      status = pathname.endsWith("/next-step") ? "BLOCKED" : "REJECTED";
+      return route.fulfill({ status: 202, json: {} });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea en dos pasos" }).click();
+    const panel = page.locator("section", { has: page.getByRole("heading", { name: "Agentes" }) });
+    await panel.getByText("Arquitecto").waitFor();
+    for (const text of ["Ahora toca: Desarrollador", "Pasos del plan", "Archivos reservados", "Relevos"]) {
+      await panel.getByText(text).waitFor();
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await panel.getByRole("button", { name: "Ejecutar siguiente paso" }).click();
+    assert.equal(posts.length, 0);
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await panel.getByRole("link", { name: "Otra tarea" }).waitFor();
+    await panel.getByRole("button", { name: "Descartar tarea" }).click();
+    await page.getByLabel("Motivo (obligatorio)").fill("ya no hace falta");
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByRole("status").filter({ hasText: "Tarea descartada" }).waitFor();
+    assert.equal(posts[0][0], `/api/projects/${projectId}/tasks/${taskId}/next-step`);
+    assert.equal(posts[1][0], "/api/control/commands");
+    assert.deepEqual([posts[1][1].action, posts[1][1].targetId, posts[1][1].payload],
+      ["DISCARD_TASK", taskId, { comment: "ya no hace falta" }]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("browser never shows a late response of another task", async () => {
   const context = await browser.newContext();
   const page = await context.newPage();

@@ -46,6 +46,7 @@ import type {
 } from "./types.js";
 import { validateCapabilityComposition, validateHarnessContract } from "./validation.js";
 import { compileWorkflow } from "./workflow.js";
+import { stepStates, succeededSteps } from "./coordination.js";
 
 export type ExecutionPlanServiceErrorCode =
   | "INVALID_INPUT"
@@ -78,7 +79,10 @@ export type ExecutionPlanServiceErrorCode =
   | "NO_PULL_REQUEST"
   | "PULL_REQUEST_UNAVAILABLE"
   | "CI_PENDING"
-  | "CI_ABSENT";
+  | "CI_ABSENT"
+  | "DEPENDENCIES_PENDING"
+  | "RESOURCE_LOCKED"
+  | "NO_NEXT_STEP";
 
 export class ExecutionPlanServiceError extends Error {
   constructor(
@@ -676,6 +680,12 @@ export class ExecutionPlanService {
       throw new ExecutionPlanServiceError("STALE_BLUEPRINT");
     }
     await this.assertCurrentIntent(this.pool, task, row.pack);
+    // PLT-016: the one dependency check, run both when queueing and by the worker before it spends.
+    const waiting = stepStates(latest, await succeededSteps(this.pool, task.taskId, latest))
+      .find((step) => step.stepId === row.document.step_id)!.waitingOn;
+    if (waiting.length) {
+      throw new ExecutionPlanServiceError("DEPENDENCIES_PENDING", `waiting for ${waiting.join(", ")}`, waiting);
+    }
 
     const role = (await this.pool.query(
       "SELECT permissions, forbidden_actions FROM agent_roles WHERE id = 'developer'"

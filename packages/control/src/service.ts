@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { AuthError, authorizeProject } from "@jev/auth";
 import { recordAudit } from "./audit.js";
-import { decideReview } from "./review.js";
+import { decideReview, discardTask } from "./review.js";
 import { GitHubError } from "./github-app.js";
 import type { GitHubInstallationFlow } from "./github-installation.js";
 import type { GitHubOperations } from "./github-operations.js";
@@ -25,6 +25,7 @@ const ACTION_POLICY: Record<ControlAction, ActionPolicy> = {
   START_GITHUB_INSTALLATION: { permission: "project:admin", mutating: true },
   CONNECT_GITHUB_IDENTITY: { permission: "project:write", mutating: true },
   REVIEW_TASK: { permission: "project:admin", mutating: true },
+  DISCARD_TASK: { permission: "project:admin", mutating: true },
   // Integrating still requires project:admin and a current ADMIN (GITHUB_INTEGRATE_STAGING).
   SEND_TO_STAGING: { permission: "project:write", mutating: true },
   ROLLBACK_STAGING: { permission: "project:admin", mutating: true },
@@ -211,6 +212,8 @@ export class ControlService {
         return requestRollback(client, command, context, this.stagingDeployer);
       case "REVIEW_TASK":
         return decideReview(client, command, context);
+      case "DISCARD_TASK":
+        return discardTask(client, command, context);
       case "START_GITHUB_INSTALLATION":
       case "CONNECT_GITHUB_IDENTITY": {
         if (!this.githubInstallation) throw new GitHubError("GITHUB_INVALID_CONFIGURATION");

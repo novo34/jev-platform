@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { checkDatabase, createDatabasePool } from "@jev/db";
 import { QueueService } from "@jev/queue";
 import { assertNoSigningKey } from "@jev/shared";
-import { buildWorkerHealthServer } from "./app.js";
+import { assertOneRunner, buildWorkerHealthServer } from "./app.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
 import { WorkerRuntime } from "./runtime.js";
 import { loadStagingDeployer } from "./staging-runner.js";
@@ -15,10 +15,7 @@ const workerId = process.env.WORKER_ID ?? `worker-${randomUUID()}`;
 
 const pool = createDatabasePool();
 const queue = new QueueService(pool);
-// Independence and one-runner-per-host: a process is a developer or a verifier, never both.
-if (process.env.JEV_DEVELOPER_RUNNER === "1" && process.env.JEV_VERIFIER_RUNNER === "1") {
-  throw new Error("JEV_DEVELOPER_RUNNER and JEV_VERIFIER_RUNNER cannot run in the same worker");
-}
+assertOneRunner(process.env);
 // Undefined unless its flag is 1; an incomplete configuration stops the start here.
 const developer = await loadDeveloperRunner(process.env, pool);
 const verifier = await loadVerifierRunner(process.env, pool);
