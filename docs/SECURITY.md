@@ -20,6 +20,11 @@ adjunto con `nosniff` y CSP `sandbox`, y nada de ellos llega al modelo. El filtr
 plano, nombres y enlaces: no revisa imágenes ni PDF, y no hay antivirus.
 [Detalle](CONTROL_PLANE.md#multimodal-intake-plt-025).
 
+Canales (PLT-026/027): los webhooks no tienen sesión; la autenticidad la da el proveedor y la identidad, un código
+de un solo uso generado en el panel (guardado como hash). Texto y adjuntos son datos no confiables; el único efecto
+es crear un pedido tras confirmación. El token de Telegram va en la URL del proveedor: los errores de esas llamadas
+solo llevan un código. [Detalle](CHANNELS.md).
+
 ## Cobertura automática
 
 `apps/api/src/security.test.ts`, bajo el rol restringido, recorre las rutas que la API registra y

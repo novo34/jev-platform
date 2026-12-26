@@ -284,7 +284,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0050_multimodal_intake.sql",
       "0051_artifact_review.sql",
       "0052_visual_assets.sql",
-      "0053_skill_learning.sql"
+      "0053_skill_learning.sql",
+      "0054_channel_adapters.sql"
     ]);
   });
 });

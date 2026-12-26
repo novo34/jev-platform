@@ -112,6 +112,9 @@ async function validateRunnerBoundary(pool) {
       OR has_table_privilege('jev_runner','public.improvement_candidates','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.visual_assets','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.visual_asset_reviews','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.channel_link_codes','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.channel_links','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.channel_messages','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -642,7 +645,12 @@ async function validateCheckConstraintSurface(pool) {
     "skill_observations:skill_observations_value_check",
     ...["version", "kind", "scope", "status", "approval", "confidence", "text", "lists"]
       .map((name) => `learning_candidates:learning_candidates_${name}_check`),
-    ...["type", "risk", "status", "text", "lists"].map((name) => `improvement_candidates:improvement_candidates_${name}_check`)
+    ...["type", "risk", "status", "text", "lists"].map((name) => `improvement_candidates:improvement_candidates_${name}_check`),
+    // PLT-026/027 migration 0054 (Telegram and WhatsApp channels).
+    "channel_link_codes:channel_link_codes_channel_check",
+    "channel_link_codes:channel_link_codes_hash_check",
+    "channel_links:channel_links_channel_check",
+    "channel_messages:channel_messages_channel_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,
@@ -744,6 +752,14 @@ async function validateAuditPrivileges(pool) {
       FROM unnest(ARRAY['public.artifact_revisions', 'public.artifact_comments', 'public.artifact_decisions',
         'public.documentation_impacts', 'public.documentation_impact_resolutions']) AS t`)).rows[0];
   assert(artifacts.can_append && !artifacts.can_rewrite && !artifacts.runner, "artifact review privileges drifted");
+  // PLT-026/027: a link is never re-pointed to another user or account; nothing of the channels is deleted.
+  const channels = (await pool.query(`
+    SELECT bool_and(pg_catalog.has_table_privilege(t, 'INSERT')) AS can_append,
+           bool_or(pg_catalog.has_table_privilege(t, 'UPDATE,DELETE,TRUNCATE,TRIGGER')) AS can_rewrite,
+           pg_catalog.has_column_privilege('public.channel_links', 'user_id', 'UPDATE')
+             OR pg_catalog.has_column_privilege('public.channel_links', 'external_id', 'UPDATE') AS can_retarget
+      FROM unnest(ARRAY['public.channel_link_codes', 'public.channel_links', 'public.channel_messages']) AS t`)).rows[0];
+  assert(channels.can_append && !channels.can_rewrite && !channels.can_retarget, "channel privileges drifted");
 }
 
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */

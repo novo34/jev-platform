@@ -21,6 +21,9 @@ let runtime: Pool;
 let app: ReturnType<typeof buildApi>;
 
 const password = "sentinel-password-7f3a9c";
+/** Channel secrets (PLT-026/027): switched on so their routes exist; nothing is ever sent. */
+const channelSecrets = ["botToken", "webhookSecret", "appSecret", "verifyToken", "accessToken"]
+  .map((name) => `sentinel-${name}-${randomBytes(16).toString("hex")}`) as [string, string, string, string, string];
 const providerKey = "sk-sentinel-provider-key-0123456789abcdefWXYZ";
 const runnerSecret = `sentinel-runner-${randomBytes(24).toString("hex")}`;
 const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -92,6 +95,10 @@ beforeAll(async () => {
       callbackUrl: "https://jev.test/api/integrations/github/callback" }, github),
     passwordRecovery: { origin: "https://jev.test", send: async (recipient) => { emails.push(recipient); } },
     workOrders: { env: {} },
+    channels: { panelOrigin: "https://jev.test",
+      telegram: { botToken: channelSecrets[0], webhookSecret: channelSecrets[1], apiUrl: "http://127.0.0.1:1" },
+      whatsapp: { appSecret: channelSecrets[2], verifyToken: channelSecrets[3], accessToken: channelSecrets[4],
+        phoneNumberId: "1", apiUrl: "http://127.0.0.1:1" } },
     logStream: { write: (line) => { logs.push(line); } }
   });
   diagnostics.unsubscribe("fastify.initialization", spy);
@@ -187,6 +194,9 @@ beforeAll(async () => {
   await createDeployment(admin, { projectId: projectA, repositoryId: repository, environmentId: environment, taskId: ids.taskId,
     revision: "a".repeat(40), status: "READY", url: "javascript:alert(1)", provider: "dokploy", metadata: {} });
   await ok("PUT", "/providers/openai/credential", { apiKey: providerKey });
+  ids.linkId = (await admin.query(
+    "INSERT INTO channel_links (organization_id, user_id, channel, external_id) VALUES ($1,$2,'TELEGRAM',$3) RETURNING id",
+    [orgA, userIds.admin, `sec-${orgA}`])).rows[0].id;
 }, 60_000);
 
 afterAll(async () => {
@@ -230,7 +240,10 @@ const PUBLIC: Record<string, string> = {
   "POST /auth/login": "creates the session; rate limited per account",
   "POST /auth/password-recovery": "answers 202 whether or not the account exists",
   "POST /auth/password-reset": "needs the single-use emailed token",
-  "GET /integrations/github/callback": "needs the state issued to a session and its HttpOnly cookie"
+  "GET /integrations/github/callback": "needs the state issued to a session and its HttpOnly cookie",
+  "POST /webhooks/telegram": "needs the secret token header; see channels.test.ts",
+  "GET /webhooks/whatsapp": "subscription challenge, needs the verify token",
+  "POST /webhooks/whatsapp": "needs the HMAC signature of the exact body"
 };
 /** Not a session route: the runners' shared secret. No user session opens it. */
 const INTERNAL = ["POST /internal/runs/:jobId/credential", "POST /internal/runs/:jobId/clone-token", "POST /internal/runs/:jobId/github",
@@ -248,6 +261,10 @@ const ROUTES: Record<string, Row> = {
   "POST /providers/:provider/test": [[500, 403, 403, 403]],
   "DELETE /providers/:provider/credential": [[204, 403, 403, 403]],
   "GET /metrics": [adminOnly],
+  // PLT-026/027: a person's own channel account. A code with A's project needs to read it.
+  "GET /channels": [[200, 200, 403, 200]],
+  "POST /channels/link-codes": [[404, 404, 403, 201], () => ({ channel: "TELEGRAM", projectId: ids.projectId })],
+  "DELETE /channels/links/:linkId": [[404, 404, 403, 404]],
   "GET /model-gateway/cache-metrics/:level": [adminOnly, undefined, ofProject],
   "GET /dashboard": [[200, 200, 403, 200]],
   "GET /audit": [read404, undefined, ofProject],
@@ -350,7 +367,7 @@ const call = (route: string, headers: Record<string, string | undefined>, values
 async function fingerprint(): Promise<Record<string, string>> {
   const tables = (await admin.query(
     `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-        AND table_name NOT IN ('audit_events', 'auth_sessions', 'notification_reads', 'provider_credentials')`)).rows;
+        AND table_name NOT IN ('audit_events', 'auth_sessions', 'notification_reads', 'provider_credentials', 'channel_link_codes')`)).rows;
   const out: Record<string, string> = {};
   for (const { name } of tables) {
     out[name] = (await admin.query(`SELECT md5(COALESCE(string_agg(x::text, '|' ORDER BY x::text), '')) AS h FROM "${name}" x`)).rows[0].h;
@@ -535,7 +552,7 @@ describe("secrets, injection and stored links", () => {
     await send("POST", "/auth/login", {}, { organizationId: orgA, email: `admin-${orgA}@sec.test`, password: `${password}-wrong` });
     await send("POST", "/auth/login", { "content-type": "application/json" }, `${providerKey}{`);
     const secrets = [password, providerKey, runnerSecret, "sentinel-client-secret", "sentinel-made-up-token",
-      "PRIVATE KEY", appKey.split("\n")[1]!, ...Object.values(tokens)];
+      "PRIVATE KEY", appKey.split("\n")[1]!, ...channelSecrets, ...Object.values(tokens)];
     // A parser error may quote the caller's own body back to that caller, never to the log.
     const answered = bodies.filter((body) => !body.includes("is not valid JSON")).join("\n");
     const logged = logs.join("");

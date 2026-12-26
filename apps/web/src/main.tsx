@@ -1,6 +1,7 @@
 import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { api, ApiError } from "./api.js";
+import { Channels } from "./Channels.js";
 import { Costs } from "./Costs.js";
 import { Documents } from "./Documents.js";
 import { Quality } from "./Quality.js";
@@ -287,7 +288,7 @@ function GitHubSettings({ session }: { session: BrowserSession }) {
   );
 }
 
-function Settings({ session }: { session: BrowserSession }) {
+function Settings({ session, onExpired }: { session: BrowserSession; onExpired: () => void }) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [error, setError] = useState("");
 
@@ -336,6 +337,7 @@ function Settings({ session }: { session: BrowserSession }) {
           })}
         </div>
         <GitHubSettings session={session} />
+        <Channels onExpired={onExpired} />
     </>
   );
 }
@@ -390,7 +392,7 @@ function Shell({
       </aside>
 
       <div className="content">
-        {settings ? <Settings session={session} />
+        {settings ? <Settings session={session} onExpired={onExpired} />
           : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
           : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
           : view === "documentos" && chosen ? <Documents key={chosen} projectId={chosen} onExpired={onExpired} />

@@ -100,6 +100,18 @@ interface Prepared {
   content: Buffer | null; sha256: string | null;
 }
 
+/** The visual work order policy; the channels ask for what is missing before anything is confirmed. */
+export function visualFailures(type: string, roles: Array<string | null>, targetArea?: string): string[] {
+  const failures: string[] = [];
+  if (type !== "GENERAL" && !roles.length) failures.push("visual_references_required");
+  if (type === "UI_REFERENCE_REDESIGN") {
+    if (!targetArea?.trim()) failures.push("visual_target_area_required");
+    if (!roles.includes("STYLE_REFERENCE")) failures.push("style_reference_required");
+  }
+  if (type === "IMAGE_EDIT" && !roles.includes("EDIT_TARGET")) failures.push("edit_target_required");
+  return failures;
+}
+
 /** Everything that can be refused without a database or a model. */
 export function validateIntake(message: IntakeMessage, limits: IntakeLimits = INTAKE_LIMITS): Prepared[] {
   const type = message.intakeType ?? "GENERAL";
@@ -135,14 +147,7 @@ export function validateIntake(message: IntakeMessage, limits: IntakeLimits = IN
       mime: found.mime, content: bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
   });
 
-  const failures: string[] = [];
-  const roles = new Set(prepared.map((item) => item.role));
-  if (type !== "GENERAL" && !prepared.length) failures.push("visual_references_required");
-  if (type === "UI_REFERENCE_REDESIGN") {
-    if (!message.targetArea?.trim()) failures.push("visual_target_area_required");
-    if (!roles.has("STYLE_REFERENCE")) failures.push("style_reference_required");
-  }
-  if (type === "IMAGE_EDIT" && !roles.has("EDIT_TARGET")) failures.push("edit_target_required");
+  const failures = visualFailures(type, prepared.map((item) => item.role), message.targetArea);
   if (failures.length) throw invalid(...failures);
   return prepared;
 }

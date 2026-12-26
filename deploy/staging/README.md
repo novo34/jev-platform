@@ -48,6 +48,11 @@ The API receives these variables; all are empty by default, which keeps generati
 
 The organization also needs the provider API key configured in JEV. `JEV_PROMPT_CACHE*` is not passed to the API, so JEV's prompt cache marks stay off.
 
+## Telegram and WhatsApp channels (optional)
+
+Off while the `JEV_STAGING_TELEGRAM_*` / `JEV_STAGING_WHATSAPP_*` variables are empty. They also need
+`JEV_STAGING_PANEL_ORIGIN`, migration `0054` and the runtime grants. Steps: [docs/CHANNELS.md](../../docs/CHANNELS.md).
+
 ## Verified circuit (optional)
 
 `circuit.compose.yml` turns on the signer, the staging deployments and the private ports that runners on

@@ -104,6 +104,15 @@ for the panel today and the channel adapters later; it authorizes and validates 
   the project get 404.
 - Deploy: apply migration `0050` and the runtime provisioning before the code.
 
+## Telegram and WhatsApp channels (PLT-026, PLT-027)
+
+`POST /webhooks/telegram` and `GET|POST /webhooks/whatsapp` exist only when the channel is configured; they are
+authenticated by the provider's mechanism, not by a session. A linked person acts with the permissions held at that
+moment: read status, or create an order through `submitIntake` after a single-use confirmation stored in
+`command_proposals` (`session_id` = link id). Panel routes: `GET /channels`, `POST /channels/link-codes`,
+`DELETE /channels/links/:linkId`, each about the caller's own account. Deploy: migration `0054` and the runtime
+provisioning before the code. Usage, limits and activation: [CHANNELS.md](CHANNELS.md).
+
 ## Artifact review and living documentation (PLT-043)
 
 Routes under `/projects/:projectId` (`apps/api/src/artifacts.ts`, migration `0051`). Names and decisions are those of

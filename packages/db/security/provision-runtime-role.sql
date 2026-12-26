@@ -174,6 +174,15 @@ BEGIN
   END IF;
 END;
 $jev_visual_revoke$;
+-- PLT-026/027 channels: nothing is deleted; only the columns below ever change.
+DO $jev_channel_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.channel_links') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.channel_link_codes, public.channel_links, public.channel_messages
+      FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_channel_revoke$;
 -- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
 REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
@@ -382,6 +391,16 @@ BEGIN
   END IF;
 END;
 $jev_learning_grant$;
+DO $jev_channel_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.channel_links') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.channel_link_codes, public.channel_links, public.channel_messages TO jev_runtime;
+    GRANT UPDATE (consumed_at) ON TABLE public.channel_link_codes TO jev_runtime;
+    GRANT UPDATE (revoked_at) ON TABLE public.channel_links TO jev_runtime;
+    GRANT UPDATE (payload, locked_until, attempts, processed_at) ON TABLE public.channel_messages TO jev_runtime;
+  END IF;
+END;
+$jev_channel_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;
