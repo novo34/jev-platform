@@ -3,6 +3,7 @@ import { assertNoSigningKey, loadSharedSecret } from "@jev/shared";
 import { repositoryContextSource } from "@jev/execution-plan";
 import { parseKey } from "@jev/model-gateway";
 import { buildApi } from "./app.js";
+import { channelOptions } from "./channels.js";
 import { resendPasswordRecovery } from "./password-recovery.js";
 import { readFile } from "node:fs/promises";
 import { GitHubAppClient, GitHubInstallationFlow, GitHubOperations, type GitHubMergePolicy } from "@jev/control";
@@ -42,6 +43,7 @@ if (githubVariables.some((name) => process.env[name] !== undefined)) {
   githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys);
 }
 const app = buildApi({
+  channels: await channelOptions(process.env),
   runnerSecret: await loadSharedSecret(process.env, "JEV_RUNNER_SECRET"),
   pool, providerEncryptionKey: encryptionKey, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
   verifierRunner: process.env.JEV_VERIFIER_RUNNER === "1",

@@ -48,6 +48,26 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-026 y PLT-027, canales de Telegram y WhatsApp (rama `feat/plt-026-canales`, sobre PLT-028), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0054`.
+- Hecho: núcleo común y dos adaptadores, apagados sin configuración; autenticidad del proveedor, vínculo por código
+  de un solo uso guardado como hash, bandeja idempotente, pedidos por `submitIntake` tras confirmación, estado y URL
+  de staging, vincular y revocar en Ajustes, nginx y Compose de staging con variables vacías. Activación y uso en
+  [docs/CHANNELS.md](docs/CHANNELS.md).
+- Evidencia local (PostgreSQL 18 desechable): build y typecheck; db 46, api 232 (30 archivos), work-orders 157 (1
+  omitida), staging 122, navegador 22; tras el último ajuste, 55 de canales, seguridad, intake y órdenes;
+  `verify-db-topology` PASS con ambos guiones de permisos (52 migraciones), `check-secrets`,
+  `check-security-findings` (9, ninguno bloquea), `docker compose config` de staging y `git diff --check`.
+- No comprobado: Telegram y Meta reales (ni si `lookaside.fbsbx.com` redirige, que se rechazaría), nginx en marcha,
+  PostgreSQL 16, modelo real, despliegue, lector de pantalla. Sin CI, Greptile ni revisión independiente.
+- Riesgos: los mensajes se procesan de uno en uno por proceso; una respuesta no enviada no se reintenta; los límites
+  de peticiones son por proceso; los mensajes de WhatsApp sin número de remitente se ignoran.
+- Reanudación: PR con CI y revisión sobre su SHA; aplicar 0054 y los permisos antes que el código; activar cada canal
+  es decisión del dueño (coste y cuentas).
+
+### Sesión anterior
+
 PLT-028 y PLT-029, trabajo visual (rama `feat/plt-028-visual`, sobre PLT-045), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0052`.

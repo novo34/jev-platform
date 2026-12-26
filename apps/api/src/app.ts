@@ -8,6 +8,7 @@ import { registerAuthRoutes } from "./auth.js";
 import { registerArtifactRoutes } from "./artifacts.js";
 import { registerAuditRoutes } from "./audit.js";
 import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./password-recovery.js";
+import { registerChannelRoutes, type ChannelOptions } from "./channels.js";
 import { registerCommandRoutes } from "./commands.js";
 import { registerControlRoutes } from "./control.js";
 import type { ProviderRegistry } from "@jev/model-gateway";
@@ -51,6 +52,8 @@ interface BuildApiOptions {
   stagingDeployer?: boolean;
   /** Shared with the runners. Without it the internal credential route does not exist. */
   runnerSecret?: string;
+  /** PLT-026/027: Telegram and WhatsApp. Off by default: without it there are no webhooks and no outbound calls. */
+  channels?: ChannelOptions;
   /** Where the JSON log lines go (tests). Default: stdout. */
   logStream?: { write(line: string): void };
 }
@@ -151,6 +154,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerVisualRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.visual },
       options.githubOperations ? control : undefined);
     registerCommandRoutes(app, options.pool, control, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
+    registerChannelRoutes(app, options.pool, options.channels,
+      { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,
       options.githubOperations ? control : undefined);
