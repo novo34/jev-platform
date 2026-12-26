@@ -72,7 +72,10 @@ declare module "fastify" {
 
 const loginBuckets = new Map<string, { count: number; resetAt: number }>();
 function checkLoginLimit(email: string, organizationId: string): boolean {
-  const key = organizationId.replace(/-/g, "").toLowerCase() + ":" + email.trim().toLowerCase();
+  return withinLimit(organizationId.replace(/-/g, "").toLowerCase() + ":" + email.trim().toLowerCase(), 5);
+}
+/** At most `max` per minute and key, in memory of this process. */
+export function withinLimit(key: string, max: number): boolean {
   const now = Date.now();
   if (loginBuckets.size > 10000) {
     for (const [k, v] of loginBuckets) if (v.resetAt < now) loginBuckets.delete(k);
@@ -86,7 +89,7 @@ function checkLoginLimit(email: string, organizationId: string): boolean {
   const bucket = old && old.resetAt > now ? old : { count: 0, resetAt: now + 60000 };
   bucket.count++;
   loginBuckets.set(key, bucket);
-  return bucket.count <= 5;
+  return bucket.count <= max;
 }
 export function registerAuthRoutes(app: FastifyInstance, pool: Pool): void {
   app.post<{ Body: LoginBody }>(

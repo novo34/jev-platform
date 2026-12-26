@@ -7,6 +7,7 @@ import { registerMetricsRoutes } from "./metrics.js";
 import { registerAuthRoutes } from "./auth.js";
 import { registerAuditRoutes } from "./audit.js";
 import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./password-recovery.js";
+import { registerCommandRoutes } from "./commands.js";
 import { registerControlRoutes } from "./control.js";
 import type { ProviderRegistry } from "@jev/model-gateway";
 import { registerProviderRoutes } from "./providers.js";
@@ -138,6 +139,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
+    registerCommandRoutes(app, options.pool, control, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,
       options.githubOperations ? control : undefined);

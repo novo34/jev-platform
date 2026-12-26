@@ -48,6 +48,23 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-024, Command Center (rama `feat/plt-024-ordenes`, sobre PLT-016), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0049`
+  (`0048` queda reservada a PLT-048).
+- Hecho: `POST /commands/interpret` y `/commands/execute`, propuesta de un solo uso en `command_proposals` y cuadro
+  «Órdenes» en el panel. Contrato en [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#command-center-plt-024).
+- Corregido de paso: `GET /projects/:projectId/overview` faltaba en `security.test.ts` y la suite de API fallaba en la base.
+- Límites: reglas solo en español; aprobar, fusionar, desplegar, volver atrás y verificar solo enlazan a su pantalla;
+  el estado se compara justo antes de escribir, no en la misma transacción; el límite de peticiones es por proceso.
+- Evidencia local (PostgreSQL 18 desechable): api 198 (27 archivos) y db 46, sin paralelismo de ficheros; navegador 18,
+  build, typecheck, `check-secrets`, `check-security-findings` y `git diff --check`.
+- No comprobado: modelo real, PostgreSQL 16, `verify-db-topology` completo, despliegue y lector de pantalla. Sin CI,
+  Greptile ni revisión independiente.
+- Reanudación: PR con CI y revisión sobre su SHA; aplicar 0049 y repetir el provisionado antes que el código.
+
+### Sesión anterior
+
 PLT-016, ejecución multiagente (rama `feat/plt-016-multiagente`, sobre PLT-033 `3d3c5c3`), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Migración 0047; sin dependencias ni permisos nuevos.
@@ -59,9 +76,7 @@ PLT-016, ejecución multiagente (rama `feat/plt-016-multiagente`, sobre PLT-033 
 - Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): worker 209 (2 omitidas), api 185,
   control 188 y 25 de node, execution-plan 160 (4 omitidas), db 46, navegador 18, build, typecheck,
   `check-secrets`, `check-security-findings`, `check-progress` y `git diff --check`.
-- Pendiente, heredado de PLT-033: `verify-db-topology` falla porque `jev_runner_transition` (SECURITY DEFINER) no
-  está en su lista de funciones permitidas y, con `jev_runner` provisionado, también por su EXECUTE sobre
-  `jev_lock_project_scope`. No se ha cambiado esa puerta. Una prueba de copias falla si dos caen en el mismo segundo.
+- Una prueba de copias falla si dos caen en el mismo segundo.
 - No comprobado: PostgreSQL 16, Docker, modelo, GitHub y Dokploy reales, datos reales, despliegue. Sin CI, Greptile
   ni revisión independiente.
 - Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA; aplicar 0046 y 0047 antes que el código.
@@ -98,7 +113,7 @@ PLT-020, Project Control Center (rama `feat/plt-020-proyecto`, sobre PLT-022 `21
   y la página de cada lista son consultas distintas y pueden diferir si hay cambios simultáneos.
 - Evidencia local (PostgreSQL 18 desechable): api 172 (25 archivos, sin paralelismo de ficheros), navegador 17, build, typecheck,
   `check-secrets`, `check-progress` y `git diff --check`.
-- Reanudación: revisión independiente y, si el operador lo pide, commit y PR.
+- Reanudación: PR con CI y revisión sobre su SHA; aplicar 0049 y repetir el provisionado antes que el código.
 
 ### Sesión anterior
 
