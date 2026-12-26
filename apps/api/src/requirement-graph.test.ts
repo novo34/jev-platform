@@ -195,6 +195,14 @@ describe("requirement graph", () => {
     await release(stale, old, "READY", "staging");
     expect(statuses(await traceOf("R-STALE"))).toMatchObject({ code: "PRESENT", test: "UNVERIFIED", evidence: "UNVERIFIED", release: "MISSING" });
 
+    // The answer to a later publication was lost: the branch may hold code nobody verified.
+    const lost = await task(await requirement("R-LOST"));
+    const known = sha();
+    await commit(lost, known);
+    await verification(lost, known, "PASSED", "PASS");
+    await commit(lost, "", "UNKNOWN");
+    expect(statuses(await traceOf("R-LOST"))).toMatchObject({ code: "PRESENT", test: "UNVERIFIED", evidence: "UNVERIFIED" });
+
     // Unconfirmed publication, verification without verdict or test.
     const pending = await task(await requirement("R-PENDING"));
     await commit(pending, "", "UNKNOWN");

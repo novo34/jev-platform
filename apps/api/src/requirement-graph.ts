@@ -63,7 +63,7 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
   }
 
   const codeId = (taskId: string, sha: string) => `code:${taskId}:${sha}`;
-  /** Newest published commit of each task: a verification of another head is stale. */
+  /** Newest published commit of each task, "" while unconfirmed: a verification of another head is stale. */
   const head = new Map<string, string>();
   for (const row of await rows(db,
     `SELECT task_id, status, result #>> '{commit,sha}' AS sha, command_id FROM github_operations
@@ -73,7 +73,7 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
     const id = row.sha ? codeId(row.task_id, row.sha) : `code:${row.task_id}:op:${row.command_id}`;
     add({ id, type: "CODE", label: row.sha ? `commit ${row.sha}` : "unconfirmed publication",
       state: row.status === "SUCCESS" ? "PRESENT" : "UNVERIFIED", taskId: row.task_id });
-    if (row.sha) head.set(row.task_id, row.sha);
+    head.set(row.task_id, row.sha ?? "");
   }
   for (const node of [...graph.nodes.values()]) if (node.type === "CODE") link(node.id, "IMPLEMENTS", node.taskId!);
   const target = (taskId: string, sha: string) => graph.nodes.has(codeId(taskId, sha)) ? codeId(taskId, sha) : taskId;
