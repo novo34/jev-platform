@@ -537,3 +537,63 @@ test("browser manages a provider credential at 375 px without showing it again",
     assert.deepEqual(runtimeErrors, []);
   } finally { await context.close(); }
 });
+
+test("browser filters costs at 375 px, shows the project report and downloads the CSV", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 }, acceptDownloads: true });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const requests = [], errors = [];
+  let mode = "ok";
+  page.on("pageerror", (error) => errors.push(error.message));
+  await context.route(origin + "/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (mode === "expired") return route.fulfill({ status: 401, json: { error: "UNAUTHENTICATED" } });
+    assert.equal(route.request().headers()["x-jev-browser-session"], "1");
+    requests.push(url.pathname + url.search);
+    if (mode === "error") return route.fulfill({ status: 500, json: { error: "INTERNAL_ERROR" } });
+    const selected = url.searchParams.get("projectId");
+    const filled = selected || url.searchParams.get("groupBy") !== "project";
+    if (url.pathname === "/api/costs") return route.fulfill({ json: {
+      from: url.searchParams.get("from"), to: url.searchParams.get("to"), projectId: selected,
+      total: filled ? 1 : 0, totals: filled ? [{ currency: "CHF", amount: "12.500000", events: 2 }] : [],
+      items: filled ? [{ key: "m", label: "openai · modelo-con-un-nombre-muy-largo-para-movil", currency: "CHF",
+        amount: "12.500000", events: 2 }] : [],
+      budget: selected ? { currency: "CHF", timeZone: "Europe/Zurich", periods: [
+        { period: "MONTH", periodStart: "2026-01-01", limitChf: 50, spentChf: 12.5, reservedChf: 0 }] } : null,
+      projects: [{ id: projectId, name: "Proyecto de prueba" }]
+    } });
+    if (url.pathname === "/api/projects/" + projectId + "/report") return route.fulfill({ json: {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { name: "Proyecto de prueba", status: "ACTIVE" },
+      orders: [{ status: "PLANNED", count: 3 }], tasks: [{ status: "BLOCKED", count: 1 }],
+      verifications: { signedTasks: 4, runs: [] }, deployments: []
+    } });
+    if (url.pathname === "/api/costs.csv") return route.fulfill({ contentType: "text/csv; charset=utf-8",
+      body: '\ufeff"importe"\r\n"12.500000"\r\n' });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/#costes");
+    await page.getByText("No hay costes en este rango.").waitFor();
+    await page.getByRole("combobox", { name: "Proyecto" }).selectOption(projectId);
+    await page.getByRole("combobox", { name: "Agrupar por" }).selectOption("model");
+    await page.getByRole("button", { name: "Aplicar" }).click();
+    await page.getByRole("row", { name: /Total CHF CHF 12\.50 2/ }).waitFor();
+    await page.getByRole("heading", { name: "Informe de Proyecto de prueba" }).waitFor();
+    await page.getByText("Tareas con verificación firmada: 4").waitFor();
+    assert.ok(requests.some((r) => r.startsWith("/api/costs?groupBy=model&from=") && r.includes("projectId=" + projectId)));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    const [file] = await Promise.all([
+      page.waitForEvent("download"), page.getByRole("button", { name: "Descargar CSV" }).click()
+    ]);
+    assert.match(file.suggestedFilename(), /^costes-.*\.csv$/);
+    assert.equal(await readFile(await file.path(), "utf8"), '\ufeff"importe"\r\n"12.500000"\r\n');
+    mode = "error";
+    await page.getByRole("button", { name: "Aplicar" }).click();
+    await page.getByRole("alert").filter({ hasText: "No se pudieron cargar los costes." }).waitFor();
+    mode = "expired";
+    await page.getByRole("button", { name: "Aplicar" }).click();
+    await page.getByRole("status").filter({ hasText: "sesión ha caducado" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

@@ -13,6 +13,7 @@ import { registerProviderRoutes } from "./providers.js";
 import { registerBudgetRoutes } from "./budget.js";
 import { registerNotificationRoutes } from "./notifications.js";
 import { registerDashboardRoutes } from "./dashboard.js";
+import { registerCostRoutes } from "./costs.js";
 import { registerReviewRoutes } from "./review.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import { registerRunCredentialRoutes } from "./run-credentials.js";
@@ -123,6 +124,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
     registerDashboardRoutes(app, options.pool);
+    registerCostRoutes(app, options.pool);
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });

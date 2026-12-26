@@ -1,6 +1,7 @@
 import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { api, ApiError } from "./api.js";
+import { Costs } from "./Costs.js";
 import { Dashboard } from "./Dashboard.js";
 import { Review } from "./Review.js";
 import "./styles.css";
@@ -357,6 +358,7 @@ function Shell({
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   const settings = hash === "#ajustes";
+  const costs = hash === "#costes";
   const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
   return (
@@ -367,7 +369,8 @@ function Shell({
           <strong>{session.user.displayName}</strong>
           <p className="muted small">{session.user.role}</p>
           <nav aria-label="Principal">
-            <a className="nav-item" href="#panel" aria-current={settings ? undefined : "page"}>Panel</a>
+            <a className="nav-item" href="#panel" aria-current={settings || costs ? undefined : "page"}>Panel</a>
+            <a className="nav-item" href="#costes" aria-current={costs ? "page" : undefined}>Costes</a>
             <a className="nav-item" href="#ajustes" aria-current={settings ? "page" : undefined}>Ajustes</a>
           </nav>
         </div>
@@ -377,6 +380,7 @@ function Shell({
 
       <div className="content">
         {settings ? <Settings session={session} />
+          : costs ? <Costs onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}
       </div>
