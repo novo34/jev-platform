@@ -1,5 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 
+/** Commands whose target is a task: without taskId the task's audit view would miss them, human approval included. */
+const TASK_ACTIONS = ["REVIEW_TASK", "DISCARD_TASK", "SEND_TO_STAGING", "ROLLBACK_STAGING", "ROLLBACK_STAGING_RESULT"];
+
 export async function recordAudit(
   client: Pool | PoolClient,
   context: { actor: { id: string; organizationId: string }; correlationId: string },
@@ -31,6 +34,7 @@ export async function recordAudit(
       JSON.stringify({
         commandId: command.commandId,
         correlationId: context.correlationId,
+        ...(TASK_ACTIONS.includes(command.action) && command.targetId ? { taskId: command.targetId } : {}),
         ...details
       })
     ]

@@ -318,6 +318,9 @@ export function registerCommandRoutes(
           if (project!.status === next) {
             return reject(`El proyecto ${name} ya está ${next === "PAUSED" ? "en pausa" : "activo"}. No hay nada que cambiar.`, "NO_CHANGE");
           }
+          if (project!.status === "SETUP") {
+            return reject(`El proyecto ${name} está sin activar. Un administrador lo activa en su página, indicando su staging.`, "PROJECT_IN_SETUP");
+          }
           params.observed = { status: project!.status };
           summary = next === "PAUSED" ? `Poner en pausa el proyecto ${name}.` : `Reactivar el proyecto ${name}.`;
         }

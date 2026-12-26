@@ -48,6 +48,68 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-035, reintento del primer intento y alta de proyecto desde el panel (rama `feat/plt-035-ensayo`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones ni dependencias externas
+  (`@jev/api` usa ya `@jev/projects`). Sin commit.
+- Hecho: una primera ejecución fallida sin commit se puede reintentar desde el pedido; un ADMIN da de alta un
+  proyecto y lo pasa de `SETUP` a `ACTIVE` (pausar y reanudar ya no se saltan ese paso). Permiso nuevo de `jev_runtime` en los dos guiones: `UPDATE
+  (staging_url, staging_database_enabled)` sobre `repositories`. Detalle en
+  [docs/DEVELOPER_RUNNER.md](docs/DEVELOPER_RUNNER.md#starting-work-from-the-panel) y
+  [docs/PROJECT_REGISTRY.md](docs/PROJECT_REGISTRY.md#registration-from-the-panel).
+- Antes de desplegar: aplicar los permisos (el `migrator` lo hace) antes que el código.
+- Límites: sin alta de usuarios ni miembros; un commit publicado sin PR no tiene reintento ni retrabajo.
+- Validaciones (PostgreSQL 18 desechable): build, typecheck, api 255, worker 259 (2 omitidas), control 190,
+  execution-plan 160 (4 omitidas), work-orders 157 (1 omitida), db 46, projects 9, navegador 27 (API simulada),
+  topología PASS, `check-secrets` y `check-security-findings` (9, ninguno bloquea).
+- No comprobado: GitHub, modelo, Dokploy y Docker reales, lector de pantalla, PostgreSQL 16, CI, Greptile ni
+  revisión independiente.
+- Siguiente acción: revisar, commit y PR con CI y revisión sobre su SHA.
+
+### Sesión anterior
+
+PLT-035, arrancar un trabajo desde el panel (rama `feat/plt-035-ensayo`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones ni dependencias. Sin commit.
+- Hecho: en el proyecto, «Pedidos por empezar» y «Nuevo pedido»; pantalla del pedido con lo entendido, criterios,
+  aclaraciones y «Empezar el trabajo». Una ruta nueva e idempotente encadena tarea, plan de un paso, contexto,
+  handoff y ejecución, y audita quién confirmó qué versión. El ensayo del piloto usa ese camino. Contrato y
+  límites en [docs/DEVELOPER_RUNNER.md](docs/DEVELOPER_RUNNER.md#starting-work-from-the-panel).
+- Límites: una primera ejecución que falla sin publicar commit no se reintenta desde el panel (descartar la tarea y
+  empezar de nuevo); sin guion de alta de proyecto, repositorio ni miembros.
+- Validaciones (PostgreSQL 18 desechable): build, typecheck, api 251, worker 259 (2 omitidas), control 190,
+  execution-plan 160 (4 omitidas), work-orders 157 (1 omitida), db 46, navegador 26 (API simulada), topología PASS,
+  `check-secrets` y `check-security-findings` (9, ninguno bloquea).
+- No comprobado: GitHub, modelo, Dokploy y Docker reales, lector de pantalla, PostgreSQL 16, CI, Greptile ni
+  revisión independiente. PLT-035 sigue sin cumplirse.
+- Siguiente acción: revisar, commit y PR con CI y revisión sobre su SHA.
+
+### Sesión anterior
+
+PLT-035, ensayo automático de extremo a extremo (rama `feat/plt-035-ensayo`, sobre PLT-046/047), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones ni dependencias.
+- **PLT-035 NO está cumplida con este ensayo**: falta el recorrido real en el repositorio de prueba, que exige
+  autorización del operador.
+- Hecho: una prueba (`apps/worker/src/pilot.test.ts`) lleva un pedido hasta `main` por las rutas de la API y los
+  ejecutores reales; solo está simulado el borde externo. Cobertura y simulaciones en
+  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#plt-035-end-to-end-rehearsal).
+- Huecos corregidos: ninguna ruta sacaba una tarea de `PLANNED`, así que la primera ejecución respondía
+  `TASK_NOT_RUNNING` (ahora pedirla la pasa a `RUNNING` como quien la pide); la aprobación humana, el descarte y
+  otras órdenes sobre una tarea no salían en `/audit?taskId=` (ahora llevan `taskId`; lo ya escrito no se reescribe).
+- Huecos sin resolver: el panel no tiene pantallas para crear el pedido con requisitos, la tarea, el blueprint, el
+  handoff ni lanzar la primera ejecución (solo API); no existe una acción de aprobación del intent brief o del work
+  order; no hay rutas para organizaciones, usuarios, miembros ni alta de proyectos; la aprobación y la promoción no
+  son nodos de `requirement-trace` (se leen en `/tasks/:taskId/review` y `/audit`).
+- Evidencia local (PostgreSQL 18 desechable): build y typecheck; el ensayo pasa en unos 9 s; worker 257 (2 omitidas),
+  api 243, execution-plan 160 (4 omitidas), control 190; `check-secrets`, `check-security-findings` (9, ninguno bloquea)
+  y `check-progress`.
+- No comprobado: GitHub, Dokploy, modelo y Docker reales, proceso API y worker arrancados, PostgreSQL 16, CI,
+  Greptile ni revisión independiente.
+- Siguiente acción: PR con CI y revisión sobre su SHA; después, el recorrido real con autorización del operador.
+
+### Sesión anterior
+
 PLT-038, modo seguro para que JEV trabaje sobre sí mismo (rama `feat/plt-038-auto`, sobre PLT-049), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Migración `0056`, sin tablas, permisos ni
