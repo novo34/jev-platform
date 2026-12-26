@@ -158,7 +158,9 @@ export class GitHubOperations {
     // A merged task is DONE: repeating its command must still return the recorded result.
     await this.task(this.pool, command, scope, payload.taskId, requiredStatus,
       ...(command.action === "GITHUB_MERGE_PR" ? ["DONE"] : []));
-    const fingerprint = createHash("sha256").update(JSON.stringify({ action: command.action, repository: scope.repositoryKey, payload })).digest("hex");
+    // The migration confirmation is checked on every attempt; it does not identify the merge.
+    const { migrationIds: _ids, migrationsUndetermined: _undetermined, ...identity } = payload as z.infer<typeof mergePayload>;
+    const fingerprint = createHash("sha256").update(JSON.stringify({ action: command.action, repository: scope.repositoryKey, payload: identity })).digest("hex");
     const db = await this.pool.connect();
     let sent = false;
     let ownedReservation = false;

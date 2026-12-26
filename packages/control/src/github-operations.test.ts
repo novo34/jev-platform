@@ -580,6 +580,19 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     expect((await mergeRows())[0].result.promotion).toMatchObject({ status: "PROMOTED_TO_MAIN", source_commit: headSha, promoted_commit: mergeSha });
   });
 
+  it("reconciles the same merge when only the migration confirmation is written differently", async () => {
+    await approve(); mergeTimeout = true;
+    const commandId = randomUUID(), payload = { taskId, number: 9, approvedSha: headSha };
+    const send = (confirmation: object) => service().execute({ action: "GITHUB_MERGE_PR", projectId, targetId: repositoryId,
+      payload: { ...payload, ...confirmation }, commandId }, { actor, correlationId: "t" });
+    await expect(send({ migrationIds: [], migrationsUndetermined: true })).rejects.toMatchObject({ code: "GITHUB_UNAVAILABLE" });
+    mergeTimeout = false; prMerged = true;
+    await expect(send({})).rejects.toMatchObject({ message: "MIGRATIONS_NOT_CONFIRMED" });
+    await expect(send({ migrationsUndetermined: true, migrationIds: [] })).resolves.toMatchObject({ data: { merged: true } });
+    await expect(send({ number: 10 })).rejects.toMatchObject({ code: "GITHUB_CONFLICT" });
+    expect(merges()).toHaveLength(1);
+  });
+
   it("does not adopt a merged pull request whose head is not the approved SHA", async () => {
     const repeat = await unknownMerge(); prMerged = true; prSha = baseSha;
     await expect(repeat()).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });

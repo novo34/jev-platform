@@ -59,7 +59,7 @@ PLT-013, promoción a main y migraciones explícitas (rama `feat/plt-013-promoci
   Reglas y reversión en [docs/GITHUB_APP.md](docs/GITHUB_APP.md#promotion-to-main-plt-013).
 - Cambios de comportamiento: solo se fusiona si la rama principal es `main`; las aprobaciones anteriores sin lista de
   migraciones no se pueden fusionar (pedir cambios y aprobar de nuevo); no se admite rehacer con un merge sin resolver.
-- Evidencia local (PostgreSQL 18, una suite cada vez): db 42, control 187 y 25, api 159, worker 180 (2 omitidas),
+- Evidencia local (PostgreSQL 18, una suite cada vez): db 42, control 188 y 25, api 159, worker 180 (2 omitidas),
   execution-plan 160 (4 omitidas), work-orders 157 (1 omitida), navegador 13; build y typecheck.
 - No comprobado: GitHub real, staging, roles con los guiones de `deploy/staging` ni CI.
 - Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA; aplicar `0044` antes que el código.
