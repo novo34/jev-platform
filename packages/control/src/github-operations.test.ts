@@ -586,7 +586,8 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     expect([(await mergeRows())[0].status, await taskStatus()]).toEqual(["UNKNOWN", "APPROVED"]);
   });
 
-  it("keeps a recent unmerged operation unknown, and releases it after ten minutes", async () => {
+  it.each([["current", ""], ["earlier, without a migration list", "migrationIds"]])(
+    "keeps a recent unmerged operation unknown, and releases it after ten minutes (%s approval)", async (_name, dropped) => {
     const repeat = await unknownMerge();
     await expect(repeat()).rejects.toMatchObject({ message: "MERGE_NOT_CONFIRMED" });
     expect((await mergeRows())[0].status).toBe("UNKNOWN");
@@ -595,6 +596,7 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     try {
       await owner.query("BEGIN; SET LOCAL session_replication_role = replica");
       await owner.query("UPDATE github_operations SET created_at=NOW()-INTERVAL '11 minutes' WHERE task_id=$1 AND action='GITHUB_MERGE_PR'", [taskId]);
+      await owner.query("UPDATE approvals SET evidence=evidence-$2::text WHERE task_id=$1", [taskId, dropped]);
       await owner.query("COMMIT");
     } finally { owner.release(); }
     await expect(repeat()).rejects.toMatchObject({ message: "MERGE_NOT_CONFIRMED" });

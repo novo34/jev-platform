@@ -246,9 +246,9 @@ export class GitHubOperations {
           let merged: { merged: boolean; sha: string };
           let migrations: { ids: string[]; undetermined: boolean };
           if (reconcile) {
-            // Authorized before it was sent: only the approval, its migrations and what GitHub shows are checked.
+            // Authorized before it was sent. GitHub is asked first: an unmerged request is released even if its
+            // approval predates the migration list; adopting a merge still needs that approval.
             if (activeActor.role !== "ADMIN") throw new GitHubError("GITHUB_FORBIDDEN");
-            migrations = await this.confirmedApproval(db, command, context, scope, input);
             const pr = await this.app.pullRequest(scope, input.number);
             if (pr.merged === false) {
               // shortcut: after 10 minutes an unmerged request is taken as never applied; GitHub merges synchronously.
@@ -260,6 +260,7 @@ export class GitHubOperations {
             if (pr.merged !== true || pr.head.sha !== input.approvedSha || pr.head.ref !== branch ||
                 pr.head.repo?.id !== scope.repositoryId || pr.base.repo?.id !== scope.repositoryId ||
                 pr.base.ref !== PRODUCTION_BRANCH) throw new GitHubError("GITHUB_FORBIDDEN");
+            migrations = await this.confirmedApproval(db, command, context, scope, input);
             merged = { merged: true, sha: parse(sha, pr.merge_commit_sha) };
           } else {
             const authorized = await this.authorizeMerge(db, command, { ...context, actor: activeActor }, scope, branch, input);
