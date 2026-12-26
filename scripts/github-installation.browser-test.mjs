@@ -780,3 +780,114 @@ test("browser filters the quality matrix on the server, opens a requirement and 
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser manages two projects apart, drops late answers and keeps working when a source fails, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const espacore = "11111111-1111-4111-8111-111111111111", nuvurent = "22222222-2222-4222-8222-222222222222";
+  const names = { [espacore]: "Espacore", [nuvurent]: "Nuvurent" };
+  const errors = [], orders = [];
+  let release, held = false, mode = "ok";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const long = "-con-un-nombre-muy-largo-sin-espacios-para-una-pantalla-de-móvil";
+  const overview = (id, offset) => {
+    const name = names[id];
+    const paged = (items, total = items.length) => ({ total, offset: 0, byStatus: total ? [{ status: "PLANNED", count: total }] : [], items });
+    return {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { id, name, status: "ACTIVE" }, canCreateOrder: true, canSetBudget: true,
+      budget: { state: "OK", policy: null, timeZone: "Europe/Zurich", daySpentChf: 0, dayReservedChf: 0,
+        monthSpentChf: 1, monthReservedChf: 0 },
+      orders: paged([{ id: "o", objective: `Orden de ${name}${long}`, status: "PLANNED", priority: "NORMAL",
+        updatedAt: "2026-01-02T03:04:05.000Z" }]),
+      tasks: { ...paged([{ id, title: offset ? `Tarea antigua de ${name}` : `Tarea de ${name}`, status: "BLOCKED", risk: "R1",
+        updatedAt: "2026-01-02T03:04:05.000Z" }], 21), offset },
+      github: { repositories: { total: 1, items: [{ id: "r", fullName: `${name}/app${long}`, role: "backend",
+        defaultBranch: "main", stagingBranch: "staging", connected: false }] },
+        branches: { total: 1, offset: 0, items: [{ taskId: id, title: `Tarea de ${name}`, repository: `${name}/app`,
+          branch: `feat/${name}${long}`, merged: true, pullRequest: { number: 7, url: `https://github.com/${name}/app/pull/7` } }] } },
+      agents: name === "Nuvurent" ? null : paged([])
+    };
+  };
+  await context.route(origin + "/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (url.pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, projects: { total: 2, active: 2,
+      withoutBudget: 2, items: Object.entries(names).map(([id, name]) => ({ id, name, status: "ACTIVE", openOrders: 0,
+        runningTasks: 0, problemTasks: 0, pendingApprovals: 0, budget: { state: "NO_POLICY", policy: null, daySpentChf: 0,
+          dayReservedChf: 0, monthSpentChf: 0, monthReservedChf: 0 } })) } } });
+    if (url.pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (url.pathname === "/api/costs") return route.fulfill({ json: { from: "2026-01-01", to: "2026-01-02",
+      projectId: url.searchParams.get("projectId"), total: 0, totals: [], items: [], budget: null,
+      projects: Object.entries(names).map(([id, name]) => ({ id, name })) } });
+    if (url.pathname.endsWith("/report")) return route.fulfill({ json: { generatedAt: "2026-01-02T03:04:05.000Z",
+      project: { name: names[url.pathname.split("/")[3]], status: "ACTIVE" }, orders: [], tasks: [],
+      verifications: { signedTasks: 0, runs: [] }, deployments: [] } });
+    const id = url.pathname.split("/")[3] ?? url.searchParams.get("projectId");
+    if (url.pathname.endsWith("/work-orders")) {
+      orders.push([id, route.request().postDataJSON()]);
+      return route.fulfill({ status: 409, json: { error: "BUDGET_POLICY_REQUIRED", message: "no budget" } });
+    }
+    if (url.pathname.endsWith("/overview")) {
+      // The first answer of Espacore is held until another project is on screen.
+      if (id === espacore && !held) { held = true; await new Promise((resolve) => { release = resolve; }); }
+      if (mode === "gone") return route.fulfill({ status: 404, json: { error: "NOT_FOUND" } });
+      return route.fulfill({ json: overview(id, Number(url.searchParams.get("tasksOffset"))) });
+    }
+    if (url.pathname.endsWith("/requirement-trace")) {
+      return id === nuvurent ? route.fulfill({ status: 500, json: { error: "INTERNAL_ERROR" } })
+        : route.fulfill({ json: { requirements: [], nodes: [], nextCursor: null,
+          counts: { total: 3, VERIFIED: 1, UNVERIFIED: 2, MISSING: 0, FAILED: 0 } } });
+    }
+    if (url.pathname === "/api/audit") {
+      return id === nuvurent ? route.fulfill({ status: 403, json: { error: "FORBIDDEN" } })
+        : route.fulfill({ json: { nextCursor: null, events: [{ id: "a", createdAt: "2026-01-02T03:04:05.000Z",
+          actorType: "USER", action: "order.of.espacore", result: "SUCCESS" }] } });
+    }
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Espacore" }).press("Enter");
+    await page.getByRole("status").filter({ hasText: "Cargando proyecto" }).waitFor();
+    await page.evaluate((id) => { window.location.hash = `#proyecto/${id}`; }, nuvurent);
+    await page.getByRole("heading", { name: "Nuvurent", exact: true }).waitFor();
+    const late = page.waitForResponse((response) => response.url().includes(`${espacore}/overview`));
+    release();
+    await late;
+    await page.getByText("No se pudieron cargar los requisitos.").waitFor();
+    await page.getByText("Tu rol no puede ver la actividad").waitFor();
+    await page.getByRole("region", { name: "Agentes" }).getByText("No se pudo cargar esta sección.").waitFor();
+    await page.getByRole("heading", { name: "Tarea de Nuvurent" }).waitFor();
+    assert.equal(await page.getByText(/espacore/i).count(), 0);
+    assert.equal(await narrow(), true);
+
+    await page.evaluate((id) => { window.location.hash = `#proyecto/${id}`; }, espacore);
+    await page.getByRole("heading", { name: "Espacore", exact: true }).waitFor();
+    await page.getByText("order.of.espacore").waitFor();
+    await page.getByRole("region", { name: /Requisitos y calidad/ }).getByText("(3)").waitFor();
+    assert.equal(await page.getByText(/nuvurent/i).count(), 0);
+    assert.equal(await page.getByRole("link", { name: "PR #7" }).getAttribute("href"), "https://github.com/Espacore/app/pull/7");
+    await page.getByRole("button", { name: "Siguientes tareas" }).press("Enter");
+    await page.getByRole("heading", { name: "Tarea antigua de Espacore" }).waitFor();
+    await page.getByText("Crear orden").first().click();
+    await page.getByLabel("Objetivo").fill("Nueva orden");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Crear orden" }).click();
+    await page.getByRole("alert").filter({ hasText: "no tiene presupuesto" }).waitFor();
+    assert.deepEqual(orders, [[espacore, { objective: "Nueva orden" }]]);
+    assert.equal(await narrow(), true);
+
+    await page.getByRole("link", { name: "Abrir Calidad de este proyecto" }).click();
+    await page.getByRole("heading", { name: "Calidad" }).waitFor();
+    assert.equal(await page.getByRole("combobox", { name: "Proyecto" }).inputValue(), espacore);
+    await page.goto(`${origin}/#costes/${nuvurent}`);
+    await page.getByRole("heading", { name: "Informe de Nuvurent" }).waitFor();
+    assert.equal(await page.getByRole("combobox", { name: "Proyecto" }).inputValue(), nuvurent);
+
+    mode = "gone";
+    await page.goto(`${origin}/#proyecto/${nuvurent}`);
+    await page.getByRole("alert").filter({ hasText: "No se encontró el proyecto." }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

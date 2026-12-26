@@ -48,6 +48,20 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-020, Project Control Center (rama `feat/plt-020-proyecto`, sobre PLT-022 `21c95fe`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones, dependencias ni permisos nuevos.
+  Sin commit, push ni PR.
+- Hecho: pantalla `#proyecto/<id>`, lectura agregada `GET /projects/:projectId/overview` y enlaces a Calidad, Costes y
+  revisión con el proyecto elegido. Contrato en
+  [docs/PROJECT_REGISTRY.md](docs/PROJECT_REGISTRY.md#project-control-center-plt-020).
+- Límites: independencia probada con dos proyectos sintéticos llamados Espacore y Nuvurent; los reales no se han
+  registrado ni conectado. La creación de órdenes desde la pantalla no se ha probado con un proveedor real. Los recuentos
+  y la página de cada lista son consultas distintas y pueden diferir si hay cambios simultáneos.
+- Evidencia local (PostgreSQL 18 desechable): api 172 (25 archivos, sin paralelismo de ficheros), navegador 17, build, typecheck,
+  `check-secrets`, `check-progress` y `git diff --check`.
+- Reanudación: revisión independiente y, si el operador lo pide, commit y PR.
+
 PLT-022, Quality Center (rama `feat/plt-022-calidad`, sobre PLT-044 `4e543ba`), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones, dependencias ni permisos nuevos.

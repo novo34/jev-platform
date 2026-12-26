@@ -36,3 +36,18 @@ Before a project is registered as `ACTIVE`, its primary repository must have:
 - a staging branch different from production.
 
 Permanent staging deployment itself is implemented in a later Platform task; PLT-007 stores the configuration required by that runtime.
+
+## Project Control Center (PLT-020)
+
+`#proyecto/<id>`, reached from the project name in the panel. ADMIN sees every project of the organization, other roles
+their memberships; CLIENT is refused, and an invisible project answers 404.
+
+`GET /projects/:projectId/overview` returns budget, orders, tasks, GitHub (repositories, connection, branches and PRs
+confirmed in the operation ledger) and agent runs (status and verdict only, no run metadata). Lists have pages of 20
+(`ordersOffset`, `tasksOffset`, `branchesOffset`, `runsOffset`) with totals of the whole project; repositories show
+the first 20 and their total. A section that cannot be read is `null` and the rest is returned. Requirements/quality come
+from `/requirement-trace` and activity from `/audit`, with their own permissions (DEVELOPER and AUDITOR differ there).
+
+Actions are the existing ones: review, Calidad, Costes, budget (ADMIN) and order creation
+(`POST /projects/:projectId/work-orders`, project:write, confirmed because it spends). Registering or connecting a
+project is not done here.
