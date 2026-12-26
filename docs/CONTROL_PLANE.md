@@ -140,3 +140,41 @@ Foundation's `artifact-review` and `documentation-impact` schemas.
 A denied command produces a BLOCKED audit event. A failed authorized command produces FAILED. A successful command produces SUCCESS.
 
 Successful mutations and their SUCCESS audit record are atomic. There is no exported mutation service that bypasses the authorization-and-audit sequence.
+
+## Skill health and evidence-based learning (PLT-045)
+
+Migration `0053`, routes in `apps/api/src/learning.ts`, screen `#aprendizaje` (read only). Names and states are those
+of Foundation's `skill-health-report`, `learning-candidate` and `improvement-candidate` schemas. No model is called and
+no candidate text reaches a prompt.
+
+Routes under `/projects/:projectId`: `GET skill-health`, `POST skill-observations`, `GET|POST learning-candidates`,
+`POST learning-candidates/:candidateId/revisions`, `GET|POST improvement-candidates`. A project the caller cannot read
+answers 404, `CLIENT` 403, writes need `project:write`, widening a scope needs the organization's `ADMIN`.
+
+**Health.** A skill is an agent role or a free skill id. Nothing is stored that the canonical tables already say:
+
+| Field | Agent role (`developer`, `verifier`) | Other skill |
+| --- | --- | --- |
+| activations, successful | finished runs in `task_runs`; `SUCCEEDED` and not observed as false | `ACTIVATION` observations |
+| false, missed activation | observations only | observations only |
+| verifier failure rate | developer: `REJECTED` over verdicts of its tasks | not measured |
+| correction rate | developer: runs that are a rework | observed `corrected` |
+| cost (CHF), latency | `cost_events` of the run; `finished_at - started_at` | observed values |
+| overlap | observations only | observations only |
+
+A value nothing measured is `null`, shown as «sin datos». This departs from the Foundation schema, which requires a
+number. `benchmark_status` is always `NOT_RUN` and `recommendation` `DEFER` until a benchmark exists (PLT-046).
+
+**Provenance.** Events are `<type>:<uuid>` with type `task_run`, `audit_event`, `decision_record`,
+`capability_composition`, `skill_observation` or `learning_candidate`; a trigger refuses one that does not exist in the
+same organization and project. `evidence` of a LearningCandidate is free text; of an ImprovementCandidate, event
+references.
+
+**Proposals only.** The three tables are append-only. A learning revision can add contradictions (lowering
+confidence), reject, or widen `PROJECT` to `ORGANIZATION` (never with contradictions, with reason and audit). Nothing
+removes evidence or contradictions. No route approves; an ImprovementCandidate can only be `CANDIDATE`, and one naming
+a protected control of `evolution.py` as affected is refused. The runtime role cannot write `agent_roles` or
+`harness_contracts`; no database object goes from a candidate to them, to a policy or to a skill.
+
+Limits: an organization-scoped candidate is still listed only in its project; lists show the newest 100; observations
+and candidates are written through the API only; "false" and "missed" are as good as the person who observed them.

@@ -282,7 +282,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0048_hygiene_reverification.sql",
       "0049_command_proposals.sql",
       "0050_multimodal_intake.sql",
-      "0051_artifact_review.sql"
+      "0051_artifact_review.sql",
+      "0053_skill_learning.sql"
     ]);
   });
 });
