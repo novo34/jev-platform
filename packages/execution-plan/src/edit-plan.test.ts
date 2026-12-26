@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_EDIT_FILE_BYTES, MAX_EDITS, parseEditPlan, type EditPolicy } from "./edit-plan.js";
+import { access } from "node:fs/promises";
+import { checkPath, MAX_EDIT_FILE_BYTES, MAX_EDITS, parseEditPlan, SELF_PROTECTED, type EditPlanError, type EditPolicy } from "./edit-plan.js";
 
 const policy: EditPolicy = { authorizedResources: ["src", "docs/a.md", ".github", "package.json", "node_modules"], riskClass: "R1" };
 const response = (...edits: unknown[]) => JSON.stringify({ version: 1, edits });
@@ -75,3 +76,42 @@ describe("parseEditPlan", () => {
     }
   });
 });
+
+describe("JEV's own repositories (PLT-038)", () => {
+  const verdict = (path: string, resources: string[], selfRepository = true) => {
+    try {
+      checkPath(path, resources, selfRepository);
+      return "accepted";
+    } catch (error) {
+      return (error as EditPlanError).code;
+    }
+  };
+  it.each([
+    ["packages/db/security/provision-runtime-role.sql", "packages", "packages/db/security"],
+    ["packages/db/migrations/0099_x.sql", "packages/db", "packages/db/migrations/0099_x.sql"],
+    ["apps/api/src/run-credentials.ts", "apps", "apps/api/src/run-credentials.ts"],
+    ["apps/worker/src/verifier-job.ts", "apps/worker/src", "apps/worker/src/verifier-job.ts"],
+    ["packages/control/src/github-operations.ts", "packages/control", "packages/control/src/github-operations.ts"],
+    ["packages/control/src/github-app.ts", "packages/control/src", "packages/control/src/github-app.ts"],
+    ["packages/execution-plan/src/resources.ts", "packages/execution-plan/src", "packages/execution-plan/src/resources.ts"],
+    ["packages/auth/src/service.ts", "packages", "packages/auth/src/service.ts"],
+    ["apps/worker/src/staging-runner.ts", "apps/worker/src", "apps/worker/src/staging-runner.ts"],
+    ["packages/work-orders/src/service.ts", "packages", "packages/work-orders/src"]
+  ])("edits %s only when it is authorized by name", (path, parent, named) => {
+    expect(verdict(path, [parent])).toBe("protected_path");
+    expect(verdict(path, [parent, named])).toBe("accepted");
+    expect(verdict(path, [parent], false)).toBe("accepted");
+  });
+  it("lists only files that exist, so a renamed gate is noticed", async () => {
+    const root = new URL("../../../", import.meta.url);
+    // `policies` belongs to the other own repository.
+    for (const entry of SELF_PROTECTED.filter((item) => item !== "policies")) await expect(access(new URL(entry, root)), entry).resolves.toBeUndefined();
+  });
+  it("leaves the rest under the usual rule, keeps workflows closed and accepts R4 only here", () => {
+    expect(verdict("apps/web/src/main.tsx", ["apps"])).toBe("accepted");
+    expect(verdict(".github/workflows/ci.yml", [".github/workflows/ci.yml"])).toBe("protected_path");
+    const edit = JSON.stringify({ version: 1, edits: [{ op: "create", path: "src/a.ts", content: "x" }] });
+    expect(parseEditPlan(edit, { authorizedResources: ["src"], riskClass: "R4", selfRepository: true }).edits).toHaveLength(1);
+  });
+});
+

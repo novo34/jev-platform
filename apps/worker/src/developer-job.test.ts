@@ -181,7 +181,7 @@ function asRunner(inner: ReturnType<typeof createDeveloperRunHandler>): typeof i
 }
 
 async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object;
-  /** A second step `b` after `a`. */ twoSteps?: boolean; /** Visual order type. */ workType?: string; targetArea?: string; /** Earlier tasks keep their files. */ keep?: boolean; repositoryId?: string } = {}) {
+  /** A second step `b` after `a`. */ twoSteps?: boolean; /** Visual order type. */ workType?: string; targetArea?: string; /** Earlier tasks keep their files. */ keep?: boolean; repositoryId?: string; signals?: string[] } = {}) {
   if (!options.keep) await releaseEarlierTasks();
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
@@ -189,7 +189,7 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
     projectId: project, objective: `objective ${randomUUID()}`,
     ...(options.workType ? { workType: options.workType, constraints: [{ targetArea: options.targetArea }] } : {}),
     intent: { goal: "g", requested_change: "fix sum", in_scope: [], out_of_scope: [], observed_context: [], assumptions: [],
-      open_questions: [], ambiguity_score: 0.1, change_radius: "LOCAL", risk_signals: [], documentation_depth: "L0",
+      open_questions: [], ambiguity_score: 0.1, change_radius: "LOCAL", risk_signals: options.signals ?? [], documentation_depth: "L0",
       clarification_required: false, evidence_needed: [] }
   });
   const taskId = (await admin.query("SELECT jev_create_task($1,$2,$3,'Fix sum @everyone','R1','[]'::jsonb) AS id",
@@ -531,6 +531,44 @@ describe("developer run", () => {
     const row = await one("SELECT status, metadata FROM task_runs WHERE handoff_id=$1", [s.handoffId]);
     expect(row).toMatchObject({ status: "FAILED", metadata: { error: code, actions: 0 } });
     expect([prompts.length, githubCalls.length, docker.calls.length]).toEqual([0, 0, 0]);
+  });
+
+  const selfRepository = async () => (await one(`INSERT INTO repositories(id,project_id,full_name,role,default_branch)
+    VALUES($1,$2,'NOVO34/JEV-Platform','other','main') ON CONFLICT (project_id,full_name) DO UPDATE SET role='other' RETURNING id`,
+    [randomUUID(), project])).id as string;
+
+  it.each([
+    ["a declared R2", { risk: "R2" }],
+    ["a schema signal", { signals: ["database_schema_change"] }],
+    ["an authorization signal", { signals: ["auth_or_authorization_change"] }],
+    ["a production signal", { signals: ["production_deploy"] }]
+  ])("still refuses %s on JEV's own repository with self development on (PLT-038)", async (_name, request) => {
+    const { taskId, handoffId } = await scenario({ ...request, repositoryId: await selfRepository() });
+    const on = new ExecutionPlanService(runtime, { selfDevelopment: true });
+    await expect(new DeveloperRunService(runtime, on).enqueue(actor, project, handoffId))
+      .rejects.toMatchObject({ code: "RISK_NOT_ALLOWED" });
+    await admin.query("SELECT jev_transition_task($1,'VERIFYING','USER',$2,'test','{}'::jsonb)", [taskId, userId]);
+    await expect(on.loadVerifiableTask(project, taskId)).rejects.toMatchObject({ code: "RISK_NOT_ALLOWED" });
+  });
+
+  it("runs on JEV's own repository only with self development on (PLT-038)", async () => {
+    const own = await selfRepository();
+    const { taskId, handoffId } = await scenario({ repositoryId: own });
+    expect(await one("SELECT risk, requested_risk FROM tasks WHERE id=$1", [taskId])).toEqual({ risk: "R4", requested_risk: "R1" });
+    await expect(runs.enqueue(actor, project, handoffId)).rejects.toMatchObject({ code: "SELF_DEVELOPMENT_DISABLED" });
+    const on = new DeveloperRunService(runtime, new ExecutionPlanService(runtime, { selfDevelopment: true }));
+    await on.enqueue(actor, project, handoffId);
+    // A runner without the flag refuses the queued run before spending.
+    await handler()(await claim(handoffId), { signal: new AbortController().signal });
+    expect(await one("SELECT status, metadata ->> 'error' AS error FROM task_runs WHERE handoff_id=$1", [handoffId]))
+      .toEqual({ status: "FAILED", error: "SELF_DEVELOPMENT_DISABLED" });
+    expect([prompts.length, githubCalls.length, docker.calls.length]).toEqual([0, 0, 0]);
+    expect((await new ExecutionPlanService(runner, { selfDevelopment: true }).loadRunnableHandoff(handoffId)))
+      .toMatchObject({ risk: "R4", selfRepository: true });
+    // The verifier judges the same request.
+    await admin.query("SELECT jev_transition_task($1,'VERIFYING','USER',$2,'test','{}'::jsonb)", [taskId, userId]);
+    expect(await new ExecutionPlanService(runner, { selfDevelopment: true }).loadVerifiableTask(project, taskId))
+      .toMatchObject({ risk: "R4" });
   });
 
   it("refuses to queue R2 work and does not use up the handoff", async () => {

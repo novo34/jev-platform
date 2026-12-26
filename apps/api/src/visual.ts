@@ -7,7 +7,7 @@ import {
 } from "@jev/control";
 import {
   EditPlanError, ExecutionPlanService, ExecutionPlanServiceError, SECRET_PATTERN, checkPath, lastPublishedCommit,
-  stepStates, succeededSteps
+  stepStates, succeededSteps, type ExecutionPlanServiceOptions
 } from "@jev/execution-plan";
 import {
   CachePolicy, IMAGE_FORMATS, IMAGE_SIZES, ModelGateway, ModelGatewayError, PricingCatalog, ProviderCredentialStore,
@@ -116,8 +116,8 @@ function answer(reply: FastifyReply, error: unknown) {
 }
 
 export function registerVisualRoutes(app: FastifyInstance, pool: Pool, options: VisualRoutesOptions = {},
-  control?: Pick<ControlService, "execute">): void {
-  const plan = new ExecutionPlanService(pool);
+  control?: Pick<ControlService, "execute">, planOptions?: ExecutionPlanServiceOptions): void {
+  const plan = new ExecutionPlanService(pool, planOptions);
   // One per app: the gateway's circuit breaker lives in memory.
   let images: ReturnType<typeof resolveImageGateway> | undefined;
   let generating = 0;
@@ -284,7 +284,7 @@ export function registerVisualRoutes(app: FastifyInstance, pool: Pool, options: 
         // The same gate as a developer run: task RUNNING, current plan, granted capability, low risk.
         const run = await plan.loadRunnableHandoff(handoffId);
         if (run.projectId !== projectId || run.taskId !== asset.task_id) throw new IntakeError(404, "NOT_FOUND");
-        checkPath(path, run.handoff.authorized_resources ?? []);
+        checkPath(path, run.handoff.authorized_resources ?? [], run.selfRepository);
         if (!matchesImagePath(path, asset.mime_type)) throw new IntakeError(409, "ASSET_PATH_TYPE_MISMATCH");
         if ((await pool.query("SELECT 1 FROM task_runs WHERE task_id = $1 AND finished_at IS NULL", [run.taskId])).rowCount) {
           throw new IntakeError(409, "RUN_EXISTS");

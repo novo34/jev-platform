@@ -40,7 +40,7 @@ if (githubVariables.some((name) => process.env[name] !== undefined)) {
     try { verificationKeys = JSON.parse(process.env.JEV_GITHUB_VERIFICATION_KEYS); }
     catch { throw new Error("GITHUB_VERIFICATION_CONFIGURATION_INVALID"); }
   }
-  githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys);
+  githubOperations = new GitHubOperations(pool, github, mergePolicy, verificationKeys, process.env.JEV_SELF_DEVELOPMENT === "1");
 }
 const app = buildApi({
   channels: await channelOptions(process.env),
@@ -48,6 +48,7 @@ const app = buildApi({
   pool, providerEncryptionKey: encryptionKey, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
   verifierRunner: process.env.JEV_VERIFIER_RUNNER === "1",
   agentChaining: process.env.JEV_AGENT_CHAINING === "1",
+  selfDevelopment: process.env.JEV_SELF_DEVELOPMENT === "1",
   stagingDeployer: process.env.JEV_STAGING_DEPLOYER === "1", passwordRecovery: resendPasswordRecovery(process.env),
   // Without a GitHub App the context is built from product records only.
   executionPlan: githubOperations && { contextSources: [repositoryContextSource(pool, githubOperations)] }
