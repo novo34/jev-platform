@@ -2,6 +2,7 @@ import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { api, ApiError } from "./api.js";
 import { Costs } from "./Costs.js";
+import { Documents } from "./Documents.js";
 import { Quality } from "./Quality.js";
 import { Dashboard } from "./Dashboard.js";
 import { Project } from "./Project.js";
@@ -361,7 +362,7 @@ function Shell({
   }, []);
   const settings = hash === "#ajustes";
   // Costes and Calidad may arrive with the project already chosen: #costes/<id>.
-  const [, view, chosen] = /^#(costes|calidad|proyecto)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
+  const [, view, chosen] = /^#(costes|calidad|proyecto|documentos)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
   const costs = view === "costes";
   const quality = view === "calidad";
   const project = view === "proyecto" ? chosen : undefined;
@@ -389,6 +390,7 @@ function Shell({
         {settings ? <Settings session={session} />
           : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
           : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
+          : view === "documentos" && chosen ? <Documents key={chosen} projectId={chosen} onExpired={onExpired} />
           : project ? <Project key={project} projectId={project} onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}

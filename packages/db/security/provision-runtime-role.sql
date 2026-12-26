@@ -148,6 +148,15 @@ BEGIN
   END IF;
 END;
 $jev_intake_revoke$;
+-- PLT-043 (migration 0051): artifact reviews and documentation impacts, INSERT only (below).
+DO $jev_artifact_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.artifact_revisions') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.artifact_revisions, public.artifact_comments, public.artifact_decisions,
+      public.documentation_impacts, public.documentation_impact_resolutions FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_artifact_revoke$;
 -- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
 REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
@@ -336,6 +345,15 @@ BEGIN
   END IF;
 END;
 $jev_intake_grant$;
+-- PLT-043: append-only for the runtime (SELECT comes from the schema-wide grant).
+DO $jev_artifact_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.artifact_revisions') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.artifact_revisions, public.artifact_comments, public.artifact_decisions,
+      public.documentation_impacts, public.documentation_impact_resolutions TO jev_runtime;
+  END IF;
+END;
+$jev_artifact_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;

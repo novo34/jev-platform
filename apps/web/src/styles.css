@@ -502,3 +502,20 @@ button[aria-pressed="true"] {
 /* PLT-025 */
 .attachment { min-width: 0; overflow-wrap: anywhere; }
 .attachment img { display: block; max-width: 100%; max-height: 12rem; }
+
+/* PLT-043: artifact titles and list values wrap on narrow screens. */
+.rows h3 button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.rows h3,
+.rows dd,
+.rows p,
+blockquote {
+  overflow-wrap: anywhere;
+}
+
+blockquote {
+  margin: 0;
+}

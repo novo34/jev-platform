@@ -564,6 +564,35 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     expect(merges()).toHaveLength(1);
   });
 
+  const recordCriticalImpact = () => pool.query(
+    `INSERT INTO documentation_impacts (organization_id, project_id, task_id, severity, document, created_by)
+     VALUES ($1,$2,$3,'CRITICAL',$4::jsonb,$5)`, [organizationId, projectId, taskId, JSON.stringify({ change_id: taskId,
+      affected_artifacts: ["SPEC"], required_updates: ["SPEC"], optional_updates: [], no_change_rationale: [], trace_links: [],
+      drift_findings: [] }), userId]);
+
+  it("sends no merge while a critical documentation impact is unresolved", async () => {
+    await approve(); await recordCriticalImpact();
+    const payload = { taskId, number: 9, approvedSha: headSha };
+    const refusal = { code: "CONFLICT", message: "DOCUMENTATION_IMPACT_UNRESOLVED" };
+    await expect(execute("GITHUB_MERGE_PR", payload)).rejects.toMatchObject(refusal);
+    expect([merges().length, await mergeRows()]).toEqual([0, []]);
+    // Recorded after the reservation: the check under the project lock still stops it.
+    await pool.query("ALTER TABLE github_operations DISABLE TRIGGER trg_guard_documentation_impact_merge");
+    try {
+      await expect(execute("GITHUB_MERGE_PR", payload)).rejects.toMatchObject(refusal);
+    } finally {
+      await pool.query("ALTER TABLE github_operations ENABLE TRIGGER trg_guard_documentation_impact_merge");
+    }
+    expect([merges().length, (await mergeRows()).map((row) => row.status), await taskStatus()]).toEqual([0, ["FAILED"], "APPROVED"]);
+  });
+
+  it("still records a merge that already happened when an impact arrives later", async () => {
+    const repeat = await unknownMerge(); prMerged = true;
+    await recordCriticalImpact();
+    await expect(repeat()).resolves.toMatchObject({ data: { merged: true } });
+    expect(await taskStatus()).toBe("DONE");
+  });
+
   async function unknownMerge() {
     await approve(); mergeTimeout = true;
     const commandId = randomUUID(), payload = { taskId, number: 9, approvedSha: headSha };

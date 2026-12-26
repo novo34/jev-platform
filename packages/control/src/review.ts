@@ -66,6 +66,16 @@ export interface ReviewState {
   pullRequest: { number: number; url: string } | null;
   /** A merge was sent (or reserved) and its outcome is not recorded yet. */
   mergeUnconfirmed: boolean;
+  /** PLT-043: a critical documentation impact of the task is still unresolved. */
+  documentationBlocked: boolean;
+}
+
+/** PLT-043. Without any recorded impact nothing blocks: the task is "not evaluated", not "without impact". */
+export async function documentationBlocked(db: Queryable, taskId: string): Promise<boolean> {
+  return (await db.query(
+    `SELECT 1 FROM documentation_impacts i WHERE i.task_id = $1 AND i.severity = 'CRITICAL'
+        AND NOT EXISTS (SELECT 1 FROM documentation_impact_resolutions r WHERE r.impact_id = i.id) LIMIT 1`,
+    [taskId])).rows.length > 0;
 }
 
 export async function readReviewState(db: Queryable, projectId: string, taskId: string): Promise<ReviewState | null> {
@@ -115,6 +125,7 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
       revision: d.revision, createdAt: d.created_at, environment: d.name, newerRevision: d.newer_revision } : null,
     commitSha: head,
     mergeUnconfirmed: unconfirmed,
+    documentationBlocked: await documentationBlocked(db, taskId),
     pullRequest: task.full_name && Number.isSafeInteger(number) && number > 0
       ? { number, url: `https://github.com/${task.full_name}/pull/${number}` } : null
   };
@@ -138,6 +149,7 @@ export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHA
     if (!state.commitSha) reasons.push("REVISION_NOT_INTEGRATED");
   }
   if (!state.pullRequest) reasons.push("NO_PULL_REQUEST");
+  if (state.documentationBlocked) reasons.push("DOCUMENTATION_IMPACT_UNRESOLVED");
   return reasons;
 }
 

@@ -324,7 +324,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 64,
+  assert(expected.size === 76,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -358,7 +358,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment", "jev_immutable_artifact_record", "jev_guard_documentation_impact"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -613,7 +613,19 @@ async function validateCheckConstraintSurface(pool) {
     "decision_records:decision_records_status_check",
     "decision_records:decision_records_text_check",
     "decision_records:decision_records_lists_check",
-    "decision_records:decision_records_supersedes_check"
+    "decision_records:decision_records_supersedes_check",
+    // PLT-043 migration 0051 (artifact reviews and documentation impacts).
+    "artifact_revisions:artifact_revisions_kind_check",
+    "artifact_revisions:artifact_revisions_text_check",
+    "artifact_revisions:artifact_revisions_sha_check",
+    "artifact_comments:artifact_comments_ref_check",
+    "artifact_comments:artifact_comments_text_check",
+    "artifact_decisions:artifact_decisions_ref_check",
+    "artifact_decisions:artifact_decisions_decision_check",
+    "artifact_decisions:artifact_decisions_reason_check",
+    "documentation_impacts:documentation_impacts_severity_check",
+    "documentation_impacts:documentation_impacts_document_check",
+    "documentation_impact_resolutions:documentation_impact_resolutions_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,
@@ -705,6 +717,16 @@ async function validateAuditPrivileges(pool) {
            pg_catalog.has_table_privilege('public.intake_attachments', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
              OR pg_catalog.has_any_column_privilege('public.intake_attachments', 'UPDATE') AS can_rewrite`)).rows[0];
   assert(attachments.can_append && !attachments.can_rewrite, "intake_attachments privileges drifted from append-only");
+  // PLT-043: reviews and impacts are appended, never rewritten; the runner gets nothing.
+  const artifacts = (await pool.query(`
+    SELECT bool_and(pg_catalog.has_table_privilege(t, 'INSERT')) AS can_append,
+           bool_or(pg_catalog.has_table_privilege(t, 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+             OR pg_catalog.has_any_column_privilege(t, 'UPDATE')) AS can_rewrite,
+           bool_or(EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'jev_runner')
+             AND pg_catalog.has_table_privilege('jev_runner', t, 'SELECT,INSERT,UPDATE,DELETE')) AS runner
+      FROM unnest(ARRAY['public.artifact_revisions', 'public.artifact_comments', 'public.artifact_decisions',
+        'public.documentation_impacts', 'public.documentation_impact_resolutions']) AS t`)).rows[0];
+  assert(artifacts.can_append && !artifacts.can_rewrite && !artifacts.runner, "artifact review privileges drifted");
 }
 
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */

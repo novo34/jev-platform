@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { asUuid, createHealthStatus, LOG_OPTIONS } from "@jev/shared";
 import { registerMetricsRoutes } from "./metrics.js";
 import { registerAuthRoutes } from "./auth.js";
+import { registerArtifactRoutes } from "./artifacts.js";
 import { registerAuditRoutes } from "./audit.js";
 import { registerPasswordRecovery, type PasswordRecoveryOptions } from "./password-recovery.js";
 import { registerCommandRoutes } from "./commands.js";
@@ -137,6 +138,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerCostRoutes(app, options.pool);
     registerProjectOverviewRoutes(app, options.pool);
     registerRequirementGraphRoutes(app, options.pool);
+    registerArtifactRoutes(app, options.pool);
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
