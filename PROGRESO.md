@@ -48,6 +48,22 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-022, Quality Center (rama `feat/plt-022-calidad`, sobre PLT-044 `4e543ba`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones, dependencias ni permisos nuevos.
+- Hecho: pantalla «Calidad» (matriz, filtros con recuento, detalle por tarea, paginación) y parámetro `state` en
+  `requirement-trace`. Sin tabla ni escritura nueva. Contrato en
+  [docs/REQUIREMENT_GRAPH.md](docs/REQUIREMENT_GRAPH.md#quality-center-plt-022).
+- Límites: cobertura por criterio siempre sin demostrar; sin ficheros, defectos ni tipo de prueba unitaria o de
+  integración; filtrar evalúa todo el proyecto en cada petición (máximo 5000 filas por consulta).
+- Evidencia local (PostgreSQL 18 desechable): api 167 (sin paralelismo de ficheros), navegador 15, build,
+  typecheck, `check-secrets`, `check-progress` y `git diff --check`.
+- No comprobado: PostgreSQL 16, datos reales, despliegue, lector de pantalla, rendimiento cerca del límite.
+  Sin CI, Greptile ni revisión independiente.
+- Reanudación: integrar PLT-044, revisión independiente y PR con CI y Greptile sobre su SHA.
+
+### Sesión anterior
+
 PLT-034, copia, recuperación y rollback (rama `feat/plt-034-recuperacion`, sobre
 `main`), 2026-12-26.
 

@@ -121,16 +121,34 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
   return graph;
 }
 
+const FILTERS = ["VERIFIED", "UNVERIFIED", "MISSING", "FAILED"] as const;
 const ORDER: State[] = ["FAILED", "MISSING", "UNVERIFIED", "VERIFIED", "PRESENT"];
 const worst = (states: State[]): State => ORDER.find((state) => states.includes(state)) ?? "MISSING";
 
-/** Which links of Goal -> ... -> Release each requirement has, and in what state. */
-function trace(graph: Graph, requirementId: string) {
-  const edges = (relation: string) => graph.edges.filter((edge) => edge.relation === relation);
-  const sources = (relation: string, to: string[], type: NodeType) => [...new Set(edges(relation)
-    .filter((edge) => to.includes(edge.to) && graph.nodes.get(edge.from)!.type === type).map((edge) => edge.from))];
-  const prd = edges("REFINES").filter((edge) => edge.from === requirementId).map((edge) => edge.to);
-  const goal = [...new Set(edges("REFINES").filter((edge) => prd.includes(edge.from)).map((edge) => edge.to))];
+/**
+ * Which links of Goal -> ... -> Release each requirement has, and in what state. The graph is indexed
+ * once: a state filter traces every requirement of the project.
+ */
+function tracer(graph: Graph) {
+  const into = new Map<string, string[]>();
+  const out = new Map<string, string[]>();
+  const derivedNodes = new Map<string, Node[]>();
+  const push = <T>(map: Map<string, T[]>, key: string, value: T) => {
+    const list = map.get(key);
+    if (list) list.push(value); else map.set(key, [value]);
+  };
+  for (const { from, to, relation } of graph.edges) {
+    push(into, `${relation}:${to}`, from);
+    push(out, `${relation}:${from}`, to);
+  }
+  for (const node of graph.nodes.values()) if (node.taskId) push(derivedNodes, `${node.type}:${node.taskId}`, node);
+
+  return (requirementId: string) => {
+  const sources = (relation: string, to: string[], type: NodeType) => [...new Set(to
+    .flatMap((id) => into.get(`${relation}:${id}`) ?? []).filter((id) => graph.nodes.get(id)!.type === type))];
+  const refined = (from: string[]) => [...new Set(from.flatMap((id) => out.get(`REFINES:${id}`) ?? []))];
+  const prd = refined([requirementId]);
+  const goal = refined(prd);
   const adr = sources("DECIDES", [requirementId], "ADR");
   const roadmap = sources("PLANS", [requirementId, ...adr], "ROADMAP_PHASE");
   const task = sources("IMPLEMENTS", [requirementId], "TASK");
@@ -139,7 +157,7 @@ function trace(graph: Graph, requirementId: string) {
   // Worst over the implementing tasks: one task without the link leaves the requirement without it.
   const derived = (type: NodeType) => {
     const perTask = task.map((taskId) => {
-      const found = [...graph.nodes.values()].filter((node) => node.type === type && node.taskId === taskId);
+      const found = derivedNodes.get(`${type}:${taskId}`) ?? [];
       const states = found.map((node) => node.state);
       // One confirmed commit is enough for CODE; every test must pass for TEST.
       return { found, state: type === "CODE" && states.includes("PRESENT") ? "PRESENT" as State : worst(states) };
@@ -154,10 +172,14 @@ function trace(graph: Graph, requirementId: string) {
   };
   return {
     links,
+    // What the matrix filters by. Documents and a release not made yet do not count against it.
+    state: links.release.status === "FAILED" ? "FAILED" as State
+      : worst([links.task.status, links.code.status, links.test.status, links.evidence.status]),
     missing: Object.entries(links).filter(([, entry]) => entry.status === "MISSING").map(([name]) => name),
     verification: worst([links.test.status, links.evidence.status]),
     // Nothing canonical says which test covers which acceptance criterion or requirement.
     criterionCoverage: "MISSING" as const
+  };
   };
 }
 
@@ -286,17 +308,33 @@ export function registerRequirementGraphRoutes(app: FastifyInstance, pool: Pool)
     });
 
   route("GET", "/requirement-trace", "project:read",
-    { querystring: object([], { limit, after: text(1000) }) },
+    { querystring: object([], { limit, after: text(1000), state: { enum: ["ALL", ...FILTERS] } }) },
     async (_actor, { params, query }) => read(pool, async (db) => {
-      const page = (await db.query(
-        `SELECT id, requirement_key AS key, title FROM requirements
-          WHERE project_id = $1 AND ($2::text IS NULL OR requirement_key > $2) ORDER BY requirement_key LIMIT $3`,
-        [params.projectId, query.after ?? null, query.limit + 1])).rows;
-      const shown = page.slice(0, query.limit);
-      const graph = await loadGraph(db, params.projectId, shown.map((row) => row.id));
+      // With `state` the whole project is traced, so the filter and the counts never depend on the page.
+      const whole = query.state !== undefined;
+      const sql = `SELECT id, requirement_key AS key, title, ($2::text IS NULL OR requirement_key > $2) AS after
+          FROM requirements WHERE project_id = $1`;
+      const values = [params.projectId, query.after ?? null];
+      const found = whole
+        ? await rows(db, `${sql} ORDER BY requirement_key`, values)
+        : (await db.query(`${sql} AND ($2::text IS NULL OR requirement_key > $2) ORDER BY requirement_key LIMIT $3`,
+          [...values, query.limit + 1])).rows;
+      const graph = await loadGraph(db, params.projectId, whole ? null : found.slice(0, query.limit).map((row) => row.id));
+      const trace = tracer(graph);
+      const traced = (whole ? found : found.slice(0, query.limit))
+        .map(({ after, ...row }) => ({ after, entry: { ...row, ...trace(row.id) } }));
+      const matching = whole
+        ? traced.filter(({ after, entry }) => after && (query.state === "ALL" || entry.state === query.state))
+        : traced;
+      const requirements = matching.slice(0, query.limit).map(({ entry }) => entry);
+      const more = whole ? matching.length > query.limit : found.length > query.limit;
+      const linked = new Set(requirements.flatMap((entry) => Object.values(entry.links as Record<string, { nodeIds: string[] }>).flatMap((link) => link.nodeIds)));
       return {
-        requirements: shown.map((row) => ({ ...row, ...trace(graph, row.id) })),
-        nextCursor: page.length > query.limit ? shown.at(-1)!.key as string : null
+        requirements,
+        nodes: [...linked].map((id) => graph.nodes.get(id)!),
+        nextCursor: more ? requirements.at(-1)!.key as string : null,
+        ...(whole ? { counts: Object.fromEntries([["total", traced.length],
+          ...FILTERS.map((state) => [state, traced.filter(({ entry }) => entry.state === state).length])]) } : {})
       };
     }));
 

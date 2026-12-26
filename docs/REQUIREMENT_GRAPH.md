@@ -1,7 +1,7 @@
 # Grafo de requisitos y registro de decisiones (PLT-044)
 
 API de lectura y escritura sobre los contratos `requirement-graph` y `decision-record` de Foundation.
-La pantalla del Quality Center es PLT-022.
+La pantalla del Quality Center (PLT-022) está descrita al final.
 
 ## Qué se guarda y qué se deriva
 
@@ -32,6 +32,20 @@ Lectura con `project:read`, salvo CLIENT (403, como en los demás paneles intern
 - `GET /decisions?current=&scope=&limit=&before=`: por defecto las vigentes (`APPROVED` o `LOCKED` sin sustituta).
 - `POST /decisions`: solo añade. `supersedes` admite una decisión del mismo proyecto y ámbito, una sola vez.
   Una vigente solo la sustituye otra vigente. Bloquear (`LOCKED`) o reabrir una bloqueada exige `project:admin`.
+
+## Quality Center (PLT-022)
+
+Pantalla `#calidad`, solo lectura sobre `GET /requirement-trace`; no guarda nada propio. La «ingesta» son los
+registros canónicos de la tabla anterior. Acceso como en Costes (CLIENT, 403).
+
+- `state=ALL|VERIFIED|UNVERIFIED|MISSING|FAILED` evalúa todo el proyecto, filtra antes de paginar y devuelve
+  `counts` del proyecto entero. Con más de 5000 filas en una consulta responde 422 `GRAPH_TOO_LARGE`.
+  Sin `state` se evalúa solo la página, como antes.
+- `state` de un requisito: lo peor de `task`, `code`, `test` y `evidence`, y `FAILED` si falló la entrega.
+  Los documentos ausentes y una entrega no hecha no cuentan.
+- `nodes` trae los nodos que citan los eslabones de la página.
+- Los campos de `requirement-quality` sin fuente canónica (ficheros, separación unitaria/integración, defectos
+  abiertos) no se muestran.
 
 ## Límites de la traza
 

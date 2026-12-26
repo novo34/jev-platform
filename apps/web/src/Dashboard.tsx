@@ -79,7 +79,7 @@ const BUDGET: Record<string, string> = {
 };
 const tone = (state: string) =>
   ["CRITICAL", "BLOCKED", "FAILED", "EXCEEDED", "BLOCKED_CURRENCY", "NO_POLICY"].includes(state) ? "badge bad"
-    : ["WARNING", "CHANGES_REQUESTED", "AWAITING_HUMAN"].includes(state) ? "badge warn"
+    : ["WARNING", "CHANGES_REQUESTED", "AWAITING_HUMAN", "MISSING", "UNVERIFIED"].includes(state) ? "badge warn"
       : ["OK", "READY", "VERIFIED", "APPROVED"].includes(state) ? "badge ok" : "badge";
 
 export const Badge = ({ state, labels = STATUS }: { state: string; labels?: Record<string, string> }) =>
