@@ -86,6 +86,7 @@ async function pageWithSession(controlResponse) {
         return route.fulfill({ status: 204, headers: { "Set-Cookie": `__Host-jev_session=; ${attributes}; Max-Age=0` } });
       }
       if (url.pathname === "/api/providers") return route.fulfill({ json: { providers: [] } });
+      if (url.pathname === "/api/channels") return route.fulfill({ json: { enabled: [], projects: [], links: [] } });
       if (url.pathname === "/api/dashboard") return route.fulfill({ json: emptyDashboard });
       if (url.pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
       if (url.pathname === "/api/control/commands") {
@@ -695,6 +696,7 @@ test("browser manages a provider credential at 375 px without showing it again",
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/channels") return route.fulfill({ json: { enabled: [], projects: [], links: [] } });
     if (pathname === "/api/providers") return route.fulfill({ json: { providers: configured
       ? [{ provider: "openai", configured: true, lastFour: "WXYZ", updatedAt: "2026-01-02T03:04:05.000Z" }] : [] } });
     calls.push([request.method(), pathname]);
@@ -1329,6 +1331,50 @@ test("browser compares a visual task with staging, pays for an image only on con
     await finish.waitFor({ state: "detached" });
     assert.deepEqual(posts.at(-1)[1], { handoffId, path: "public/hero.png", complete: true });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser links and unlinks a messaging channel from settings, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", linkId = "22222222-2222-4222-8222-222222222222";
+  const name = "Proyecto-con-un-nombre-muy-largo-sin-espacios-para-una-pantalla-de-móvil";
+  const sent = [], errors = [];
+  let linked = false;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => dialog.accept());
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/providers") return route.fulfill({ json: { providers: [] } });
+    if (pathname === "/api/channels") return route.fulfill({ json: { enabled: ["TELEGRAM", "WHATSAPP"],
+      projects: [{ id: projectId, name }], links: linked
+        ? [{ id: linkId, channel: "TELEGRAM", endsWith: "4001", projectName: name, createdAt: "2026-01-02T03:04:05.000Z" }] : [] } });
+    sent.push([request.method(), pathname, request.postDataJSON()]);
+    if (pathname === "/api/channels/link-codes") return route.fulfill({ status: 201,
+      json: { code: "ABCDEFGH23", expiresAt: "2026-01-02T03:14:05.000Z" } });
+    if (pathname === `/api/channels/links/${linkId}`) { linked = false; return route.fulfill({ status: 204 }); }
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(origin + "/#ajustes");
+    const section = page.getByRole("region", { name: "Telegram y WhatsApp" });
+    await section.getByText("No tienes ninguna cuenta vinculada.").waitFor();
+    await section.getByLabel("Proyecto por defecto").selectOption(projectId);
+    await section.getByRole("button", { name: "Generar código de vínculo" }).press("Enter");
+    await section.getByRole("status").getByText("vincular ABCDEFGH23").waitFor();
+    assert.equal(await narrow(), true);
+    linked = true;
+    await section.getByRole("button", { name: "Actualizar lista" }).press("Enter");
+    await section.getByRole("button", { name: "Desvincular Telegram" }).press("Enter");
+    await section.getByText("No tienes ninguna cuenta vinculada.").waitFor();
+    assert.equal(await narrow(), true);
+    assert.deepEqual(sent, [
+      ["POST", "/api/channels/link-codes", { channel: "TELEGRAM", projectId }],
+      ["DELETE", `/api/channels/links/${linkId}`, null]
+    ]);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
