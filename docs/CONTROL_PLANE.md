@@ -61,6 +61,27 @@ Errors use one stable envelope:
 
 Canonical error codes are `INVALID_COMMAND`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT` and `INTERNAL_ERROR`.
 
+## Command Center (PLT-024)
+
+`POST /commands/interpret` turns a sentence into an explicit action or a question; `POST /commands/execute`
+runs the stored proposal. CLIENT is refused; 30 requests per user and minute.
+
+- Run from here: list, status and report (no confirmation); pause, resume, new order and monthly budget
+  (always confirmed), through `ControlService`, the budget writer of `PUT /projects/:projectId/budget` and, for a
+  new order, the work-order service of `POST /projects/:projectId/work-orders` (brief, ambiguity check and
+  contract: it needs the model and spends from the project budget).
+- Only linked to their screen: approve/reject/request changes, merge, send to staging, rollback, rework,
+  verification (`#revision/<task>`) and credentials or GitHub (`#ajustes`). Anything else is rejected.
+- A proposal lives 5 minutes, is used once, belongs to its user, session and organization, and needs its
+  fingerprint. Permission and the shown state (project status, budget policy) are checked again.
+- Status, list, report, pause, resume, budget, order and review verbs are read with fixed Spanish rules.
+  The rest uses `JEV_INTENT_MODEL` through the Model Gateway (same configuration as work orders), billed to
+  the intake task of the project named or selected, which needs a repository, a budget and `project:write`.
+  The model gets only the user's sentence; it names, the server resolves and decides.
+- Audit: `COMMAND_PROPOSED`, `COMMAND_CONFIRMED`, `COMMAND_REJECTED`, `COMMAND_EXECUTED`, with the proposal id
+  as command id and the correlation of each request. Text with a credential shape is refused unstored.
+- Deploy: apply migration `0049` and `provision-runtime-role.sql` before the code.
+
 ## Audit invariant
 
 A denied command produces a BLOCKED audit event. A failed authorized command produces FAILED. A successful command produces SUCCESS.

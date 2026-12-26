@@ -48,7 +48,7 @@ export interface WorkOrderRoutesOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-class IntentRouteConfigError extends Error {
+export class IntentRouteConfigError extends Error {
   constructor(public readonly code: string, message: string) {
     super(message);
   }
@@ -64,13 +64,20 @@ const BUDGET_MESSAGES: Partial<Record<ModelGatewayError["code"], string>> = {
 };
 
 function resolveGenerator(pool: Pool, options: WorkOrderRoutesOptions): IntentBriefGenerator {
+  return new IntentBriefGenerator(resolveIntentGateway(pool, options));
+}
+
+/** The configured gateway and targets, or a clear error before anything is created or spent. */
+export function resolveIntentGateway(
+  pool: Pool, options: WorkOrderRoutesOptions
+): { gateway: IntentModelGateway; targets: ProviderTarget[] } {
   const env = options.env ?? process.env;
   // Throws INTENT_MODEL_NOT_CONFIGURED (IntentGenerationError) without JEV_INTENT_MODEL.
   const targets = options.intentTargets?.length
     ? options.intentTargets
     : parseIntentModelTargets(env.JEV_INTENT_MODEL ?? "");
   if (options.intentGateway) {
-    return new IntentBriefGenerator({ gateway: options.intentGateway, targets });
+    return { gateway: options.intentGateway, targets };
   }
   let pricing: PricingCatalog;
   try {
@@ -104,7 +111,7 @@ function resolveGenerator(pool: Pool, options: WorkOrderRoutesOptions): IntentBr
     CachePolicy.fromEnv(env),
     tenantSecret
   );
-  return new IntentBriefGenerator({ gateway, targets });
+  return { gateway, targets };
 }
 
 const uuid = { type: "string", format: "uuid" } as const;
@@ -130,7 +137,7 @@ const WORK_ORDER_STATUS: Record<WorkOrderError["code"], number> = {
   INTENT_ALREADY_CLEAR: 409
 };
 
-function fail(reply: FastifyReply, error: unknown) {
+export function fail(reply: FastifyReply, error: unknown) {
   if (error instanceof AuthError) {
     const status = error.code === "UNAUTHENTICATED" || error.code === "INVALID_CREDENTIALS" ? 401 : 403;
     return reply.code(status).send({ error: error.code });

@@ -847,6 +847,66 @@ test("browser filters the quality matrix on the server, opens a requirement and 
   } finally { await context.close(); }
 });
 
+test("browser runs a command only after confirming what was shown, by keyboard, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const sent = [], errors = [];
+  let executeStatus = 200;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const proposal = { id: "33333333-3333-4333-8333-333333333333", fingerprint: "a".repeat(64), requiresConfirmation: true,
+    summary: "Poner en pausa el proyecto «Espacore-con-un-nombre-muy-largo-sin-espacios-para-móvil»." };
+  await context.route(origin + "/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (url.pathname === "/api/dashboard") return route.fulfill({ json: emptyDashboard });
+    if (url.pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    const body = route.request().postDataJSON();
+    sent.push([url.pathname, body]);
+    if (url.pathname === "/api/commands/interpret") {
+      if (body.text === "frase libre") return route.fulfill({ status: 503, json: { error: "INTENT_MODEL_NOT_CONFIGURED" } });
+      if (body.text === "aprueba login") return route.fulfill({ json: { status: "SCREEN", message: "Se hace en revisión.",
+        link: "#revision/44444444-4444-4444-8444-444444444444" } });
+      return route.fulfill({ json: { status: "PROPOSAL", proposal } });
+    }
+    if (executeStatus !== 200) return route.fulfill({ status: executeStatus, json: { error: "STATE_CHANGED" } });
+    return route.fulfill({ json: body.decision === "CANCEL" ? { status: "CANCELLED" }
+      : { status: "EXECUTED", message: "Espacore: En pausa.", link: "#proyecto/11111111-1111-4111-8111-111111111111" } });
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(origin);
+    const box = page.getByRole("region", { name: "Órdenes" });
+    const input = box.getByLabel("Orden en tus palabras");
+    const order = async (text) => { await input.fill(text); await input.press("Enter"); };
+    const confirm = box.getByRole("button", { name: "Confirmar" });
+
+    await order("pausa Espacore");
+    await box.getByText(proposal.summary).waitFor();
+    assert.equal(sent.length, 1, "nothing runs before confirming");
+    assert.equal(await narrow(), true);
+    await box.getByRole("button", { name: "Cancelar" }).press("Enter");
+    await box.getByText("Orden cancelada").waitFor();
+
+    await order("pausa Espacore");
+    await confirm.press("Enter");
+    await box.getByText("Espacore: En pausa.").waitFor();
+    assert.deepEqual(sent.at(-1), ["/api/commands/execute",
+      { proposalId: proposal.id, fingerprint: proposal.fingerprint, decision: "CONFIRM" }]);
+
+    executeStatus = 409;
+    await order("pausa Espacore");
+    await confirm.press("Enter");
+    await box.getByRole("alert").filter({ hasText: "Algo ha cambiado" }).waitFor();
+    await order("frase libre");
+    await box.getByRole("alert").filter({ hasText: "no se ha gastado nada" }).waitFor();
+    await order("aprueba login");
+    await box.getByRole("link", { name: "Abrir la pantalla" }).waitFor();
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await narrow(), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("browser manages two projects apart, drops late answers and keeps working when a source fails, at 375 px", async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   const page = await context.newPage();

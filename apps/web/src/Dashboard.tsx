@@ -1,5 +1,6 @@
 import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api.js";
+import { CommandBox } from "./CommandBox.js";
 
 // PLT-019. Renders the server read models (GET /dashboard, GET /notifications).
 // No business state is computed here: counts, order and states come from the API.
@@ -256,6 +257,7 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
       {loading && !data ? <p role="status">Cargando panel…</p> : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
       {data ? <>
+        <CommandBox projects={data.projects.items} onExpired={onExpired} onDone={() => void load()} />
         <ul className="summary" aria-label="Resumen">
           {([
             ["attention", "Avisos sin leer", unread, `Críticos: ${data.attention.critical}`],

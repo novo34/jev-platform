@@ -130,6 +130,16 @@ BEGIN
   END IF;
 END;
 $jev_graph_revoke$;
+-- PLT-024 command proposals: the runtime records them and marks them used; nothing else changes.
+DO $jev_command_proposals$
+BEGIN
+  IF pg_catalog.to_regclass('public.command_proposals') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.command_proposals FROM PUBLIC, jev_runtime;
+    REVOKE UPDATE (organization_id, user_id, session_id, project_id, action, params, fingerprint, expires_at)
+      ON TABLE public.command_proposals FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_command_proposals$;
 -- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
 REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
@@ -303,6 +313,14 @@ BEGIN
   END IF;
 END;
 $jev_graph_grant$;
+DO $jev_command_proposals_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.command_proposals') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.command_proposals TO jev_runtime;
+    GRANT UPDATE (consumed_at) ON TABLE public.command_proposals TO jev_runtime;
+  END IF;
+END;
+$jev_command_proposals_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;

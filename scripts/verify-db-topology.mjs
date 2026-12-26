@@ -105,6 +105,7 @@ async function validateRunnerBoundary(pool) {
       OR has_any_column_privilege('jev_runner','public.users','INSERT,UPDATE')
       OR has_table_privilege('jev_runner','public.provider_credentials','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.provider_credential_secrets','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.command_proposals','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -683,6 +684,16 @@ async function validateAuditPrivileges(pool) {
            pg_catalog.has_any_column_privilege('public.audit_events', 'UPDATE') AS can_rewrite
   `)).rows[0];
   assert(row.can_append && !row.can_rewrite, "audit_events privileges drifted from append-only");
+  // PLT-024: a proposal is inserted and marked used; what it says can never be rewritten.
+  const proposals = (await pool.query(`
+    SELECT pg_catalog.has_table_privilege('public.command_proposals', 'INSERT')
+             AND pg_catalog.has_column_privilege('public.command_proposals', 'consumed_at', 'UPDATE') AS can_use,
+           pg_catalog.has_table_privilege('public.command_proposals', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+             OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                  WHERE a.attrelid = 'public.command_proposals'::pg_catalog.regclass AND a.attnum > 0
+                    AND NOT a.attisdropped AND a.attname <> 'consumed_at'
+                    AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'UPDATE')) AS can_rewrite`)).rows[0];
+  assert(proposals.can_use && !proposals.can_rewrite, "command_proposals privileges drifted");
 }
 
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { AuthError, authorizeProject } from "@jev/auth";
-import { BUDGET_TIME_ZONE, BudgetStore } from "@jev/model-gateway";
+import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
+import { BUDGET_TIME_ZONE, BudgetStore, type BudgetLimits } from "@jev/model-gateway";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-017. Only an organization ADMIN sets limits. Spend is read by anyone with
@@ -9,6 +9,16 @@ import { requireAuthenticatedUser } from "./auth.js";
 const uuid = { type: "string", format: "uuid" } as const;
 const projectParams = { type: "object", required: ["projectId"], properties: { projectId: uuid } } as const;
 const limit = { type: ["number", "null"], minimum: 0, maximum: 99999999 } as const;
+
+/** The only way a limit is written from the API: organization ADMIN, project of the organization. */
+export async function setProjectBudget(
+  pool: Pool, budgets: BudgetStore, actor: AuthenticatedUser, projectId: string, limits: BudgetLimits
+) {
+  if (actor.role !== "ADMIN") throw new AuthError("FORBIDDEN");
+  // Refuses a project of another organization.
+  await authorizeProject(pool, actor, projectId, "project:admin");
+  return budgets.setPolicy(actor.organizationId, projectId, actor.id, limits);
+}
 
 export function registerBudgetRoutes(app: FastifyInstance, pool: Pool): void {
   const budgets = new BudgetStore(pool);
@@ -76,13 +86,13 @@ export function registerBudgetRoutes(app: FastifyInstance, pool: Pool): void {
       try {
         const actor = await requireAuthenticatedUser(pool, request);
         if (actor.role !== "ADMIN") return reply.code(403).send({ error: "FORBIDDEN" });
-        // Refuses a project of another organization.
-        await authorizeProject(pool, actor, request.params.projectId, "project:admin");
         const { monthlyLimitChf, dailyLimitChf, taskLimitChf, warningThresholdPct = 80 } = request.body;
         if (monthlyLimitChf === null && dailyLimitChf === null && taskLimitChf === null) {
+          // Same order as before: a foreign project answers 403, not 400.
+          await authorizeProject(pool, actor, request.params.projectId, "project:admin");
           return reply.code(400).send({ error: "INVALID_BUDGET", message: "at least one limit is required" });
         }
-        const policy = await budgets.setPolicy(actor.organizationId, request.params.projectId, actor.id,
+        const policy = await setProjectBudget(pool, budgets, actor, request.params.projectId,
           { monthlyLimitChf, dailyLimitChf, taskLimitChf, warningThresholdPct });
         return reply.send({ currency: "CHF", policy });
       } catch (error) {
