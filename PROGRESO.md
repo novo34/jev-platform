@@ -48,6 +48,26 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-049, observabilidad adaptativa y centro de control (rama `feat/plt-049-centro`, sobre PLT-046/047), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, tablas ni dependencias. Sin
+  commit ni PR.
+- Hecho: estado adaptativo por tarea (proyecto y revisión), higiene y aprendizaje en el proyecto, trazabilidad sin
+  requisitos como «sin datos», bloqueos adaptativos en el Centro de atención con las reglas que ya rechazan, y
+  avisos de canario en español con enlace. Detalle en
+  [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#adaptive-engineering-control-center-plt-049). El criterio 2 ya lo
+  cumplían las pantallas de PLT-045/046/047; se añade la prueba de que AUDITOR y DEVELOPER inspeccionan sin promover.
+- Validaciones (PostgreSQL 18 desechable): build, typecheck, api 248 (32 archivos), execution-plan 160 (4 omitidas),
+  navegador 25, `check-secrets` y `check-security-findings`.
+- No comprobado: db, work-orders, `verify-db-topology` (no cambian permisos ni migraciones), worker y resto de
+  paquetes, lector de pantalla, volumen grande, PostgreSQL 16, Docker, despliegue, CI, Greptile ni revisión
+  independiente. Ninguna llamada a modelos.
+- Riesgos: el canario usa el aviso de `0055` y deja de verse al marcarlo leído, por cada persona; el Centro de
+  atención evalúa en cada carga todas las tareas abiertas visibles (una consulta, sin paginar en la base).
+- Siguiente acción: revisar, commit y PR con CI y revisión sobre su SHA.
+
+### Sesión anterior
+
 PLT-046 y PLT-047, evaluación por repetición y canario supervisado (rama `feat/plt-046-evaluacion`, sobre PLT-026/027), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias; migración `0055`. Ninguna llamada a un modelo real.

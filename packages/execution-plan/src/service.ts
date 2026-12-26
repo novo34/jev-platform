@@ -195,6 +195,26 @@ const asObject = (value: unknown): Record<string, unknown> => {
 const pgCode = (error: unknown): string | undefined => (error as { code?: string } | null)?.code;
 
 /**
+ * Why a handoff built on `pack` is refused today, given the brief and contract in force. One rule for the
+ * service and for the read models that report the block (PLT-049).
+ */
+export function contextIntentRefusal(
+  pack: ContextPackDocument,
+  brief: { id: string; version: number; document: Parameters<typeof isImplementationBlocked>[0] } | null,
+  contract: { id: string; version: number } | null,
+  ambiguityThreshold?: number
+): "INTENT_NEEDS_CLARIFICATION" | "STALE_CONTEXT" | null {
+  if (brief && isImplementationBlocked(brief.document, resolveAmbiguityThreshold(ambiguityThreshold))) {
+    return "INTENT_NEEDS_CLARIFICATION";
+  }
+  const packed = (item: string) => pack.provenance.find((entry) => entry.item === item)?.source;
+  return !brief || !contract ||
+    packed("intent_brief") !== recordProvenance("intent-brief", brief) ||
+    packed("acceptance_contract") !== recordProvenance("acceptance-contract", contract)
+    ? "STALE_CONTEXT" : null;
+}
+
+/**
  * Persistence of blueprints, workflows, context and handoffs (PLT-041 PR 3).
  * Callers name a project; the organization is always read from the task on the
  * server and every lookup is filtered by that project and the actor's
@@ -876,23 +896,18 @@ export class ExecutionPlanService {
     };
   }
 
-  /** The pack must come from the brief and contract in force, and that brief must be clear. */
   private async assertCurrentIntent(client: Db, task: TaskScope, pack: ContextPackDocument): Promise<void> {
     const brief = task.orderId
       ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId, client)
       : null;
-    if (brief && isImplementationBlocked(brief.document, this.ambiguityThreshold)) {
-      throw new ExecutionPlanServiceError("INTENT_NEEDS_CLARIFICATION", "the IntentBrief needs clarification");
-    }
     const contract = brief &&
       await this.intents.getLatestAcceptanceContractForIntent(task.organizationId, brief.id, client);
-    const packed = (item: string) => pack.provenance.find((entry) => entry.item === item)?.source;
-    if (
-      !brief || !contract ||
-      packed("intent_brief") !== recordProvenance("intent-brief", brief) ||
-      packed("acceptance_contract") !== recordProvenance("acceptance-contract", contract)
-    ) {
-      throw new ExecutionPlanServiceError("STALE_CONTEXT", "the intent or acceptance contract changed after the context pack");
+    const refusal = contextIntentRefusal(pack, brief, contract, this.ambiguityThreshold);
+    if (refusal === "INTENT_NEEDS_CLARIFICATION") {
+      throw new ExecutionPlanServiceError(refusal, "the IntentBrief needs clarification");
+    }
+    if (refusal) {
+      throw new ExecutionPlanServiceError(refusal, "the intent or acceptance contract changed after the context pack");
     }
   }
 

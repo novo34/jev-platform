@@ -43,7 +43,7 @@ const emptyDashboard = {
   attention: { critical: 0, warning: 0, info: 0 },
   costs: { spentChf: 0, reservedChf: 0, foreignCurrencyEvents: 0 },
   projects: { total: 0, active: 0, withoutBudget: 0, items: [] },
-  orders: { ...none, blocked: 0 }, running: none, approvals: none, verified: none,
+  adaptive: none, orders: { ...none, blocked: 0 }, running: none, approvals: none, verified: none,
   problems: { ...none, blocked: 0, failed: 0, changesRequested: 0 },
   staging: { ...none, ready: 0, failed: 0 }
 };
@@ -1406,6 +1406,69 @@ test("browser links and unlinks a messaging channel from settings, at 375 px", a
       ["POST", "/api/channels/link-codes", { channel: "TELEGRAM", projectId }],
       ["DELETE", `/api/channels/links/${linkId}`, null]
     ]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser shows adaptive state and blocks with their links, unmeasured as 'sin datos', by keyboard, at 390 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", taskId = "23232323-2323-4232-8232-232323232323";
+  const long = "nombre-muy-largo-sin-espacios-".repeat(5);
+  const errors = [], writes = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const none = { total: 0, offset: 0, byStatus: [], items: [] };
+  const state = { intentDepth: "L2", blueprintRevision: 2, context: { state: "BLOCKED", reason: `REQUIRED_MISSING: ${long}` },
+    workflow: { version: 1, budgetClass: "DEEP", steps: ["ground_sources"], gates: ["no_direct_main_write"], evidence: [long] },
+    hygiene: null, blockers: ["CONTEXT_BLOCKED"] };
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (request.method() !== "GET") writes.push(pathname);
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test", role: "DEVELOPER" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, adaptive: { total: 1, items: [
+      { kind: "CONTEXT_BLOCKED", projectId, projectName: "Espacore", taskId, title: `Tarea ${long}` }] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { nextCursor: null, notifications: [{ id: "n", projectId,
+      taskId: null, kind: "CRITICAL_FAILURE", severity: "CRITICAL", target: { type: "PROJECT", id: projectId },
+      title: "Improvement rolled back", createdAt: "2026-01-02T03:04:05.000Z" }] } });
+    if (pathname === "/api/costs") return route.fulfill({ json: { projects: [{ id: "other", name: "Otro" }, { id: projectId, name: "Espacore" }] } });
+    if (pathname.endsWith("/overview")) return route.fulfill({ json: {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { id: projectId, name: "Espacore", status: "ACTIVE" },
+      canCreateOrder: false, canSetBudget: false, budget: null, orders: none, github: null, agents: none,
+      tasks: { total: 1, offset: 0, byStatus: [{ status: "READY", count: 1 }],
+        items: [{ id: taskId, title: `Tarea ${long}`, status: "READY", risk: "R1", updatedAt: "2026-01-02T03:04:05.000Z" }] },
+      adaptive: { [taskId]: state }, hygiene: { latest: null } } });
+    if (pathname.endsWith("/requirement-trace")) return route.fulfill({ json: { requirements: [], nodes: [], nextCursor: null,
+      counts: { total: 0, VERIFIED: 0, UNVERIFIED: 0, MISSING: 0, FAILED: 0 } } });
+    if (pathname === "/api/audit") return route.fulfill({ json: { events: [], nextCursor: null } });
+    if (pathname.endsWith("/skill-health")) return route.fulfill({ json: { skills: [
+      { skill_id: long, activation_count: null, benchmark_status: "NOT_RUN", evidence: [], freshness: null,
+        ...Object.fromEntries(["successful_activations", "false_activations", "missed_activations", "verifier_failure_rate",
+          "correction_rate", "average_cost", "average_latency_ms", "overlap_score"].map((key) => [key, null])) }] } });
+    if (pathname.endsWith("/improvement-candidates")) return route.fulfill({ json: { truncated: false, candidates: [{ candidate_id: "c", problem: long, evidence: [], affected_contracts: [] }] } });
+    if (pathname.endsWith("/learning-candidates")) return route.fulfill({ json: { candidates: [], truncated: false } });
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(origin);
+    await page.getByRole("heading", { name: "Bloqueos adaptativos (1)" }).waitFor();
+    await page.getByRole("heading", { name: "Falta contexto obligatorio" }).waitFor();
+    await page.getByRole("heading", { name: "Canario fallido y revertido" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: /^Abrir la tarea/ }).getAttribute("href"), `#revision/${taskId}`);
+    assert.equal(await narrow(), true);
+    await page.getByRole("link", { name: /^Abrir Aprendizaje/ }).press("Enter");
+    await page.getByRole("heading", { name: "Aprendizaje", exact: true }).waitFor();
+    assert.equal(await page.getByRole("combobox", { name: "Proyecto" }).inputValue(), projectId);
+
+    await page.goto(`${origin}/#proyecto/${projectId}`);
+    await page.getByText("Intención: L2 · Plan: revisión 2 · Contexto: bloqueado · Flujo: profundo · Higiene: sin datos").waitFor();
+    await page.getByText("Bloqueado: Falta contexto obligatorio.").waitFor();
+    await page.getByText("Sin datos: ninguna verificación ha analizado la higiene.").waitFor();
+    await page.getByText("Trazabilidad sin datos").waitFor();
+    await page.getByText("activaciones sin datos").waitFor();
+    await page.getByText("Mejoras propuestas: 1.").waitFor();
+    assert.equal(await narrow(), true);
+    assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

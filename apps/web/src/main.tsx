@@ -365,11 +365,11 @@ function Shell({
   }, []);
   const settings = hash === "#ajustes";
   // Costes and Calidad may arrive with the project already chosen: #costes/<id>.
-  const [, view, chosen] = /^#(costes|calidad|proyecto|documentos)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
+  const [, view, chosen] = /^#(costes|calidad|proyecto|documentos|aprendizaje)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
   const costs = view === "costes";
   const quality = view === "calidad";
   const project = view === "proyecto" ? chosen : undefined;
-  const learning = hash === "#aprendizaje";
+  const learning = hash === "#aprendizaje" || view === "aprendizaje";
   const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
   return (
@@ -396,7 +396,7 @@ function Shell({
           : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
           : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
           : view === "documentos" && chosen ? <Documents key={chosen} projectId={chosen} onExpired={onExpired} />
-          : learning ? <Learning onExpired={onExpired} />
+          : learning ? <Learning key={chosen} projectId={chosen} onExpired={onExpired} />
           : project ? <Project key={project} projectId={project} onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}

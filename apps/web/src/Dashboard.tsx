@@ -1,5 +1,6 @@
 import React, { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api.js";
+import { Blockers, type Blocker } from "./Adaptive.js";
 import { CommandBox } from "./CommandBox.js";
 
 // PLT-019. Renders the server read models (GET /dashboard, GET /notifications).
@@ -25,6 +26,7 @@ interface DashboardData {
   generatedAt: string;
   canSetBudget: boolean;
   attention: { critical: number; warning: number; info: number };
+  adaptive: Page<Blocker>;
   costs: { spentChf: number; reservedChf: number; foreignCurrencyEvents: number };
   projects: Page<Project> & { active: number; withoutBudget: number };
   orders: Page<{
@@ -69,9 +71,14 @@ const TITLE: Record<string, string> = {
   "GitHub operation failed": "Operación de GitHub fallida",
   "GitHub operation outcome unknown": "Operación de GitHub con resultado desconocido",
   "Background job failed": "Proceso interno fallido", "Agent run failed": "Encargo del agente fallido",
-  "Step handoff refused": "Encargo rechazado por permisos"
+  "Step handoff refused": "Encargo rechazado por permisos",
+  // Migration 0055.
+  "Improvement canary started": "Canario de una mejora en marcha", "Improvement rolled back": "Canario revertido",
+  "Improvement ready to promote": "Mejora lista para promover", "Improvement promotion recorded": "Promoción registrada"
 };
-const heading = (notice: Notification) => TITLE[notice.title] ?? KIND[notice.kind] ?? notice.title;
+// An automatic rollback is the only critical one: the canary failed.
+const heading = (notice: Notification) => notice.title === "Improvement rolled back" && notice.kind === "CRITICAL_FAILURE"
+  ? "Canario fallido y revertido" : TITLE[notice.title] ?? KIND[notice.kind] ?? notice.title;
 const SEVERITY: Record<string, string> = { CRITICAL: "Crítico", WARNING: "Atención", INFO: "Información" };
 export const BUDGET: Record<string, string> = {
   NO_POLICY: "Sin límite definido: la IA está bloqueada",
@@ -281,6 +288,7 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
 
         <section className="panel" id="attention" tabIndex={-1} aria-labelledby="attention-title">
           <h2 id="attention-title">Centro de atención <span className="muted">({unread})</span></h2>
+          <Blockers items={data.adaptive.items} total={data.adaptive.total} />
           {notices.length === 0 ? <p className="muted">No hay avisos sin leer.</p> : <ul className="rows">
             {notices.map((notice) => {
               const target = destination(notice, data);
@@ -292,8 +300,12 @@ export function Dashboard({ onExpired }: { onExpired: () => void }) {
                     <Badge state={notice.severity} labels={SEVERITY} />
                   </div>
                   <p className="muted small">{projectName ? `${projectName} · ` : ""}{when(notice.createdAt)}</p>
+                  {notice.title === "Improvement rolled back" ? <p className="small">
+                    Lee el informe y comprueba que sigue en uso la versión anterior.</p> : null}
                   <div className="actions">
-                    {target ? <a href={`#${target}`}>Ver en el panel</a> : null}
+                    {notice.title.startsWith("Improvement ") ? <a href={`#aprendizaje/${notice.projectId}`}>
+                      Abrir Aprendizaje<span className="sr-only">: {heading(notice)}</span></a>
+                      : target ? <a href={`#${target}`}>Ver en el panel</a> : null}
                     <button type="button" onClick={() => void markRead(notice.id)}>
                       Marcar como leído<span className="sr-only">: {heading(notice)}</span>
                     </button>
