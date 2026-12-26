@@ -42,7 +42,7 @@ app.addHook("onClose", async () => {
 });
 
 try {
-  await checkDatabase(pool);
+  await checkDatabase(pool, developer || verifier ? "jev_runner" : "jev_runtime");
   await runtime.start();
   await app.listen({ host, port });
 } catch (error) {

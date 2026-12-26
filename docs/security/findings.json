@@ -1,0 +1,76 @@
+{
+  "findings": [
+    {
+      "id": "SEC-001",
+      "title": "Un fallo inesperado devolvía al cliente, incluso anónimo, el texto de la base de datos o de una librería",
+      "severity": "medium",
+      "status": "fixed",
+      "owner": "platform",
+      "evidence": "apps/api/src/app.ts (setErrorHandler); prueba en apps/api/src/security.test.ts"
+    },
+    {
+      "id": "SEC-002",
+      "title": "Los runners comparten el rol jev_runtime con la API: un runner comprometido puede crear sesiones de cualquier usuario (INSERT en auth_sessions) y falsificar jobs y filas de registro",
+      "severity": "high",
+      "status": "fixed",
+      "owner": "platform",
+      "evidence": "packages/db/security/provision-runner-role.sql, migración 0046 y apps/worker/src/runner-role.ts; flujos de developer y verifier y denegaciones ejecutados con el rol en apps/worker/src/developer-job.test.ts y verifier-job.test.ts. Requiere provisionar el rol antes de activar agentes. Residual: SEC-008 y SEC-009"
+    },
+    {
+      "id": "SEC-003",
+      "title": "El proceso del runner tiene la clave privada de la GitHub App: comprometerlo da acceso a todos los repositorios instalados",
+      "severity": "high",
+      "status": "fixed",
+      "owner": "platform",
+      "evidence": "apps/api/src/run-credentials.ts (clone-token y github), apps/worker/src/developer-runner.ts (el runner no arranca con la clave); pruebas en apps/worker/src/developer-job.test.ts. El token de clonado es de solo lectura, de un repositorio y vive en memoria (GitHub lo caduca en una hora)"
+    },
+    {
+      "id": "SEC-004",
+      "title": "npm ci ejecuta los scripts de instalación con red: una dependencia maliciosa puede sacar el código del repositorio en curso",
+      "severity": "medium",
+      "status": "open",
+      "owner": "operador",
+      "evidence": "packages/workspace/src/policy.ts (COMMAND_ALLOWLIST). Sin credenciales en el contenedor. Solo con agentes activos"
+    },
+    {
+      "id": "SEC-005",
+      "title": "El inicio de sesión limita por cuenta y en memoria, no por origen, y su tiempo de respuesta distingue cuentas existentes",
+      "severity": "low",
+      "status": "open",
+      "owner": "platform",
+      "evidence": "apps/api/src/auth.ts (checkLoginLimit); packages/auth/src/service.ts (login). Exige conocer el identificador de la organización"
+    },
+    {
+      "id": "SEC-006",
+      "title": "jobs.last_error guarda el mensaje de error sin depurar; no sale por la API salvo mensajes de staging ya depurados",
+      "severity": "low",
+      "status": "open",
+      "owner": "platform",
+      "evidence": "packages/queue/src/service.ts (fail); apps/api/src/review.ts (stagingRun)"
+    },
+    {
+      "id": "SEC-007",
+      "title": "El control de secretos solo reconoce formas conocidas en archivos versionados actuales, sin historial ni pruebas",
+      "severity": "low",
+      "status": "open",
+      "owner": "platform",
+      "evidence": "scripts/check-secrets.mjs"
+    },
+    {
+      "id": "SEC-008",
+      "title": "Un runner comprometido actúa sobre cualquier job de runner, no solo el suyo: secreto y rol compartidos. Puede obtener la clave de proveedor y el token de clonado de otra organización, publicar en las rutas autorizadas de su rama, falsear gasto, auditoría y avisos",
+      "severity": "medium",
+      "status": "open",
+      "owner": "operador",
+      "evidence": "apps/api/src/run-credentials.ts (workerId lo declara quien llama); migración 0046 (jev_runner_guard limita por cola, no por job). Exige comprometer el host del runner. Media solo mientras todas las organizaciones sean del mismo dueño; antes de alojar a terceros pasa a high y exige runners dedicados por organización. Cerrarlo pide identidad y rol por runner: decisión del operador"
+    },
+    {
+      "id": "SEC-009",
+      "title": "Un runner verificador comprometido puede obtener VERIFIED y la firma para la tarea que está verificando: la evidencia que lee el firmante la produce él",
+      "severity": "medium",
+      "status": "open",
+      "owner": "operador",
+      "evidence": "apps/worker/src/signer.ts (lee metadata y model_provider_calls escritos por el verificador). La aprobación humana y la fusión siguen fuera de su alcance. docs/GITHUB_APP.md, firmante"
+    }
+  ]
+}

@@ -881,6 +881,24 @@ try {
     expectStartRejected(maliciousWorker, portBase + 4)
   ]);
 
+  // PLT-033: a runner's login passes the production startup check as a runner only, and the release gate accepts it.
+  await admin.query(await readFile(path.join(root, "packages/db/security/provision-runner-role.sql"), "utf8"));
+  await admin.query("ALTER ROLE jev_runner PASSWORD " + literal);
+  const runnerURL = new URL(runtimeURL);
+  runnerURL.username = "jev_runner";
+  const runnerPool = new Pool({ connectionString: runnerURL.toString(), max: 1 });
+  const ordinaryPool = new Pool({ connectionString: runtimeURL.toString(), max: 1 });
+  try {
+    await assertRestrictedRuntimeRole(runnerPool, "public", "jev_runner");
+    await assert.rejects(assertRestrictedRuntimeRole(runnerPool), /Unsafe JEV runtime database role/);
+    await assert.rejects(assertRestrictedRuntimeRole(ordinaryPool, "public", "jev_runner"), /Unsafe JEV runtime database role/);
+  } finally {
+    await runnerPool.end();
+    await ordinaryPool.end();
+  }
+  ensure((await verifyDatabaseTopology({ runtimeUrl: runtimeURL.toString(), migrationUrl: adminURL.toString() })).runner_role === "PASS",
+    "release gate does not accept the provisioned runner role");
+
   const api = startProcess("apps/api/dist/server.js", restrictedEnv);
   const worker = startProcess("apps/worker/dist/server.js", restrictedEnv);
   await Promise.all([waitForHealth(api, portBase), waitForHealth(worker, portBase + 1)]);

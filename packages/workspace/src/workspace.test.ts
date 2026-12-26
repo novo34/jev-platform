@@ -116,6 +116,13 @@ describe("create", () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it.each(["-x", "--upload-pack=x", "main;id", "main$(id)", "main id"])(
+    "rejects base branch %s before touching docker", async (baseBranch) => {
+      const fake = fakeDocker();
+      await expect(executor(fake).create(spec({ baseBranch }))).rejects.toMatchObject({ code: "invalid_spec" });
+      expect(fake.calls).toHaveLength(0);
+    });
+
   it("keeps assertTaskBranch of @jev/control and isTaskBranch in agreement", () => {
     const samples = ["main", "master", "feat/ok", "fix/a.b-c", "chore/x/y", "feat/a..b", "feat//a", "feat/a/", "feat/a.lock", "feat/.a", "feat/a.", "feat/a@{b}", "x/y", "", "feat/" + "a".repeat(200), "refs/heads/main", "feat/ñ", "feat/a b"];
     for (const s of samples) {

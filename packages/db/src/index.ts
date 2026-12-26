@@ -44,7 +44,9 @@ export function createDatabasePool(config?: PoolConfig): Pool {
  */
 export async function assertRestrictedRuntimeRole(
   pool: Pool,
-  applicationSchema = "public"
+  applicationSchema = "public",
+  /** Only a developer or verifier runner passes jev_runner (PLT-033); it also has its own narrower check. */
+  loginRole: "jev_runtime" | "jev_runner" = "jev_runtime"
 ): Promise<void> {
   // The deployment role is provisioned for the canonical application schema.
   // Never infer the security boundary from search_path/pg_catalog.current_schema().
@@ -114,7 +116,7 @@ export async function assertRestrictedRuntimeRole(
     FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
   `, [applicationSchema]);
   const role = result.rows[0];
-  if (!role || (applicationSchema === "public" && (role.authenticated_role !== "jev_runtime" || role.role_name !== role.authenticated_role)) || role.active_schema !== applicationSchema || role.guarded_table_count !== 4 || role.elevated || role.owns_guarded || role.has_role_memberships || role.can_create_in_schema || role.can_write_guarded) {
+  if (!role || (applicationSchema === "public" && (role.authenticated_role !== loginRole || role.role_name !== role.authenticated_role)) || role.active_schema !== applicationSchema || role.guarded_table_count !== 4 || role.elevated || role.owns_guarded || role.has_role_memberships || role.can_create_in_schema || role.can_write_guarded) {
     throw new Error(
       `Unsafe JEV runtime database role: ${role?.role_name ?? "unknown"}; ` +
       "use a restricted application credential, not the migration owner"
@@ -147,9 +149,9 @@ export async function assertRestrictedRuntimeRole(
   }
 }
 
-export async function checkDatabase(pool: Pool): Promise<void> {
+export async function checkDatabase(pool: Pool, loginRole: "jev_runtime" | "jev_runner" = "jev_runtime"): Promise<void> {
   if (process.env.NODE_ENV === "production" || process.env.JEV_ENFORCE_RUNTIME_ROLE === "1") {
-    await assertRestrictedRuntimeRole(pool);
+    await assertRestrictedRuntimeRole(pool, "public", loginRole);
   }
   await pool.query("SELECT 1");
 }

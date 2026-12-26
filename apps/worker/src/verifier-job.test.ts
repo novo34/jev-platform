@@ -32,6 +32,11 @@ import { loadRunCredentials } from "./run-credentials.js";
 const admin = createDatabasePool();
 const role = `jev_rt_ver_${randomBytes(5).toString("hex")}`;
 let runtime: Pool;
+const runnerRole = `jev_run_ver_${randomBytes(5).toString("hex")}`;
+let runner: Pool;
+const runnerSecret = randomBytes(32).toString("hex");
+let runnerApi: { listen(options: object): Promise<string>; close(): Promise<unknown> };
+let credentials: NonNullable<Awaited<ReturnType<typeof loadRunCredentials>>>;
 let runtimeUrl: string;
 let appKey: string;
 let plan: ExecutionPlanService;
@@ -123,14 +128,15 @@ const verdicts = (over: Verdicts = {}) => JSON.stringify({ version: 1,
 
 function handler(overrides: Partial<Parameters<typeof createVerifierRunHandler>[0]> = {}) {
   docker = fakeDocker();
-  return createVerifierRunHandler({
-    pool: runtime, plan, executor: new WorkspaceExecutor({ docker }),
-    gateway: new ModelGateway(runtime, new ProviderCredentialStore(runtime, encryptionKey), providers, pricing,
+  const scoped = credentials.scope(createVerifierRunHandler({
+    pool: runner, plan: new ExecutionPlanService(runner), executor: new WorkspaceExecutor({ docker }),
+    gateway: new ModelGateway(runner, credentials.store, providers, pricing,
       undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests"),
-    control, cloneToken: (p, r) => github.cloneToken(p, r),
+    control: credentials.control, cloneToken: credentials.cloneToken,
     target: { provider: "anthropic", model: "test-model" },
     ...overrides
-  });
+  }));
+  return ((job, context) => scoped(job, { workerId: "ver-test", ...context })) as typeof scoped;
 }
 
 /** A task as the developer runner leaves it: VERIFYING, one run handoff and one pull request opened by the controlled path. */
@@ -177,6 +183,7 @@ async function controlledCommit(taskId: string, sha: string, expectedHeadSha?: s
 }
 
 async function claim(runId: string): Promise<QueueJob> {
+  await new QueueService(runner).registerWorker("ver-test");
   const row = (await admin.query(
     `UPDATE jobs SET status='RUNNING', locked_by='ver-test', locked_at=NOW(), attempt_count=attempt_count+1
       WHERE idempotency_key=$1 RETURNING *`, [`verifier-run:${runId}`])).rows[0];
@@ -210,6 +217,11 @@ beforeAll(async () => {
   url.password = secret;
   runtimeUrl = url.toString();
   runtime = createDatabasePool({ connectionString: runtimeUrl, max: 10 });
+  const runnerScript = path.join(DEFAULT_MIGRATIONS_DIR, "..", "security", "provision-runner-role.sql");
+  await admin.query((await readFile(runnerScript, "utf8")).replace(/\bjev_runner\b/g, runnerRole));
+  await admin.query(`ALTER ROLE "${runnerRole}" PASSWORD '${secret}'`);
+  url.username = runnerRole;
+  runner = createDatabasePool({ connectionString: url.toString(), max: 10 });
   plan = new ExecutionPlanService(runtime);
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   appKey = key;
@@ -224,6 +236,11 @@ beforeAll(async () => {
   await admin.query("INSERT INTO repositories(id,project_id,full_name,role,external_repository_id,default_branch) VALUES($1,$2,$3,'backend','42','main')", [repository, project, repoName]);
   await admin.query("INSERT INTO github_installations(installation_id,organization_id,account_id,verified_by) VALUES($1,$2,78,$3)", [installationId, org, userId]);
   await admin.query("INSERT INTO github_repository_installations(repository_id,installation_id) VALUES($1,$2)", [repository, installationId]);
+  // The runner's only way to GitHub and to provider keys: the real API, running as the runtime role.
+  const appSource = new URL("../../api/src/app.ts", import.meta.url).href;
+  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret });
+  credentials = (await loadRunCredentials(
+    { JEV_RUNNER_API_URL: await runnerApi.listen({ port: 0, host: "127.0.0.1" }), JEV_RUNNER_SECRET: runnerSecret }, []))!;
   await new ProviderCredentialStore(admin, encryptionKey).configure(org, "anthropic", "sk-test-provider-key-0000000000", userId);
 });
 beforeEach(async () => {
@@ -236,9 +253,13 @@ beforeEach(async () => {
   answer = verdicts(); prompts = [];
 });
 afterAll(async () => {
+  await runnerApi?.close();
   await runtime?.end();
   await admin.query(`DROP OWNED BY "${role}"`);
   await admin.query(`DROP ROLE "${role}"`);
+  await runner?.end();
+  await admin.query(`DROP OWNED BY "${runnerRole}"`);
+  await admin.query(`DROP ROLE "${runnerRole}"`);
   await admin.end();
 });
 
@@ -276,6 +297,26 @@ describe("verifier run", () => {
     } finally {
       await api.close();
     }
+  });
+
+  it("lets a verifier job read only its own head and publish nothing (PLT-033)", async () => {
+    const queued = await runs.enqueue(actor, project, await scenario());
+    const job = await claim(queued.id);
+    await admin.query("UPDATE task_runs SET status='RUNNING', provider='anthropic', model='test-model' WHERE id=$1", [queued.id]);
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    const api = (await import(source)).buildApi({ pool: runtime, githubOperations: github, runnerSecret });
+    try {
+      for (const [action, payload, reason] of [["GITHUB_READ_CHECKS", { sha: "e".repeat(40) }, "NOT_THIS_TASK"],
+        ["GITHUB_COMMIT_FILES", {}, "ACTION_NOT_ALLOWED"], ["GITHUB_CREATE_PR", {}, "ACTION_NOT_ALLOWED"]] as const) {
+        const response = await api.inject({ method: "POST", url: `/internal/runs/${job.id}/github`,
+          headers: { authorization: `Bearer ${runnerSecret}` }, payload: { workerId: "ver-test", action, commandId: "c", payload } });
+        expect(response.json().reason, action).toBe(reason);
+      }
+    } finally {
+      await api.close();
+    }
+    await admin.query("UPDATE jobs SET status='CANCELLED' WHERE id=$1", [job.id]);
+    await closeOrphanedVerifierRuns(runner);
   });
 
   it("passes only with every criterion proven, records evidence and cost and approves nothing", async () => {
@@ -536,7 +577,7 @@ describe("verifier run", () => {
     await claim(queued.id);
     await admin.query("UPDATE task_runs SET status='RUNNING' WHERE id=$1", [queued.id]);
     await admin.query("UPDATE jobs SET status='FAILED' WHERE idempotency_key=$1", [`verifier-run:${queued.id}`]);
-    expect(await closeOrphanedVerifierRuns(runtime)).toBe(1);
+    expect(await closeOrphanedVerifierRuns(runner)).toBe(1);
     expect((await runs.list(actor, project, lost))[0]).toMatchObject({ status: "CANCELLED", trace: { error: "worker_lost" } });
 
     const aborted = await scenario();
@@ -1225,18 +1266,20 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("verifier run with real Do
 describe("verifier activation", () => {
   it("is off by default and needs its own complete configuration", async () => {
     expect(await loadVerifierRunner({}, runtime)).toBeUndefined();
-    await expect(loadVerifierRunner({ JEV_VERIFIER_RUNNER: "1" }, runtime)).rejects.toThrow(/JEV_VERIFIER_RUNNER=1 cannot start: missing .*JEV_VERIFIER_MODEL/);
+    await expect(loadVerifierRunner({ JEV_VERIFIER_RUNNER: "1" }, runner)).rejects.toThrow(/JEV_VERIFIER_RUNNER=1 cannot start: missing .*JEV_VERIFIER_MODEL/);
     const file = path.join(tmpdir(), `jev-ver-${randomUUID()}.pem`);
     await writeFile(file, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }));
     try {
       const loaded = await loadVerifierRunner({
         JEV_VERIFIER_RUNNER: "1", JEV_RUNNER_API_URL: "http://api.invalid", JEV_RUNNER_SECRET: "r".repeat(32), JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
         JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
-        JEV_VERIFIER_PROVIDER: "anthropic", JEV_VERIFIER_MODEL: "test-model", JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
-      }, runtime, new FakeDockerCli());
+        JEV_VERIFIER_PROVIDER: "anthropic", JEV_VERIFIER_MODEL: "test-model"
+      }, runner, new FakeDockerCli());
       expect([loaded!.queue, Object.keys(loaded!.handlers!)]).toEqual(["verifier", ["VERIFIER_RUN"]]);
       await expect(loadVerifierRunner({ JEV_VERIFIER_RUNNER: "1", JEV_SECRET_ENCRYPTION_KEY: encryptionKey }, runtime))
         .rejects.toThrow(/never holds JEV_SECRET_ENCRYPTION_KEY/);
+      await expect(loadVerifierRunner({ JEV_VERIFIER_RUNNER: "1", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file }, runner))
+        .rejects.toThrow(/never holds JEV_GITHUB_APP_PRIVATE_KEY_FILE/);
     } finally {
       await rm(file, { force: true });
     }

@@ -1,75 +1,177 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
+import { ControlError, GitHubError, type ControlService, type GitHubOperations } from "@jev/control";
 import {
-  DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE
+  DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, EditPlanError, ExecutionPlanService, ExecutionPlanServiceError,
+  VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, checkPath, loadRunActor
 } from "@jev/execution-plan";
 import { ModelGatewayError, ProviderCredentialStore } from "@jev/model-gateway";
 import { asUuid, bearerMatcher } from "@jev/shared";
 
-// PLT-032: the runners hold no encryption key. They get here the provider key of ONE running job.
-// The caller names only the job and itself; organization and provider come from the records.
+// PLT-032/033: the runners hold no encryption key and no GitHub App key. They get here the provider key,
+// a read-only clone token and the GitHub operations of ONE running job. The caller names only the job
+// and itself; organization, project, repository, task and requester come from the records.
 // Never published: nginx answers 404 for /api/internal (docs/MODEL_GATEWAY.md).
 
 /** The runtime's default threshold to take a worker for lost (WorkerRuntime.staleWorkerAfterMs). */
 const LEASE_SECONDS = 60;
 
+/** What each runner may ask GitHub for, about its own task only. */
+const ALLOWED_ACTIONS: Record<string, readonly string[]> = {
+  [DEVELOPER_RUN_JOB_TYPE]: ["GITHUB_CREATE_BRANCH", "GITHUB_COMMIT_FILES", "GITHUB_CREATE_PR", "GITHUB_READ_PR"],
+  [VERIFIER_RUN_JOB_TYPE]: ["GITHUB_READ_PR", "GITHUB_READ_CHECKS"]
+};
+
 export function registerRunCredentialRoutes(
-  app: FastifyInstance, pool: Pool, runnerSecret: string, encryptionKey: string | undefined
+  app: FastifyInstance, pool: Pool, runnerSecret: string, encryptionKey: string | undefined,
+  control: ControlService, github: GitHubOperations | undefined
 ): void {
   const authorized = bearerMatcher(runnerSecret);
   const store = new ProviderCredentialStore(pool, encryptionKey);
 
-  app.post<{ Params: { jobId: string }; Body: { workerId?: unknown } }>("/internal/runs/:jobId/credential", {
+  const plan = new ExecutionPlanService(pool);
+  const route = {
     bodyLimit: 1024,
-    onRequest: async (request, reply) => {
+    onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header("cache-control", "no-store");
       if (!authorized(request.headers.authorization)) return reply.code(401).send({ error: "UNAUTHORIZED" });
     }
-  }, async (request, reply) => {
-    const jobId = asUuid(request.params.jobId);
-    const workerId = request.body?.workerId;
-    const refuse = (reason: string) => {
-      request.log.warn({ jobId, reason }, "run credential refused");
-      return reply.code(409).send({ error: "REFUSED", reason });
-    };
-    if (!jobId) return refuse("JOB_NOT_FOUND");
-    try {
-      const row = (await pool.query(
-        `SELECT j.status, j.job_type, j.locked_by,
-                EXISTS (SELECT 1 FROM worker_instances w WHERE w.worker_id = j.locked_by
-                  AND w.last_heartbeat_at > clock_timestamp() - make_interval(secs => $6)) AS leased,
-                r.id AS run_id, r.provider, t.id AS task_id, p.id AS project_id, p.organization_id, p.status AS project_status
-           FROM jobs j
-           LEFT JOIN task_runs r ON r.metadata ->> 'jobId' = j.id::text AND r.task_id = j.task_id
-             AND r.status = 'RUNNING' AND r.finished_at IS NULL
-             AND CASE j.job_type WHEN $3 THEN r.handoff_id::text = j.payload ->> 'handoffId'
-                                 ELSE r.id::text = j.payload ->> 'verificationId' END
-           LEFT JOIN tasks t ON t.id = r.task_id
-           LEFT JOIN projects p ON p.id = t.project_id AND p.id = j.project_id
-          WHERE j.id = $1 AND ((j.queue = $2 AND j.job_type = $3) OR (j.queue = $4 AND j.job_type = $5))`,
-        [jobId, DEVELOPER_RUN_QUEUE, DEVELOPER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, LEASE_SECONDS]
-      )).rows[0];
-      if (!row) return refuse("JOB_NOT_FOUND");
-      if (row.status !== "RUNNING") return refuse("JOB_NOT_RUNNING");
-      if (row.locked_by !== workerId) return refuse("WORKER_MISMATCH");
-      if (!row.leased) return refuse("LEASE_EXPIRED");
-      if (!row.run_id || !row.provider) return refuse("RUN_NOT_OPEN");
-      if (row.project_status !== "ACTIVE") return refuse("PROJECT_NOT_ACTIVE");
+  };
 
-      const apiKey = await store.getSecret(row.organization_id, row.provider);
-      // Recorded before it leaves: no audit, no delivery.
-      await pool.query(
-        `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
-           target_type, target_id, result, provider, evidence)
-         VALUES ($1, $2, $3, 'AGENT', $4, 'PROVIDER_CREDENTIAL_DELIVERED', 'PROVIDER_CREDENTIAL', $5, 'SUCCESS', $5, $6::jsonb)`,
-        [row.organization_id, row.project_id, row.task_id, workerId, row.provider,
-          JSON.stringify({ jobId, runId: row.run_id, jobType: row.job_type })]
-      );
-      return { organizationId: row.organization_id, provider: row.provider, apiKey };
-    } catch (error) {
-      if (error instanceof ModelGatewayError && error.code === "PROVIDER_CREDENTIAL_MISSING") return refuse("CREDENTIAL_MISSING");
-      request.log.error({ err: error, jobId }, "run credential failed");
-      return reply.code(503).send({ error: "UNAVAILABLE" });
-    }
-  });
+  /** The open run of a RUNNING job held by that worker, or why there is none. */
+  const openRun = async (rawJobId: string, workerId: unknown) => {
+    const jobId = asUuid(rawJobId);
+    if (!jobId) return { jobId, reason: "JOB_NOT_FOUND" } as const;
+    const row = (await pool.query(
+      `SELECT j.status, j.job_type, j.locked_by, j.correlation_id,
+              EXISTS (SELECT 1 FROM worker_instances w WHERE w.worker_id = j.locked_by
+                AND w.last_heartbeat_at > clock_timestamp() - make_interval(secs => $6)) AS leased,
+              r.id AS run_id, r.provider, r.handoff_id, r.head_sha, r.requested_by, r.session_id,
+              t.id AS task_id, t.repository_id, p.id AS project_id, p.organization_id, p.status AS project_status,
+              g.full_name
+         FROM jobs j
+         LEFT JOIN task_runs r ON r.metadata ->> 'jobId' = j.id::text AND r.task_id = j.task_id
+           AND r.status = 'RUNNING' AND r.finished_at IS NULL
+           AND CASE j.job_type WHEN $3 THEN r.handoff_id::text = j.payload ->> 'handoffId'
+                               ELSE r.id::text = j.payload ->> 'verificationId' END
+         LEFT JOIN tasks t ON t.id = r.task_id
+         LEFT JOIN projects p ON p.id = t.project_id AND p.id = j.project_id
+         LEFT JOIN repositories g ON g.id = t.repository_id AND g.project_id = p.id
+        WHERE j.id = $1 AND ((j.queue = $2 AND j.job_type = $3) OR (j.queue = $4 AND j.job_type = $5))`,
+      [jobId, DEVELOPER_RUN_QUEUE, DEVELOPER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, LEASE_SECONDS]
+    )).rows[0];
+    const reason = !row ? "JOB_NOT_FOUND"
+      : row.status !== "RUNNING" ? "JOB_NOT_RUNNING"
+      : row.locked_by !== workerId ? "WORKER_MISMATCH"
+      : !row.leased ? "LEASE_EXPIRED"
+      : !row.run_id || !row.provider ? "RUN_NOT_OPEN"
+      : row.project_status !== "ACTIVE" ? "PROJECT_NOT_ACTIVE" : undefined;
+    return reason ? { jobId, reason } : { jobId: jobId!, row };
+  };
+
+  const refuse = (request: FastifyRequest, reply: FastifyReply, jobId: string | undefined, reason: string) => {
+    request.log.warn({ jobId, reason }, "run request refused");
+    return reply.code(409).send({ error: "REFUSED", reason });
+  };
+
+  /** Recorded before anything leaves: no audit, no delivery. */
+  const delivered = (row: Record<string, unknown>, workerId: unknown, action: string, target: string, id: unknown, jobId: string) =>
+    pool.query(
+      `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
+         target_type, target_id, result, provider, evidence)
+       VALUES ($1, $2, $3, 'AGENT', $4, $5, $6, $7, 'SUCCESS', $8, $9::jsonb)`,
+      [row.organization_id, row.project_id, row.task_id, workerId, action, target, id,
+        target === "PROVIDER_CREDENTIAL" ? row.provider : "github",
+        JSON.stringify({ jobId, runId: row.run_id, jobType: row.job_type })]
+    );
+
+  app.post<{ Params: { jobId: string }; Body: { workerId?: unknown } }>("/internal/runs/:jobId/credential", route,
+    async (request, reply) => {
+      const workerId = request.body?.workerId;
+      let jobId: string | undefined;
+      try {
+        const run = await openRun(request.params.jobId, workerId);
+        jobId = run.jobId;
+        if (!run.row) return refuse(request, reply, jobId, run.reason!);
+        const apiKey = await store.getSecret(run.row.organization_id, run.row.provider);
+        await delivered(run.row, workerId, "PROVIDER_CREDENTIAL_DELIVERED", "PROVIDER_CREDENTIAL", run.row.provider, run.jobId!);
+        return { organizationId: run.row.organization_id, provider: run.row.provider, apiKey };
+      } catch (error) {
+        if (error instanceof ModelGatewayError && error.code === "PROVIDER_CREDENTIAL_MISSING") {
+          return refuse(request, reply, jobId, "CREDENTIAL_MISSING");
+        }
+        request.log.error({ err: error, jobId }, "run credential failed");
+        return reply.code(503).send({ error: "UNAVAILABLE" });
+      }
+    });
+
+  // Read-only, one repository, short-lived (GitHubOperations.cloneToken); never a token that can write.
+  app.post<{ Params: { jobId: string }; Body: { workerId?: unknown } }>("/internal/runs/:jobId/clone-token", route,
+    async (request, reply) => {
+      const workerId = request.body?.workerId;
+      let jobId: string | undefined;
+      try {
+        const run = await openRun(request.params.jobId, workerId);
+        jobId = run.jobId;
+        if (!run.row) return refuse(request, reply, jobId, run.reason!);
+        if (!github || !run.row.full_name) return refuse(request, reply, jobId, "GITHUB_NOT_CONFIGURED");
+        const { token } = await github.cloneToken(run.row.project_id, run.row.full_name);
+        await delivered(run.row, workerId, "CLONE_TOKEN_DELIVERED", "REPOSITORY", run.row.repository_id, run.jobId!);
+        return { repoFullName: run.row.full_name, token };
+      } catch (error) {
+        if (error instanceof GitHubError) return reply.code(422).send({ error: "GITHUB", code: error.code });
+        request.log.error({ err: error, jobId }, "clone token failed");
+        return reply.code(503).send({ error: "UNAVAILABLE" });
+      }
+    });
+
+  // The GitHub App key stays here: the API runs the operation for the run's requester.
+  app.post<{ Params: { jobId: string }; Body: Record<string, unknown> }>("/internal/runs/:jobId/github",
+    { ...route, bodyLimit: 3_000_000 }, async (request, reply) => {
+      const { workerId, action, commandId, payload } = (request.body ?? {}) as {
+        workerId?: unknown; action?: any; commandId?: unknown; payload?: Record<string, any>;
+      };
+      let jobId: string | undefined;
+      try {
+        const run = await openRun(request.params.jobId, workerId);
+        jobId = run.jobId;
+        const no = (reason: string) => refuse(request, reply, jobId, reason);
+        const row = run.row;
+        if (!row) return no(run.reason!);
+        if (!ALLOWED_ACTIONS[row.job_type]?.includes(action)) return no("ACTION_NOT_ALLOWED");
+        if (typeof commandId !== "string" || !payload || typeof payload !== "object") return no("INVALID_REQUEST");
+
+        if (action === "GITHUB_READ_PR") {
+          const own = (await pool.query(
+            `SELECT 1 FROM github_operations WHERE project_id = $1 AND task_id = $2 AND action = 'GITHUB_CREATE_PR'
+                AND status = 'SUCCESS' AND result ->> 'number' = $3`, [row.project_id, row.task_id, String(payload.number)]
+          )).rowCount;
+          if (!own) return no("NOT_THIS_TASK");
+        } else if (action === "GITHUB_READ_CHECKS") {
+          if (payload.sha !== row.head_sha) return no("NOT_THIS_TASK");
+        } else {
+          // A write: this run's own command ids, its task, and the people still allowed to ask for it.
+          if (!commandId.startsWith(`developer-run:${row.run_id}:`) || payload.taskId !== row.task_id) return no("NOT_THIS_TASK");
+          const handoff = await plan.loadRunnableHandoff(row.handoff_id);
+          if (!(await loadRunActor(pool, row.project_id, handoff.createdBy, null))) return no("REQUESTER_NOT_ALLOWED");
+          if (action === "GITHUB_COMMIT_FILES") {
+            if (!Array.isArray(payload.files)) return no("INVALID_REQUEST");
+            for (const file of payload.files) checkPath(String(file?.path), handoff.handoff.authorized_resources ?? []);
+          }
+        }
+        const actor = await loadRunActor(pool, row.project_id, row.requested_by, row.session_id);
+        if (!actor) return no("REQUESTER_NOT_ALLOWED");
+        return await control.execute(
+          { action, commandId, projectId: row.project_id, targetId: row.repository_id, payload },
+          { actor, correlationId: row.correlation_id }
+        );
+      } catch (error) {
+        if (error instanceof EditPlanError) return refuse(request, reply, jobId, "PATH_NOT_AUTHORIZED");
+        if (error instanceof ExecutionPlanServiceError) return refuse(request, reply, jobId, error.code);
+        if (error instanceof GitHubError) return reply.code(422).send({ error: "GITHUB", code: error.code });
+        if (error instanceof ControlError) return reply.code(422).send({ error: "CONTROL", code: error.code, message: error.message });
+        request.log.error({ err: error, jobId }, "run GitHub operation failed");
+        return reply.code(503).send({ error: "UNAVAILABLE" });
+      }
+    });
 }

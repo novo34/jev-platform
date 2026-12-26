@@ -121,7 +121,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       const task = await deps.plan.loadVerifiableTask(claimed.project_id, claimed.task_id);
       if (basis && task.basis !== basis) throw new RunError("CRITERIA_CHANGED");
       basis = task.basis;
-      const actor = await loadRunActor(pool, task.projectId, claimed.requested_by, claimed.session_id);
+      const actor = await loadRunActor(pool, task.projectId, claimed.requested_by, claimed.session_id, "jev_run_sessions");
       if (!actor) throw new RunError("REQUESTER_NOT_ALLOWED");
       const pr = await readPullRequestHead(pool, deps.control, actor, task, correlationId);
       if (pr.headSha !== head || pr.number !== claimed.metadata.pullRequest) throw new RunError("STALE_HEAD");
@@ -281,8 +281,8 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
         );
         if (closed.rowCount !== 1) throw new RunError("cancelled");
         // VERIFIED is not an approval: review, staging and merge keep their own gates.
-        await client.query("SELECT jev_transition_task($1, $2, 'AGENT', 'verifier', $3, $4::jsonb)",
-          [task.taskId, verdict === "PASSED" ? "VERIFIED" : "RUNNING", `verification_${verdict.toLowerCase()}`,
+        await client.query("SELECT jev_runner_transition($1, $2, $3, $4::jsonb)",
+          [job.id, verdict === "PASSED" ? "VERIFIED" : "RUNNING", `verification_${verdict.toLowerCase()}`,
             toJsonb({ verificationId: runId, headSha: head, reasons,
               ...(signed ? { technicalVerification: signed.technicalVerification } : {}) })]);
         await audit(client, "verification.finished", verdict === "PASSED" ? "SUCCESS" : "FAILED", { verdict, reasons });

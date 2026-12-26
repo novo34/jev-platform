@@ -24,6 +24,10 @@ const controlled = [
   "jev_issue_password_reset(uuid,text,text)",
   "jev_consume_password_reset(text,text)"
 ];
+/** PLT-033: a definer of the optional runner role; jev_runtime must NOT be able to execute it. */
+const runnerWriter = "jev_runner_transition(uuid,text,text,jsonb)";
+/** The only definers jev_runner may execute. */
+const runnerExecutable = [runnerWriter, "jev_lock_project_scope(uuid)"];
 
 /**
  * Audited source of truth for the final PL/pgSQL body of each approved writer.
@@ -40,7 +44,8 @@ const auditedWriterFiles = new Map([
   ["jev_lock_project_scope(uuid)", "0014_controlled_project_scope_lock.sql"],
   ["jev_lock_actor_authorization(uuid,uuid)", "0024_github_authorization_serialization.sql"],
   ["jev_issue_password_reset(uuid,text,text)", "0027_password_recovery.sql"],
-  ["jev_consume_password_reset(text,text)", "0027_password_recovery.sql"]
+  ["jev_consume_password_reset(text,text)", "0027_password_recovery.sql"],
+  [runnerWriter, "0046_runner_boundary.sql"]
 ]);
 
 function extractAuditedWriterBody(sql, signature) {
@@ -81,6 +86,33 @@ function parseConnection(value, label) {
     assert(allowed.has(key), label + " has forbidden connection option: " + key);
   }
   return url;
+}
+
+async function validateRunnerBoundary(pool) {
+  // PLT-033: the runner role is optional (agents off), but once it exists it must stay restricted.
+  const role = (await pool.query(`SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
+      OR r.rolinherit OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid) AS unsafe
+    FROM pg_catalog.pg_roles r WHERE r.rolname = 'jev_runner'`)).rows[0];
+  const open = (await pool.query(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+      CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+     WHERE p.proname IN ('jev_runner_transition','jev_runner_marker') AND p.pronamespace = 'public'::pg_catalog.regnamespace
+       AND a.privilege_type = 'EXECUTE' AND (a.grantee = 0 OR a.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'jev_runtime'))) AS open`)).rows[0].open;
+  assert(!open, "runner functions must not be executable by PUBLIC or jev_runtime");
+  if (!role) return "absent";
+  const excess = (await pool.query(`SELECT
+      has_table_privilege('jev_runner','public.auth_sessions','SELECT,INSERT,UPDATE,DELETE')
+      OR has_column_privilege('jev_runner','public.users','password_hash','SELECT')
+      OR has_any_column_privilege('jev_runner','public.users','INSERT,UPDATE')
+      OR has_table_privilege('jev_runner','public.provider_credentials','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.provider_credential_secrets','SELECT,INSERT,UPDATE,DELETE')
+      OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
+      OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
+      OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
+      OR has_any_column_privilege('jev_runner','public.approvals','INSERT,UPDATE')
+      OR has_any_column_privilege('jev_runner','public.deployments','INSERT,UPDATE')
+      OR has_function_privilege('jev_runner','public.jev_transition_task(uuid,text,text,text,text,jsonb)','EXECUTE') AS excess`)).rows[0].excess;
+  assert(!role.unsafe && !excess, "jev_runner is not restricted");
+  return "PASS";
 }
 
 async function validateMigrationHistory(pool) {
@@ -178,6 +210,8 @@ async function validateControlledWriters(pool) {
             acl.grantee NOT IN (p.proowner, runtime.oid)
             OR (acl.grantee = runtime.oid AND acl.is_grantable)
           )
+          AND NOT (signatures.signature = ANY($2::text[]) AND NOT acl.is_grantable
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'jev_runner' AND r.oid = acl.grantee))
       ) AS safe_execute_acl
     FROM pg_catalog.unnest($1::text[]) AS signatures(signature)
     LEFT JOIN pg_catalog.pg_proc p
@@ -188,15 +222,15 @@ async function validateControlledWriters(pool) {
       ON schema.oid = ledger.relnamespace AND schema.nspname = 'public'
     JOIN pg_catalog.pg_roles runtime ON runtime.rolname = 'jev_runtime'
     WHERE ledger.relname = 'schema_migrations' AND ledger.relkind = 'r'
-  `, [controlled]);
-  assert(result.rows.length === controlled.length,
+  `, [[...controlled, runnerWriter], runnerExecutable]);
+  assert(result.rows.length === controlled.length + 1,
     "missing migration ledger or controlled PostgreSQL writers");
   for (const writer of result.rows) {
     const config = writer.config;
     const pinned = Array.isArray(config) && config.length === 1 &&
       config[0].replace(/\s+/g, "") === "search_path=pg_catalog,public,pg_temp";
     assert(writer.exists && writer.security_definer && writer.trusted_owner &&
-      !writer.runtime_owned && writer.can_execute && writer.safe_execute_acl && pinned,
+      !writer.runtime_owned && writer.can_execute === (writer.signature !== runnerWriter) && writer.safe_execute_acl && pinned,
       "controlled writer has unsafe owner, EXECUTE ACL, SECURITY DEFINER or search_path: " +
       writer.signature);
     const auditedFile = auditedWriterFiles.get(writer.signature);
@@ -209,7 +243,7 @@ async function validateControlledWriters(pool) {
       "controlled writer implementation drifted from immutable audited migrations: " +
       writer.signature);
   }
-  return result.rows.length;
+  return controlled.length;
 }
 
 /**
@@ -252,7 +286,7 @@ async function validateDefinerSurface(pool) {
         WHERE p.oid = pg_catalog.to_regprocedure('public.' || allowed.signature)
       )
     ORDER BY p.oid::pg_catalog.regprocedure::text
-  `, [controlled]);
+  `, [[...controlled, runnerWriter]]);
   assert(results.rows.length === 0,
     "unapproved SECURITY DEFINER routine exists outside the controlled writer allowlist");
 }
@@ -288,7 +322,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 51,
+  assert(expected.size === 59,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -728,6 +762,7 @@ export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
     await validateRewriteRules(runtimePool);
     await validateApprovalReferenceConstraint(runtimePool);
     await validateCheckConstraintSurface(runtimePool);
+    const runnerRole = await validateRunnerBoundary(migrationPool);
     const managed = await validateMigratorOwnership(migrationPool);
     const counts = await validateMigrationHistory(runtimePool);
     return {
@@ -736,6 +771,7 @@ export async function verifyDatabaseTopology({ runtimeUrl, migrationUrl }) {
       protected_tables: guarded.length,
       privilege_checks: "4/4 PASS",
       controlled_writers: writers,
+      runner_role: runnerRole,
       migrator_objects_checked: managed,
       verified_migrations: counts
     };

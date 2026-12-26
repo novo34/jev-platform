@@ -55,14 +55,33 @@ Only the API holds `JEV_SECRET_ENCRYPTION_KEY`. The developer and verifier runne
 - With the API unreachable the runner retries after 2, 10 and 30 s, then records a `BLOCKED` call with `SECRET_STORE_UNAVAILABLE` before any budget reservation: nothing is spent. A developer run ends `FAILED` (`ALL_PROVIDERS_FAILED`, needs a new handoff); a verification ends `CANCELLED` and the same head can be queued again.
 - Network: the response carries the key. Reach the API only over a private or encrypted network. `deploy/staging/nginx.conf` answers 404 for `/api/internal`; any other proxy in front of the API must do the same, and the API port must not be published.
 
-### What this does not protect
+### Runner boundary (PLT-033)
 
-The runner still uses the shared `jev_runtime` database role:
+The runners use their own database role, `jev_runner`, and hold neither the encryption key nor the GitHub App key.
 
-- It can read `provider_credential_secrets`. Without the encryption key that material is useless.
-- It can write `jobs`, `task_runs` and `worker_instances`, the records the API decides from. A compromised runner that holds the runner secret can **forge a running job** and obtain the key of any organization that has a task, one at a time. What changes is that it cannot decrypt the table offline, every delivery leaves an audit event, and removing `JEV_RUNNER_SECRET` from the API stops it. Closing this needs a separate database role for runners with narrower grants.
-- A delivered key stays valid at the provider: after a suspected compromise rotate the provider keys, not only the runner secret.
-- The GitHub App private key is still on the runner. With it the holder can mint tokens for **every installation of the App, that is every organization and repository that installed it**, with all of the App's permissions (contents and pull requests read/write; actions, checks, commit statuses and administration read): push to unprotected branches and open or merge what branch protection allows. The same pattern could remove it later: deliver the read-only clone token of the job's repository from the API, and have the API execute the branch, commit and pull request actions instead of handing out write access.
+- Database role: `packages/db/security/provision-runner-role.sql` after the migrations (`0046`), as the schema owner
+  (the first time the role is created by a database administrator). The password comes from the environment:
+  `psql ... -c '\getenv p JEV_RUNNER_DB_PASSWORD' -c "ALTER ROLE jev_runner PASSWORD :'p'"`, or `\password jev_runner`.
+  No sessions, password hashes, provider credentials, job or GitHub ledger inserts, approvals or deployments. Its only task
+  transitions are `jev_runner_transition` (developer `RUNNING -> VERIFYING`; verifier `VERIFYING -> VERIFIED | RUNNING`,
+  for the task of a `RUNNING` job). A runner refuses to start with a connection that has more than that, with
+  `JEV_GITHUB_APP_PRIVATE_KEY_FILE` or with `JEV_STAGING_DEPLOYER=1` (the deployer stays in an ordinary worker on
+  `jev_runtime`: it runs no repository code and needs other writes).
+- GitHub: `POST /internal/runs/:jobId/clone-token` gives a read-only token of the job's repository (kept in memory,
+  valid as long as GitHub says, one hour at most). `POST /internal/runs/:jobId/github` runs, in the API, only the
+  developer's branch, commit (paths inside the handoff's `authorized_resources`) and pull request, and the reads of
+  the job's own pull request and checks, as the person who asked for the run. Same job checks as the credential.
+
+What a compromised runner can still do (SEC-008 and SEC-009 in [security/findings.json](security/findings.json)):
+
+- All runners share the secret and the role, so it can act for **any runner job**, not only its own: claim queued
+  developer and verifier jobs of any organization, read the worker id of a running one and obtain its provider key and
+  clone token, commit inside the authorized paths of its branch, fail it or requeue it.
+- It can write false spend (blocking a budget), audit events as an agent and notifications for projects with runner jobs.
+- A verifier runner produces the evidence the signer reads: it can obtain `VERIFIED` and a signature for the task it is
+  verifying. Human approval and merge stay out of its reach.
+- A delivered key stays valid at the provider: after a suspected compromise rotate the provider keys and the runner
+  secret, and set a new `jev_runner` password.
 
 ## Versioned secrets and workspaces
 
