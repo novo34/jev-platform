@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code = message) {
+  constructor(readonly status: number, message: string, readonly code = message, readonly failures: string[] = []) {
     super(message);
   }
 }
@@ -19,7 +19,7 @@ async function request(path: string, options: RequestInit): Promise<Response> {
     const body = await response.json().catch(() => ({ error: "REQUEST_FAILED" }));
     throw new ApiError(response.status, body.message ??
       (typeof body.error === "object" ? body.error?.message : body.error) ?? `HTTP ${response.status}`,
-      typeof body.error === "string" ? body.error : undefined);
+      typeof body.error === "string" ? body.error : undefined, Array.isArray(body.failures) ? body.failures : []);
   }
 
   return response;

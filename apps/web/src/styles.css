@@ -498,3 +498,7 @@ button[aria-pressed="true"] {
 .counts li {
   margin-bottom: 0.35rem;
 }
+
+/* PLT-025 */
+.attachment { min-width: 0; overflow-wrap: anywhere; }
+.attachment img { display: block; max-width: 100%; max-height: 12rem; }

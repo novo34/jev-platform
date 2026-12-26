@@ -1,3 +1,5 @@
+import type { PoolClient } from "pg";
+
 export type OrderStatus =
   | "PLANNED"
   | "READY"
@@ -53,6 +55,8 @@ export interface CreateWorkOrderInput {
   constraints?: unknown[];
   acceptanceCriteria?: string[];
   attachments?: unknown[];
+  /** Runs inside the order's transaction (PLT-025: attachments and quota commit or roll back with it). */
+  onInsert?: (client: PoolClient, orderId: string) => Promise<void>;
   requirements?: RequirementInput[];
   /**
    * IntentBrief document (Foundation schema). Mandatory for new orders when the

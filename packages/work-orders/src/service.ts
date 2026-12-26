@@ -941,6 +941,7 @@ export class WorkOrderService {
       );
 
       orderId = orderResult.rows[0].id as string;
+      await input.onInsert?.(client, orderId);
       for (const requirement of input.requirements ?? []) {
         await client.query(
           `INSERT INTO requirements (

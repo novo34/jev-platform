@@ -14,6 +14,7 @@ import { registerProviderRoutes } from "./providers.js";
 import { registerBudgetRoutes } from "./budget.js";
 import { registerNotificationRoutes } from "./notifications.js";
 import { registerDashboardRoutes } from "./dashboard.js";
+import { registerIntakeRoutes } from "./intake.js";
 import { registerCostRoutes } from "./costs.js";
 import { registerProjectOverviewRoutes } from "./project-overview.js";
 import { registerRequirementGraphRoutes } from "./requirement-graph.js";
@@ -139,6 +140,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
+    registerIntakeRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerCommandRoutes(app, options.pool, control, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,

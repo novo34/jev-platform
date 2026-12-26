@@ -1,5 +1,6 @@
-import React, { FormEvent, useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api.js";
+import { Attachments, NewOrder } from "./Intake.js";
 import { Badge, BUDGET, BudgetForm, money, when, type Policy } from "./Dashboard.js";
 
 // PLT-020. One project. Mounted with key={projectId}, so nothing of another project can stay on screen or
@@ -13,7 +14,7 @@ interface Overview {
     state: string; policy: Policy | null; timeZone: string;
     daySpentChf: number; dayReservedChf: number; monthSpentChf: number; monthReservedChf: number;
   } | null;
-  orders: Paged<{ id: string; objective: string; status: string; priority: string; updatedAt: string }> | null;
+  orders: Paged<{ id: string; objective: string; status: string; priority: string; updatedAt: string; attachments: number }> | null;
   tasks: Paged<{ id: string; title: string; status: string; risk: string; updatedAt: string }> | null;
   github: {
     repositories: { total: number; items: Array<{ id: string; fullName: string; role: string; defaultBranch: string;
@@ -32,16 +33,6 @@ const PAGE = 20;
 const RUN = { QUEUED: "En cola", RUNNING: "En ejecución", SUCCEEDED: "Terminado", FAILED: "Fallido", CANCELLED: "Cancelado" };
 const KIND = { VERIFIER: "Verificador", DEVELOPER: "Desarrollador" };
 const VERDICT = { PASSED: "aprobado", REJECTED: "rechazado" };
-const ORDER_ERRORS: Record<string, string> = {
-  FORBIDDEN: "Tu rol no puede crear órdenes en este proyecto.",
-  INTENT_MODEL_NOT_CONFIGURED: "No hay modelo configurado para interpretar órdenes. No se ha gastado nada.",
-  INTENT_GATEWAY_NOT_CONFIGURED: "La interpretación de órdenes no está configurada en este entorno.",
-  PRICING_REQUIRED: "Falta el precio verificado del modelo. No se ha gastado nada.",
-  BUDGET_POLICY_REQUIRED: "El proyecto no tiene presupuesto. Un administrador debe definirlo.",
-  BUDGET_EXCEEDED: "El presupuesto del proyecto no cubre la siguiente llamada al modelo.",
-  BUDGET_CURRENCY_UNSUPPORTED: "Hay costes en una moneda distinta de CHF y no se puede comprobar el presupuesto."
-};
-
 /** `value` stays while the same project reloads; an answer of a superseded request is dropped. */
 function useLoad<T>(path: string, onExpired: () => void, version: number) {
   const [state, setState] = useState<{ value?: T; failure?: ApiError | Error; loading: boolean }>({ loading: true });
@@ -84,44 +75,6 @@ function Panel({ id, title, total, data, children }: {
       <h2 id={`${id}-title`}>{title}{total === undefined ? null : <span className="muted"> ({total})</span>}</h2>
       {data ? children() : <p className="error" role="alert">No se pudo cargar esta sección.</p>}
     </section>
-  );
-}
-
-function NewOrder({ projectId, onCreated, onExpired }: { projectId: string; onCreated: () => void; onExpired: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; failed: boolean }>();
-
-  async function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const objective = String(new FormData(form).get("objective")).trim();
-    if (!objective || !window.confirm("Crear la orden llama al modelo y consume presupuesto del proyecto. ¿Continuar?")) return;
-    setBusy(true); setMessage(undefined);
-    try {
-      await api(`/projects/${projectId}/work-orders`, { method: "POST", body: JSON.stringify({ objective }) });
-      form.reset();
-      setMessage({ text: "Orden creada.", failed: false });
-      onCreated();
-    } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 401) return onExpired();
-      setMessage({ failed: true, text: (caught instanceof ApiError && ORDER_ERRORS[caught.code]) ||
-        "No se pudo confirmar la creación. Revisa la lista de órdenes antes de repetirla." });
-      onCreated();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <details>
-      <summary>Crear orden</summary>
-      <form className="budget-form" onSubmit={create}>
-        <label>Objetivo<textarea name="objective" required maxLength={20000} rows={3} /></label>
-        <button type="submit" className="primary" disabled={busy}>Crear orden</button>
-        {message ? <p className={message.failed ? "error" : "status-message"} role={message.failed ? "alert" : "status"}>
-          {message.text}</p> : null}
-      </form>
-    </details>
   );
 }
 
@@ -220,12 +173,14 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
         }}</Panel>
 
         <Panel id="orders" title="Órdenes" total={data.orders?.total} data={data.orders}>{() => <>
-          {data.canCreateOrder ? <NewOrder projectId={projectId} onCreated={reload} onExpired={onExpired} /> : null}
+          {data.canCreateOrder ? <NewOrder projectId={projectId} repositories={data.github?.repositories.items ?? []} onCreated={reload} onExpired={onExpired} /> : null}
           {data.orders!.total === 0 ? <p className="muted">No hay órdenes.</p> : <>
             <Counts rows={data.orders!.byStatus} />
             <ul className="rows">{data.orders!.items.map((order) => <li key={order.id}>
               <div className="row-heading"><h3>{order.objective}</h3><Badge state={order.status} /></div>
               <p className="muted small">{order.priority} · {when(order.updatedAt)}</p>
+              {order.attachments ? <Attachments projectId={projectId} orderId={order.id} count={order.attachments}
+                onExpired={onExpired} /> : null}
             </li>)}</ul>
             <Pager name="órdenes" offset={data.orders!.offset} shown={data.orders!.items.length}
               total={data.orders!.total} go={go("orders")} />

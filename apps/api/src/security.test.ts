@@ -137,6 +137,14 @@ beforeAll(async () => {
     required_evidence: [], unresolved_decisions: [], specification_depth: "L0"
   } });
 
+  ids.attachmentId = randomUUID();
+  await admin.query(
+    `INSERT INTO intake_attachments (id, organization_id, project_id, order_id, position, kind, role, source,
+       filename, mime_type, size_bytes, sha256, content, created_by)
+     VALUES ($1::uuid,$2,$3,$4,0,'FILE','REQUIREMENT_DOCUMENT','upload://' || $1::uuid::text,$5,'text/plain',
+       octet_length($6::bytea), encode(sha256($6::bytea), 'hex'), $6, $7)`,
+    [ids.attachmentId, orgA, projectA, order.id, `${MARK}.txt`, Buffer.from(`${MARK} contents`), userIds.admin]);
+
   const task = `/projects/${projectA}/tasks/${ids.taskId}`;
   ids.blueprintId = (await ok("POST", `${task}/blueprint`, { blueprint: blueprint })).blueprint.blueprint_id;
   await ok("POST", `${task}/workflows`);
@@ -227,6 +235,10 @@ const ROUTES: Record<string, Row> = {
   "GET /costs": [read404, undefined, ofProject],
   "GET /costs.csv": [read404, undefined, ofProject],
   [`GET ${P}/overview`]: [read404],
+  // PLT-025: whoever cannot read the project, CLIENT included, is told nothing is there.
+  [`POST ${P}/intake`]: [all403, () => ({ text: "o" })],
+  [`GET ${P}/orders/:orderId/attachments`]: [[404, 404, 404, 200]],
+  [`GET ${P}/attachments/:attachmentId/content`]: [[404, 404, 404, 200]],
   [`GET ${P}/report`]: [read404],
   [`GET ${P}/budget`]: [read403],
   [`PUT ${P}/budget`]: [all403, () => ({ monthlyLimitChf: 1, dailyLimitChf: null, taskLimitChf: null })],

@@ -48,6 +48,25 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-025, Multimodal Intake (rama `feat/plt-025-entrada`, sobre PLT-048), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0050`.
+- Hecho: `POST /projects/:projectId/intake`, adjuntos inmutables con rol en PostgreSQL, lectura y descarga, y en el
+  panel el formulario de orden con archivos y enlaces. Contrato en
+  [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#multimodal-intake-plt-025).
+- Límites: el pedido exige texto; los enlaces no se descargan ni resuelven; sin antivirus ni filtro de credenciales en
+  imágenes y PDF; límite de peticiones por proceso; sin modelo configurado no se crea el pedido.
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): api 206 (28 archivos), work-orders 157
+  (1 omitida), db 46 más `backup-restore` repetida con `--hookTimeout=60000` (con 10 s su preparación caducó),
+  navegador 20, build, typecheck, `check-secrets`, `check-security-findings`, `verify-db-topology` PASS y
+  `git diff --check`.
+- No comprobado: nginx real (la ubicación nueva no se ha cargado), modelo real, PostgreSQL 16, Docker, despliegue,
+  lector de pantalla, CI, Greptile ni revisión independiente.
+- Reanudación: revisión independiente y PR con CI sobre su SHA; aplicar 0050 y repetir el provisionado antes que el
+  código.
+
+### Sesión anterior
+
 PLT-048, higiene del repositorio y reutilización (rama `feat/plt-048-higiene`, sobre PLT-024), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin permisos ni dependencias nuevas; migración `0048`.
