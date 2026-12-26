@@ -128,10 +128,22 @@ function stagingHost(url: string): string | null {
 const STORED_HOST_SQL =
   "lower(substring(staging_url from '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/@?#]*@)?([^/:?#]+)'))";
 
+/** One staging host, one repository. `ownProject` may keep the host it already has. */
+async function claimStagingHost(client: PoolClient, host: string, ownProject: string | null = null): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 52))", [host]);
+  const taken = await client.query(
+    `SELECT 1 FROM repositories WHERE staging_url IS NOT NULL AND ${STORED_HOST_SQL} = $1
+        AND project_id IS DISTINCT FROM $2::uuid LIMIT 1`, [host, ownProject]);
+  if (taken.rowCount) throw new ProjectRegistryError("STAGING_URL_IN_USE", "staging URL is already in use");
+}
+
 export class ProjectRegistryService {
   constructor(private readonly pool: Pool) {}
 
-  async register(input: RegisterProjectInput): Promise<RegisteredProject> {
+  /** `inTransaction` runs before COMMIT: what it throws rolls the registration back. */
+  async register(
+    input: RegisterProjectInput, inTransaction?: (client: PoolClient, projectId: string) => Promise<void>
+  ): Promise<RegisteredProject> {
     validateProject(input);
     const client = await this.pool.connect();
 
@@ -166,12 +178,7 @@ export class ProjectRegistryService {
         hosts.add(host);
       }
       // Locks are taken in sorted order so concurrent registrations (A/B and B/A) cannot deadlock (40P01).
-      for (const host of [...hosts].sort()) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 52))", [host]);
-        const taken = await client.query(
-          `SELECT 1 FROM repositories WHERE staging_url IS NOT NULL AND ${STORED_HOST_SQL} = $1 LIMIT 1`, [host]);
-        if (taken.rowCount) throw new ProjectRegistryError("STAGING_URL_IN_USE", "staging URL is already in use");
-      }
+      for (const host of [...hosts].sort()) await claimStagingHost(client, host);
 
       for (const repo of input.repositories) {
         const repoResult = await client.query(
@@ -228,8 +235,38 @@ export class ProjectRegistryService {
         );
       }
 
+      await inTransaction?.(client, projectId);
       await client.query("COMMIT");
       return await this.get(projectId);
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** SETUP to ACTIVE with what ACTIVE requires: the staging URL of the primary repository and its own database. */
+  async activate(
+    organizationId: string, projectId: string, stagingUrl: string,
+    inTransaction?: (client: PoolClient) => Promise<void>
+  ): Promise<void> {
+    const host = stagingHost(stagingUrl);
+    if (!host) throw new ProjectRegistryError("INVALID_PROJECT", "staging URL is required");
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const claimed = await client.query(
+        `UPDATE projects SET status = 'ACTIVE', updated_at = NOW()
+          WHERE id = $1 AND organization_id = $2 AND status = 'SETUP'`, [projectId, organizationId]);
+      if (!claimed.rowCount) throw new ProjectRegistryError("PROJECT_NOT_IN_SETUP");
+      await claimStagingHost(client, host, projectId);
+      const updated = await client.query(
+        `UPDATE repositories SET staging_url = $2, staging_database_enabled = TRUE
+          WHERE project_id = $1 AND primary_repository`, [projectId, stagingUrl]);
+      if (!updated.rowCount) throw new ProjectRegistryError("REPOSITORY_NOT_FOUND");
+      await inTransaction?.(client);
+      await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;

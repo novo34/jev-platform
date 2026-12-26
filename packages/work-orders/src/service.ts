@@ -205,7 +205,7 @@ export interface ReevaluateBlockedTasksResult {
  * Promise.all and a single connection must not receive concurrent queries.
  * Transactions must not overlap: callers run sequentially.
  */
-function singleClientPool(client: PoolClient): Pool {
+export function singleClientPool(client: PoolClient): Pool {
   let tail: Promise<unknown> = Promise.resolve();
   const query = (text: string, values?: unknown[]) => {
     const result = tail.then(() => client.query(text, values));

@@ -122,8 +122,9 @@ beforeAll(async () => {
     await admin.query("INSERT INTO project_memberships (project_id, user_id, role) VALUES ($1,$2,$3)", [projectA, userIds[who], users[who][1]]);
   }
   await admin.query(
-    `INSERT INTO repositories (id, project_id, full_name, role, primary_repository, default_branch, staging_branch)
-     VALUES ($1,$2,$3,'backend',TRUE,'main','staging')`, [repository, projectA, `novo34/${MARK}-${repository}`]);
+    `INSERT INTO repositories (id, project_id, full_name, role, primary_repository, default_branch, staging_branch, staging_url)
+     VALUES ($1,$2,$3,'backend',TRUE,'main','staging',$4)`,
+    [repository, projectA, `novo34/${MARK}-${repository}`, `https://${repository}.example.test`]);
 
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
@@ -349,6 +350,13 @@ const ROUTES: Record<string, Row> = {
   [`POST ${P}/orders/:orderId/acceptance-contract`]: [all403],
   [`POST ${P}/orders/:orderId/tasks`]: [all403, () => ({ title: "t" })],
   [`POST ${P}/orders/:orderId/reevaluate-blocked-tasks`]: [all403],
+  [`GET ${P}/pending-orders`]: [all403],
+  // ADMIN only. A foreign ADMIN is in its own organization; a taken staging host keeps this sweep from writing.
+  "POST /projects": [[409, 403, 403, 403], () => ({ name: "o", repository: "o/o", stagingUrl: `https://${repository}.example.test` })],
+  [`POST ${P}/activate`]: [all403, () => ({ stagingUrl: "https://o.example.test", stagingDatabase: true })],
+  [`GET ${P}/orders/:orderId`]: [all403],
+  [`POST ${P}/orders/:orderId/start`]: [all403, () => ({ title: "t", risk: "R1", resources: ["src"], objective: "o",
+    intentVersion: 1, contractVersion: 1 })],
   // Execution plan reads need project:write too: context packs carry internal text.
   [`POST ${P}/tasks/:taskId/blueprint`]: [all403, () => ({ blueprint })],
   [`GET ${P}/blueprints/:blueprintId`]: [all403],

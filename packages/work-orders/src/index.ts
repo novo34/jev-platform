@@ -1,6 +1,7 @@
 export * from "./types.js";
 export {
   WorkOrderService,
+  singleClientPool,
   DEFAULT_INTENT_CLARIFY_ROUNDS,
   INTAKE_WORK_TYPE,
   resolveAmbiguityThreshold,

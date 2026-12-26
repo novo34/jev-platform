@@ -261,17 +261,18 @@ export class ControlService {
       case "PAUSE_PROJECT":
       case "RESUME_PROJECT": {
         const nextStatus = command.action === "PAUSE_PROJECT" ? "PAUSED" : "ACTIVE";
+        // Leaving SETUP needs a staging of its own: ProjectRegistryService.activate.
         const result = await client.query(
           `UPDATE projects
               SET status = $2, updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status <> 'SETUP'
             RETURNING id, name, status, priority`,
           [command.projectId, nextStatus]
         );
 
         const project = result.rows[0];
         if (!project) {
-          throw new ControlError("NOT_FOUND", "project not found");
+          throw new ControlError("CONFLICT", "PROJECT_IN_SETUP");
         }
         return { project };
       }
