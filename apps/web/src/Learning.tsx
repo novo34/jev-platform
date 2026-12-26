@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api.js";
 import { when } from "./Dashboard.js";
+import { Release } from "./Release.js";
 
-// PLT-045. Read only: health per skill or role and the proposals, as the server says them. null is
+// PLT-045. Health per skill or role and the proposals, as the server says them (flow: Release.tsx). null is
 // "nothing measured", never zero. Candidate text is untrusted and rendered as text only.
 interface Health {
   skill_id: string; subject: "AGENT_ROLE" | "SKILL"; activation_count: number | null; successful_activations: number | null;
   false_activations: number | null; missed_activations: number | null; verifier_failure_rate: number | null;
   correction_rate: number | null; average_cost: number | null; average_latency_ms: number | null; overlap_score: number | null;
-  freshness: string | null; evidence: string[];
+  freshness: string | null; evidence: string[]; benchmark_status: string; recommendation: string;
 }
 interface Learned {
   candidate_id: string; version: number; kind: string; scope: "PROJECT" | "ORGANIZATION"; statement: string; confidence: number;
@@ -28,6 +29,7 @@ const STATUS: Record<string, string> = {
   CANDIDATE: "Propuesta, sin confirmar", EVALUATING: "En evaluación", APPROVED: "Aprobado", REJECTED: "Descartado",
   SUPERSEDED: "Sustituido"
 };
+const BENCHMARK: Record<string, string> = { NOT_RUN: "no ejecutado", PASS: "favorable", FAIL: "con regresiones", INCONCLUSIVE: "sin conclusión" };
 const percent = (value: number) => `${Math.round(value * 100)} %`;
 const METRICS: Array<[keyof Health, string, (value: number) => string]> = [
   ["activation_count", "Activaciones", String], ["successful_activations", "Con éxito", String],
@@ -49,6 +51,7 @@ export function Learning({ onExpired }: { onExpired: () => void }) {
   const [loaded, setLoaded] = useState<{ projectId: string; data: Data }>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
 
   const fail = useCallback((caught: unknown) => {
     if (caught instanceof ApiError && caught.status === 401) return onExpired();
@@ -87,7 +90,7 @@ export function Learning({ onExpired }: { onExpired: () => void }) {
     <>
       <h1>Aprendizaje</h1>
       <p className="muted">Salud de cada habilidad o rol y propuestas de aprendizaje y mejora. Nada de esta pantalla cambia
-        habilidades, roles ni políticas.</p>
+        habilidades, roles ni políticas: una promoción solo queda registrada.</p>
       {error ? <p className="error" role="alert">{error}{" "}
         <button type="button" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Reintentar</button></p> : null}
       {projects?.length === 0 ? <p className="muted">No tienes proyectos.</p> : null}
@@ -103,15 +106,16 @@ export function Learning({ onExpired }: { onExpired: () => void }) {
       {data ? <>
         <section className="panel" aria-labelledby="health-title">
           <h2 id="health-title">Salud por habilidad o rol</h2>
-          <p className="muted small">«Sin datos» significa que nada lo ha medido, no que sea cero. Sin un banco de pruebas
-            todavía no se recomienda mantener, mejorar, fusionar ni retirar.</p>
+          <p className="muted small">«Sin datos» significa que nada lo ha medido, no que sea cero. Solo un banco de pruebas
+            favorable permite recomendar mejorar; lo demás se aplaza.</p>
           <ul className="rows">{data.skills.map((skill) => <li key={skill.skill_id}>
             <h3>{skill.skill_id} <span className="muted small">{skill.subject === "AGENT_ROLE" ? "rol de agente" : "habilidad"}</span></h3>
             <ul className="counts">{METRICS.map(([key, label, show]) => <li key={key}>
               {label}: {skill[key] === null ? <span className="muted">sin datos</span> : <strong>{show(skill[key] as number)}</strong>}
             </li>)}</ul>
             <p className="muted small">Último dato: {skill.freshness ? when(skill.freshness) : "sin datos"} · Banco de
-              pruebas: no ejecutado · Recomendación: aplazar</p>
+              pruebas: {BENCHMARK[skill.benchmark_status] ?? skill.benchmark_status} · Recomendación:{" "}
+              {skill.recommendation === "IMPROVE" ? "mejorar" : "aplazar"}</p>
             {skill.evidence.length ? <details><summary>Evidencia ({skill.evidence.length})<span className="sr-only"> de {skill.skill_id}</span></summary>
               <ul>{skill.evidence.map((ref) => <li key={ref}><code>{ref}</code></li>)}</ul></details> : null}
           </li>)}</ul>
@@ -142,7 +146,7 @@ export function Learning({ onExpired }: { onExpired: () => void }) {
           {data.improvements.length === 0 ? <p className="muted">No hay mejoras propuestas.</p> : <ul className="rows">
             {data.improvements.map((item) => <li key={item.candidate_id}>
               <h3>{item.problem}</h3>
-              <p className="small">{item.improvement_type} · riesgo {item.risk} · propuesta, sin aplicar</p>
+              <p className="small">{item.improvement_type} · riesgo R4 (declarado {item.risk}) · sin aplicar</p>
               <details><summary>Detalle y evidencia<span className="sr-only"> de {item.problem}</span></summary>
                 <Texts title="Cambio propuesto" items={[item.proposed_change]} />
                 <Texts title="Beneficio esperado" items={[item.expected_benefit]} />
@@ -150,6 +154,10 @@ export function Learning({ onExpired }: { onExpired: () => void }) {
                 <Texts title="Cómo se deshace" items={[item.rollback_concept]} />
                 <Texts title="Plan de evaluación" items={[item.evaluation_plan]} />
                 <Texts title="Evidencia" items={item.evidence} />
+              </details>
+              <details onToggle={(event) => { const open = event.currentTarget.open; setOpened((old) => ({ ...old, [item.candidate_id]: open })); }}>
+                <summary>Evaluación y promoción<span className="sr-only"> de {item.problem}</span></summary>
+                {opened[item.candidate_id] ? <Release projectId={projectId} candidateId={item.candidate_id} onExpired={onExpired} /> : null}
               </details>
             </li>)}
           </ul>}

@@ -48,6 +48,27 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-046 y PLT-047, evaluación por repetición y canario supervisado (rama `feat/plt-046-evaluacion`, sobre PLT-026/027), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias; migración `0055`. Ninguna llamada a un modelo real.
+- Hecho: corpus versionado con huella, repetición base/candidata por el Model Gateway en el worker (apagado por
+  defecto y con aprobación del tope de gasto), informe derivado e inmutable en la base, flujo R4 impuesto por
+  disparadores con reversión forzada del canario fallido, y su panel. `benchmark_status` de PLT-045 usa ya los
+  informes. Contrato y límites en
+  [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#replay-evaluation-and-supervised-canary-plt-046-plt-047).
+- Límites: el canario es una repetición en sombra, no sirve trabajo real; la promoción solo se registra y el cambio
+  lo aplica una persona por PR o migración; la prueba de reversión es una declaración; `RUNTIME` y `TOOLING` no
+  se pueden evaluar; el corpus se crea solo por API; el ruido de latencia puede dar `PASS`.
+- Validaciones (PostgreSQL 18 desechable): build, typecheck, db 46, work-orders 157 (1 omitida), api 220
+  (30 archivos), worker 242 (2 omitidas), navegador 22, `check-secrets`, `check-security-findings` (9, ninguno
+  bloquea) y `verify-db-topology` PASS (53 migraciones).
+- No comprobado: modelo y clave reales, proceso worker arrancado con la activación, PostgreSQL 16, Docker,
+  despliegue, lector de pantalla, resto de paquetes, CI, Greptile ni revisión independiente.
+- Siguiente acción: PR con CI y revisión sobre su SHA; aplicar `0055` y repetir el provisionado
+  antes que el código. Activar el evaluador exige autorización del operador por el gasto.
+
+### Sesión anterior
+
 PLT-026 y PLT-027, canales de Telegram y WhatsApp (rama `feat/plt-026-canales`, sobre PLT-028), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0054`.

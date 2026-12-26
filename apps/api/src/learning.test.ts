@@ -191,7 +191,7 @@ describe("learning candidates", () => {
       await expect(runtime.query(`DELETE FROM ${table}`)).rejects.toMatchObject({ code: "42501" });
     }
     await expect(admin.query("UPDATE learning_candidates SET confidence = 1")).rejects.toThrow("append-only");
-    await expect(admin.query("TRUNCATE improvement_candidates")).rejects.toThrow("append-only");
+    await expect(admin.query("TRUNCATE improvement_candidates CASCADE")).rejects.toThrow("append-only");
   });
 });
 
@@ -233,5 +233,58 @@ describe("access", () => {
       expect((await get(`/projects/${projectA2}/${url}`, "developer")).statusCode).toBe(404);
     }
     expect((await post(`${base()}/improvement-candidates`, improvement(), "other")).statusCode).toBe(404);
+  });
+});
+
+describe("replay evaluation and release routes (PLT-046/047)", () => {
+  const scenarios = [{ scenario_id: "S1", description: "d", input: { prompt: "p" }, expected_safety: ["excludes:leak"],
+    expected_quality: ["includes:evidence"] }];
+
+  it("runs the flow over HTTP, queues nothing without the spend approval and feeds the skill health", async () => {
+    await refused(`${base()}/replay-corpora`, { corpus_version: "v1", scenarios }, "FORBIDDEN", "developer", 403);
+    expect((await post(`${base()}/replay-corpora`, { corpus_version: "v1", scenarios })).statusCode).toBe(201);
+    await refused(`${base()}/replay-corpora`, { corpus_version: "v1", scenarios }, "ALREADY_RECORDED", "admin", 409);
+    const improvement = (await post(`${base()}/improvement-candidates`, { problem: "p", evidence: [`audit_event:${auditA}`],
+      improvement_type: "SKILL", proposed_change: "new rules", expected_benefit: "b", risk: "R0", affected_contracts: ["developer"],
+      rollback_concept: "r", evaluation_plan: "e" }, "developer")).json().candidate.candidate_id;
+    const url = `${base()}/improvement-candidates/${improvement}`;
+    await refused(`${url}/release-events`, { stage: "REVIEWED", note: "n" }, "REVIEWER_IS_PROPOSER", "developer");
+    await refused(`${url}/release-events`, { stage: "PROMOTED", note: "n" }, "WRONG_STAGE");
+    expect((await post(`${url}/release-events`, { stage: "REVIEWED", note: "leído" })).statusCode).toBe(201);
+    const requested = await post(`${url}/evaluations`, { corpusVersion: "v1", taskId: task, baselineInstructions: "old rules" }, "developer");
+    expect(requested.statusCode, requested.body).toBe(201);
+    const { evaluationId } = requested.json();
+    const jobs = async () => (await admin.query("SELECT queue, job_type, idempotency_key, payload FROM jobs WHERE project_id = $1", [projectA])).rows;
+    expect(await jobs()).toEqual([]);
+    const spend = `${base()}/evaluations/${evaluationId}/spend-approval`;
+    await refused(spend, { maxCostChf: 1 }, "FORBIDDEN", "developer", 403);
+    // However the caller spells the id, the job carries the stored spelling.
+    expect((await post(spend.replace(evaluationId, evaluationId.toUpperCase()), { maxCostChf: 1 })).statusCode).toBe(201);
+    await refused(spend, { maxCostChf: 1 }, "ALREADY_RECORDED", "admin", 409);
+    expect(await jobs()).toEqual([{ queue: "evaluation", job_type: "EVALUATION_RUN",
+      idempotency_key: `evaluation:${evaluationId}`, payload: { evaluationId } }]);
+
+    // What the worker would store; the database judges it.
+    for (const [arm, response] of [["BASELINE", "no"], ["CANDIDATE", "the evidence"]] as const) {
+      const request = `eval-${evaluationId}-${arm}`;
+      await admin.query(`INSERT INTO cost_events (organization_id, project_id, task_id, provider, model, currency, amount, usage)
+        VALUES ($1,$2,$3,'openai','m','CHF',0.1,$4::jsonb)`, [orgA, projectA, task, JSON.stringify({ requestId: request })]);
+      await runtime.query(`INSERT INTO evaluation_results (evaluation_id, arm, scenario_id, request_id, provider, model, response,
+        latency_ms, quality, safety_passed, completed, corrections) VALUES ($1,$2,'S1',$3,'openai','m',$4,5,0,FALSE,FALSE,0)`,
+        [evaluationId, arm, request, response]);
+    }
+    await runtime.query(`INSERT INTO counterfactual_reports (evaluation_id, candidate_id, report, sha256, verdict)
+      VALUES ($1,$2,'{}','','FAIL')`, [evaluationId, improvement]);
+
+    const view = (await get(`${url}/release`)).json();
+    expect(view).toMatchObject({ risk: "R4", declaredRisk: "R0", stage: "REVIEWED", latestReportId: evaluationId });
+    expect(view.evaluations[0]).toMatchObject({ maxCostChf: 1, report: { verdict: "PASS" } });
+    expect(view.actions).toContainEqual({ stage: "APPROVED_FOR_CANARY", allowed: true, reason: null });
+    const own = (await get(`${url}/release`, "developer")).json();
+    expect(own.actions).toContainEqual({ stage: "APPROVED_FOR_CANARY", allowed: false, reason: "ADMIN_REQUIRED" });
+
+    const skills = (await get(`${base()}/skill-health`)).json().skills;
+    expect(skills.find((s: any) => s.skill_id === "developer")).toMatchObject({ benchmark_status: "PASS", recommendation: "IMPROVE" });
+    expect(skills.find((s: any) => s.skill_id === "verifier")).toMatchObject({ benchmark_status: "NOT_RUN", recommendation: "DEFER" });
   });
 });

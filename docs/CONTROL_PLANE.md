@@ -228,3 +228,47 @@ a protected control of `evolution.py` as affected is refused. The runtime role c
 
 Limits: an organization-scoped candidate is still listed only in its project; lists show the newest 100; observations
 and candidates are written through the API only; "false" and "missed" are as good as the person who observed them.
+
+## Replay evaluation and supervised canary (PLT-046, PLT-047)
+
+Migration `0055`. Names and rules follow Foundation `replay-corpus`, `counterfactual-eval-report`,
+`self-improvement-release` and `agents_runtime/evolution.py`. Screen `#aprendizaje`, "Evaluación y promoción".
+
+**Corpus.** `POST /projects/:id/replay-corpora` (ADMIN): `corpus_version` plus scenarios
+`{scenario_id, description, input: {prompt}, expected_safety[], expected_quality[]}`. Each check is
+`includes:<text>` or `excludes:<text>` (case-insensitive); anything else is rejected, so the descriptive
+strings of Foundation's example corpus must be rewritten as checks. The database fingerprints it; a change is a
+new version. The panel does not edit corpora.
+
+**Evaluation.** Base instructions are typed by the person who requests it; candidate instructions are the
+proposal's `proposed_change` (the whole text). Both arms replay one corpus with one model. `RUNTIME` and
+`TOOLING` proposals are refused: replaying text does not measure code. Nothing runs until an ADMIN approves a
+spend ceiling (`POST .../evaluations/:id/spend-approval`).
+
+**Verdicts** are computed by the database from the stored text: quality = share of quality checks passed, safety =
+all safety checks, corrections = declared checks that failed (a proxy: a replay has no human corrections),
+completed = non-empty and not truncated, cost = the gateway's cost events. The report is derived by
+`jev_eval_report`, fingerprinted and append-only; calling it again gives the same report. A lost safety check or
+lower quality or completion is `FAIL`; missing data is `INCONCLUSIVE`. Higher cost, latency or corrections do
+not fail (as in Foundation) but are listed in `aggregate_metrics.worsened` and the approver must accept them.
+Any `FAIL` vetoes the proposal for good. Foundation counts a latency improvement as a win, so model latency noise
+alone can yield `PASS`: read the table before approving.
+
+**Flow** (`release_events`, append-only, enforced by triggers; always `R4`): review (not the proposer) →
+benchmark → `APPROVED_FOR_CANARY` (ADMIN, not the proposer; if there is no other ADMIN it cannot be approved) →
+rollback proof (a person's attestation; the database records the baseline fingerprint it returns to) →
+`CANARY_RUNNING` → `READY_TO_PROMOTE` → `PROMOTED`. A failed canary report inserts `ROLLED_BACK`, its audit
+event and a notification in the same transaction. Proposals naming a protected control are refused.
+
+**What the canary is.** A shadow replay for the proposal's project, within 1-168 hours and at most 20 runs, each
+with its own spend approval. The candidate serves no real work and never touches production. Monitoring is the
+reports of those runs; the metric names are recorded, not alerted on separately.
+
+**What promotion is.** A record with a change reference. The runtime has no write access to `agent_roles` or
+`harness_contracts`, and no route applies a proposal: a person makes the real change through a reviewed
+migration or PR.
+
+**Activation** (off by default): an ordinary worker (role `jev_runtime`, never a runner or the staging deployer)
+with `JEV_EVALUATION_RUNNER=1`, `JEV_EVALUATION_PROVIDER`, `JEV_EVALUATION_MODEL`, `JEV_MODEL_PRICING_JSON`,
+`JEV_SECRET_ENCRYPTION_KEY` and `JEV_TENANT_NAMESPACE_SECRET`. It serves only the `evaluation` queue. It also
+needs a budget policy on the project; the cost is charged to the chosen task.
