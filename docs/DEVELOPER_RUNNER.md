@@ -48,7 +48,7 @@ daemon, which is equivalent to root: use a dedicated host and exactly one runner
 leftover `jev.workspace` containers on start). Do not mount the Docker socket into the staging stack.
 
 Set `JEV_DEVELOPER_RUNNER=1` on the API (accepts runs) and on the runner worker. The runner worker
-also needs `DATABASE_URL` (`jev_runtime`), a unique `WORKER_ID`, Docker CLI and daemon, egress to the
+also needs `DATABASE_URL` (role `jev_runner`, [runner boundary](MODEL_GATEWAY.md#runner-boundary-plt-033)), a unique `WORKER_ID`, Docker CLI and daemon, egress to the
 provider, GitHub and the npm registry, and:
 
 | Variable | Content |
@@ -58,17 +58,17 @@ provider, GitHub and the npm registry, and:
 | `JEV_RUNNER_API_URL` | Internal address of the API, never the public one |
 | `JEV_RUNNER_SECRET` or `JEV_RUNNER_SECRET_FILE` | Same as the API, 32 characters or more |
 | `JEV_TENANT_NAMESPACE_SECRET` | Prompt tenant namespace |
-| `JEV_GITHUB_APP_ID`, `JEV_GITHUB_APP_PRIVATE_KEY_FILE` | Same App as the API |
 | `JEV_PROMPT_CACHE*` | Optional, as in `docs/MODEL_GATEWAY.md` |
 
 An incomplete configuration stops the worker at start, and so does `JEV_SECRET_ENCRYPTION_KEY` (or
 `_PREVIOUS`): the provider key comes from the API, one running job at a time
 ([runner credentials](MODEL_GATEWAY.md#runner-credentials-plt-032), including what this does not protect).
-The API needs `JEV_RUNNER_SECRET` too. The runner still holds the GitHub App key; neither it, the provider
-key nor the installation tokens enter the task container (the clone token
+The API needs `JEV_RUNNER_SECRET` and the GitHub App too. The runner never holds the App key
+(`JEV_GITHUB_APP_PRIVATE_KEY_FILE` stops it): the API publishes for it. Neither the provider
+key nor the clone token enter the task container (the clone token
 goes to the clone helper on stdin only).
 
-Also required: migration `0037` and both provisioning scripts, a budget policy and provider credential
+Also required: migration `0037` and `0046`, the runtime and runner provisioning scripts, a budget policy and provider credential
 for the organization, the repository linked to the App installation, the requester's GitHub identity
 connected, and branch protection that keeps the default branch out of reach.
 

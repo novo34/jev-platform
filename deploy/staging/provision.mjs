@@ -19,6 +19,10 @@ try {
   await migrate(pool);
   const sql = await readFile(new URL("./provision-runtime-grants.sql", import.meta.url), "utf8");
   await pool.query(sql);
+  // PLT-033: the runner role exists only where agents are used; without it nothing changes.
+  if ((await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'jev_runner'")).rowCount) {
+    await pool.query(await readFile(new URL("../../packages/db/security/provision-runner-role.sql", import.meta.url), "utf8"));
+  }
   await pool.query(
     "INSERT INTO organizations (id, name, status) VALUES ($1, $2, 'ACTIVE') ON CONFLICT (id) DO NOTHING",
     ["00000000-0000-4000-8000-000000000001", "JEV Staging"]

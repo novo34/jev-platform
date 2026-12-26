@@ -40,11 +40,13 @@ export interface DeveloperRun {
 
 /** The person a run acts as, with their session, or null if either is no longer valid. */
 export async function loadRunActor(
-  db: Db, projectId: string, userId: string, sessionId: string | null
+  db: Db, projectId: string, userId: string, sessionId: string | null,
+  /** A runner reads the sessions of runs only, without token hashes (PLT-033). */
+  sessions: "auth_sessions" | "jev_run_sessions" = "auth_sessions"
 ): Promise<AuthenticatedUser | null> {
   const row = (await db.query(
     `SELECT u.id, u.organization_id, u.role, u.email, u.display_name, s.id AS session_id
-       FROM users u LEFT JOIN auth_sessions s ON s.user_id = u.id AND s.id = $2 AND s.expires_at > clock_timestamp()
+       FROM users u LEFT JOIN ${sessions} s ON s.user_id = u.id AND s.id = $2 AND s.expires_at > clock_timestamp()
       WHERE u.id = $1 AND u.status = 'ACTIVE'`, [userId, sessionId]
   )).rows[0];
   if (!row || (sessionId !== null && !row.session_id)) return null;

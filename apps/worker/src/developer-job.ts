@@ -146,8 +146,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       )).rowCount;
       if (!open) throw new RunError("cancelled");
       const run = await deps.plan.loadRunnableHandoff(handoffId);
-      const actor = await loadRunActor(pool, run.projectId, claimed.requested_by, claimed.session_id);
-      if (!actor || !(await loadRunActor(pool, run.projectId, run.createdBy, null))) {
+      const actor = await loadRunActor(pool, run.projectId, claimed.requested_by, claimed.session_id, "jev_run_sessions");
+      if (!actor || !(await loadRunActor(pool, run.projectId, run.createdBy, null, "jev_run_sessions"))) {
         throw new RunError("REQUESTER_NOT_ALLOWED");
       }
       scope = run;
@@ -325,8 +325,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       /** The developer stops here: verification belongs to someone else. */
       const handOver = async (pr: { number: number; url: string }) => {
         trace.pullRequest = pr;
-        await pool.query("SELECT jev_transition_task($1, 'VERIFYING', 'AGENT', 'developer', $3, $2::jsonb)",
-          [run.taskId, JSON.stringify({ runId, commitSha: trace.commitSha, pullRequest: pr.number }),
+        await pool.query("SELECT jev_runner_transition($1, 'VERIFYING', $3, $2::jsonb)",
+          [job.id, JSON.stringify({ runId, commitSha: trace.commitSha, pullRequest: pr.number }),
             correction ? "developer_rework_pushed" : "developer_run_pr_opened"])
           .catch(() => { trace.warning = "task_not_moved_to_verifying"; });
       };

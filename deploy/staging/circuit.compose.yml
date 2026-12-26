@@ -59,6 +59,9 @@ services:
     cpus: 0.20
 
   postgres:
+    environment:
+      # Creates jev_runner on a fresh volume only; on an existing one see README.md.
+      JEV_STAGING_RUNNER_DB_PASSWORD: ${JEV_STAGING_RUNNER_DB_PASSWORD:-}
     # An internal network publishes no ports; this one only exists for that.
     networks:
       database:

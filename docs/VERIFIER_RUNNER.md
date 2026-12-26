@@ -120,7 +120,8 @@ API and on the runner worker, with `JEV_VERIFIER_PROVIDER` and `JEV_VERIFIER_MOD
 model other than the developer's is recommended) and the other variables and requirements of
 [the developer runner](DEVELOPER_RUNNER.md), including the
 [runner credentials](MODEL_GATEWAY.md#runner-credentials-plt-032) (no encryption key on the runner). One process cannot be both runners, and each host runs
-one runner (start removes leftover workspaces). Needs migration `0039`; no new privileges.
+one runner (start removes leftover workspaces). Needs migrations `0039` and `0046` and the `jev_runner` role
+([runner boundary](MODEL_GATEWAY.md#runner-boundary-plt-033)); the GitHub App key is never set on the runner.
 
 One model call per verification: at most 200 000 prompt bytes and 8 000 output tokens, one provider
 attempt (the gateway may repeat it once without cache marks). Maximum cost:

@@ -28,6 +28,10 @@ import { createVerifierRunHandler } from "./verifier-job.js";
 const admin = createDatabasePool();
 const role = `jev_rt_dev_${randomBytes(5).toString("hex")}`;
 let runtime: Pool;
+const runnerRole = `jev_run_dev_${randomBytes(5).toString("hex")}`;
+let runner: Pool;
+let runnerApi: { listen(options: object): Promise<string>; close(): Promise<unknown> };
+let credentials: NonNullable<Awaited<ReturnType<typeof loadRunCredentials>>>;
 let plan: ExecutionPlanService;
 let runs: DeveloperRunService;
 
@@ -157,16 +161,21 @@ const edit = (file = "src/a/sum.js", content = "export const sum = (a, b) => a +
 let github: GitHubOperations;
 function handler(overrides: Partial<Parameters<typeof createDeveloperRunHandler>[0]> = {}) {
   docker = fakeDocker();
-  return createDeveloperRunHandler({
-    pool: runtime, plan,
+  return asRunner(createDeveloperRunHandler({
+    pool: runner, plan: new ExecutionPlanService(runner),
     executor: new WorkspaceExecutor({ docker }),
-    gateway: new ModelGateway(runtime, new ProviderCredentialStore(runtime, encryptionKey), providers, pricing,
+    gateway: new ModelGateway(runner, credentials.store, providers, pricing,
       undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests"),
-    control: new ControlService(runtime, undefined, github),
-    cloneToken: (p, r) => github.cloneToken(p, r),
+    control: credentials.control,
+    cloneToken: credentials.cloneToken,
     target: { provider: "anthropic", model: "test-model" },
     ...overrides
-  });
+  }));
+}
+/** As the runtime runs it: inside the job's credential scope. */
+function asRunner(inner: ReturnType<typeof createDeveloperRunHandler>): typeof inner {
+  const scoped = credentials.scope(inner);
+  return (job, context) => scoped(job, { workerId: "dev-test", ...context });
 }
 
 async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object } = {}) {
@@ -202,6 +211,7 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
 
 /** What claimNext does, for exactly the job of this handoff. */
 async function claim(handoffId: string): Promise<QueueJob> {
+  await new QueueService(runner).registerWorker("dev-test");
   const row = (await admin.query(
     `UPDATE jobs SET status='RUNNING', locked_by='dev-test', locked_at=NOW(), attempt_count=attempt_count+1
       WHERE idempotency_key=$1 RETURNING *`, [`developer-run:${handoffId}`])).rows[0];
@@ -227,6 +237,11 @@ beforeAll(async () => {
   url.username = role;
   url.password = secret;
   runtime = createDatabasePool({ connectionString: url.toString(), max: 10 });
+  const runnerScript = path.join(DEFAULT_MIGRATIONS_DIR, "..", "security", "provision-runner-role.sql");
+  await admin.query((await readFile(runnerScript, "utf8")).replace(/\bjev_runner\b/g, runnerRole));
+  await admin.query(`ALTER ROLE "${runnerRole}" PASSWORD '${secret}'`);
+  url.username = runnerRole;
+  runner = createDatabasePool({ connectionString: url.toString(), max: 10 });
   plan = new ExecutionPlanService(runtime);
   runs = new DeveloperRunService(runtime, plan);
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -240,6 +255,11 @@ beforeAll(async () => {
   await admin.query("INSERT INTO github_installations(installation_id,organization_id,account_id,verified_by) VALUES($1,$2,78,$3)", [installationId, org, userId]);
   await admin.query("INSERT INTO github_repository_installations(repository_id,installation_id) VALUES($1,$2)", [repository, installationId]);
   await admin.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,801,'developer')", [org, userId]);
+  // The runner's only way to GitHub and to provider keys: the real API, running as the runtime role.
+  const appSource = new URL("../../api/src/app.ts", import.meta.url).href;
+  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret });
+  credentials = (await loadRunCredentials(
+    { JEV_RUNNER_API_URL: await runnerApi.listen({ port: 0, host: "127.0.0.1" }), JEV_RUNNER_SECRET: runnerSecret }, []))!;
   await new ProviderCredentialStore(admin, encryptionKey).configure(org, "anthropic", PROVIDER_KEY, userId);
 });
 beforeEach(async () => {
@@ -254,9 +274,13 @@ beforeEach(async () => {
   testExits = []; scripts = { test: "node test.js" }; answers = [edit()]; prompts = [];
 });
 afterAll(async () => {
+  await runnerApi?.close();
   await runtime?.end();
   await admin.query(`DROP OWNED BY "${role}"`);
   await admin.query(`DROP ROLE "${role}"`);
+  await runner?.end();
+  await admin.query(`DROP OWNED BY "${runnerRole}"`);
+  await admin.query(`DROP ROLE "${runnerRole}"`);
   await admin.end();
 });
 
@@ -347,25 +371,25 @@ describe("developer run", () => {
     answers = [async () => {
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       // What any ordinary worker does periodically, with a threshold shorter than the model call.
-      await new QueueService(runtime).recoverStaleJobs(1_000);
+      await new QueueService(runner).recoverStaleJobs(1_000);
       return edit();
     }];
     // One queue poll must only see its own job.
     await admin.query("UPDATE jobs SET status='CANCELLED' WHERE queue='developer' AND status='QUEUED'");
     await runs.enqueue(actor, project, handoffId);
-    const runner = new WorkerRuntime(new QueueService(runtime), {
+    const worker = new WorkerRuntime(new QueueService(runner), {
       workerId: `runner-${randomUUID()}`, queue: "developer", pollIntervalMs: 60_000, heartbeatIntervalMs: 100,
       handlers: { DEVELOPER_RUN: handler() }
     });
-    await runner.start();
+    await worker.start();
     try {
-      expect(await runner.pollOnce()).toBe(true);
+      expect(await worker.pollOnce()).toBe(true);
     } finally {
-      await runner.stop();
+      await worker.stop();
     }
     expect((await runs.get(actor, project, handoffId)).status).toBe("SUCCEEDED");
     // Leave no orphan of the cancelled or recovered jobs for later tests to count.
-    await closeOrphanedDeveloperRuns(runtime);
+    await closeOrphanedDeveloperRuns(runner);
   });
 
   it("carries the request id to the job, the run, the GitHub control records and the logs (PLT-031)", async () => {
@@ -374,16 +398,16 @@ describe("developer run", () => {
     await admin.query("UPDATE jobs SET status='CANCELLED' WHERE queue='developer' AND status='QUEUED'");
     const queued = await runs.enqueue(actor, project, handoffId, requestId);
     const lines: string[] = [];
-    const runner = new WorkerRuntime(new QueueService(runtime), {
+    const worker = new WorkerRuntime(new QueueService(runner), {
       workerId: `runner-${randomUUID()}`, queue: "developer", pollIntervalMs: 60_000,
       log: buildWorkerHealthServer({ write: (line) => { lines.push(line); } }).log,
       handlers: { DEVELOPER_RUN: handler() }
     });
-    await runner.start();
+    await worker.start();
     try {
-      expect(await runner.pollOnce()).toBe(true);
+      expect(await worker.pollOnce()).toBe(true);
     } finally {
-      await runner.stop();
+      await worker.stop();
     }
     expect((await runs.get(actor, project, handoffId)).status).toBe("SUCCEEDED");
     expect((await one("SELECT correlation_id FROM task_runs WHERE id=$1", [queued.id])).correlation_id).toBe(requestId);
@@ -551,8 +575,9 @@ describe("developer run", () => {
     await runs.enqueue(actor, project, lost.handoffId);
     await claim(lost.handoffId);
     await admin.query("UPDATE task_runs SET status='RUNNING' WHERE handoff_id=$1", [lost.handoffId]);
-    await new QueueService(runtime).recoverStaleJobs(60_000);
-    expect(await closeOrphanedDeveloperRuns(runtime)).toBe(1);
+    await admin.query("UPDATE worker_instances SET last_heartbeat_at=NOW() - INTERVAL '1 hour' WHERE worker_id='dev-test'");
+    await new QueueService(runner).recoverStaleJobs(60_000);
+    expect(await closeOrphanedDeveloperRuns(runner)).toBe(1);
     expect((await runs.get(actor, project, lost.handoffId))).toMatchObject({ status: "FAILED", trace: { error: "worker_lost" } });
     expect((await one("SELECT status FROM jobs WHERE idempotency_key=$1", [`developer-run:${lost.handoffId}`])).status).toBe("FAILED");
 
@@ -581,7 +606,7 @@ describe("developer run", () => {
       await expect(runtime.query(sql, [queued.id])).rejects.toMatchObject({ code: "42501" });
     }
     await admin.query("UPDATE jobs SET status='CANCELLED' WHERE idempotency_key=$1", [`developer-run:${handoffId}`]);
-    await closeOrphanedDeveloperRuns(runtime);
+    await closeOrphanedDeveloperRuns(runner);
     expect((await runs.get(actor, project, handoffId)).status).toBe("CANCELLED");
   });
 });
@@ -599,7 +624,7 @@ describe("scoped run credentials (PLT-032)", () => {
 
   beforeAll(async () => {
     await new ProviderCredentialStore(admin, encryptionKey).configure(foreignOrg, "anthropic", otherKey, foreignId);
-    api = await buildApi({ pool: runtime, providerEncryptionKey: encryptionKey, runnerSecret,
+    api = await buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret,
       logStream: { write: (line: string) => { lines.push(line); } } });
     url = await api.listen({ port: 0, host: "127.0.0.1" });
   });
@@ -615,7 +640,7 @@ describe("scoped run credentials (PLT-032)", () => {
     const { handoffId, taskId } = await scenario();
     await runs.enqueue(actor, project, handoffId);
     const job = await claim(handoffId);
-    await new QueueService(runtime).registerWorker("dev-test");
+    await new QueueService(runner).registerWorker("dev-test");
     await admin.query("UPDATE task_runs SET status='RUNNING', provider='anthropic', model='test-model' WHERE handoff_id=$1", [handoffId]);
     return { job, taskId, handoffId };
   }
@@ -643,16 +668,15 @@ describe("scoped run credentials (PLT-032)", () => {
       const loaded = await loadDeveloperRunner({
         ...env(), JEV_DEVELOPER_RUNNER: "1", JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
         JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
-        JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model",
-        JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
-      }, runtime, docker);
-      const runner = new WorkerRuntime(new QueueService(runtime), { ...loaded!, workerId: `runner-${randomUUID()}`,
+        JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model"
+      }, runner, docker);
+      const worker = new WorkerRuntime(new QueueService(runner), { ...loaded!, workerId: `runner-${randomUUID()}`,
         pollIntervalMs: 60_000, log: buildWorkerHealthServer({ write: (line) => { lines.push(line); } }).log });
-      await runner.start();
+      await worker.start();
       try {
-        expect(await runner.pollOnce()).toBe(true);
+        expect(await worker.pollOnce()).toBe(true);
       } finally {
-        await runner.stop();
+        await worker.stop();
       }
     } finally {
       spy.mockRestore();
@@ -706,7 +730,7 @@ describe("scoped run credentials (PLT-032)", () => {
     await admin.query("UPDATE jobs SET job_type='DEVELOPER_RUN' WHERE id=$1", [job.id]);
     await admin.query("UPDATE worker_instances SET last_heartbeat_at=NOW() - INTERVAL '2 minutes' WHERE worker_id='dev-test'");
     await refused("LEASE_EXPIRED");
-    await new QueueService(runtime).heartbeat("dev-test");
+    await new QueueService(runner).heartbeat("dev-test");
     await admin.query("UPDATE projects SET status='ARCHIVED' WHERE id=$1", [project]);
     await refused("PROJECT_NOT_ACTIVE");
     await admin.query("UPDATE projects SET status='ACTIVE' WHERE id=$1", [project]);
@@ -739,7 +763,7 @@ describe("scoped run credentials (PLT-032)", () => {
       return async (id: string) => {
         await runs.enqueue(actor, project, id);
         const job = await claim(id);
-        await new QueueService(runtime).registerWorker("dev-test");
+        await new QueueService(runner).registerWorker("dev-test");
         await credentials.scope(handler({ gateway }))(job, { signal: new AbortController().signal, workerId: "dev-test" });
         return runs.get(actor, project, id);
       };
@@ -843,11 +867,12 @@ describe("rework: the developer takes the task back", () => {
     const row = (await admin.query(
       `UPDATE jobs SET status='RUNNING', locked_by='dev-test', locked_at=NOW(), attempt_count=attempt_count+1
         WHERE idempotency_key=$1 RETURNING *`, [`verifier-run:${queued.id}`])).rows[0];
-    const result = await createVerifierRunHandler({ pool: runtime, plan, executor: new WorkspaceExecutor({ docker: fake }),
-      gateway: new ModelGateway(runtime, new ProviderCredentialStore(runtime, encryptionKey), providers, pricing,
+    await new QueueService(runner).registerWorker("dev-test");
+    const result = await asRunner(createVerifierRunHandler({ pool: runner, plan: new ExecutionPlanService(runner), executor: new WorkspaceExecutor({ docker: fake }),
+      gateway: new ModelGateway(runner, credentials.store, providers, pricing,
         undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests"),
-      control: control(), cloneToken: (p, r) => github.cloneToken(p, r), target: { provider: "anthropic", model: "test-model" }
-    })({ id: row.id, queue: row.queue, jobType: row.job_type, payload: row.payload, status: row.status, attemptCount: 1,
+      control: credentials.control, cloneToken: credentials.cloneToken, target: { provider: "anthropic", model: "test-model" }
+    }))({ id: row.id, queue: row.queue, jobType: row.job_type, payload: row.payload, status: row.status, attemptCount: 1,
       maxAttempts: 1, correlationId: row.correlation_id, projectId: project, orderId: row.order_id, taskId }, { signal: signal() });
     answers = developer;
     return result as { verdict?: string; error?: string };
@@ -960,7 +985,7 @@ describe("rework: the developer takes the task back", () => {
     expect(await status(taskId)).toBe("RUNNING");
     expect((await runs.rework(actor, project, taskId, control())).id).not.toBe(a.id);
     await admin.query("UPDATE jobs SET status='CANCELLED' WHERE task_id=$1 AND status='QUEUED'", [taskId]);
-    await closeOrphanedDeveloperRuns(runtime);
+    await closeOrphanedDeveloperRuns(runner);
   });
 
   it("refuses the wrong state, a task without pull request, an open run, another organization and no permission", async () => {
@@ -994,35 +1019,144 @@ describe("rework: the developer takes the task back", () => {
 describe("runner activation", () => {
   it("is off by default, refuses an incomplete configuration and registers the job when complete", async () => {
     expect(await loadDeveloperRunner({}, runtime)).toBeUndefined();
-    await expect(loadDeveloperRunner({ JEV_DEVELOPER_RUNNER: "1" }, runtime)).rejects.toThrow(/missing .*JEV_DEVELOPER_MODEL/);
+    await expect(loadDeveloperRunner({ JEV_DEVELOPER_RUNNER: "1" }, runner)).rejects.toThrow(/missing .*JEV_DEVELOPER_MODEL/);
     const file = path.join(tmpdir(), `jev-dev-${randomUUID()}.pem`);
     await writeFile(file, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }));
     const env = {
       JEV_DEVELOPER_RUNNER: "1", JEV_RUNNER_API_URL: "http://api.invalid", JEV_RUNNER_SECRET: runnerSecret, JEV_TENANT_NAMESPACE_SECRET: "s".repeat(32),
       JEV_MODEL_PRICING_JSON: JSON.stringify({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15 } }),
-      JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model",
-      JEV_GITHUB_APP_ID: "123", JEV_GITHUB_APP_PRIVATE_KEY_FILE: file
+      JEV_DEVELOPER_PROVIDER: "anthropic", JEV_DEVELOPER_MODEL: "test-model"
     };
     try {
-      const loaded = await loadDeveloperRunner(env, runtime, new FakeDockerCli());
+      const loaded = await loadDeveloperRunner(env, runner, new FakeDockerCli());
+      // PLT-033: no GitHub App key, no runtime or owner connection.
+      await expect(loadDeveloperRunner({ ...env, JEV_GITHUB_APP_PRIVATE_KEY_FILE: file }, runner, new FakeDockerCli()))
+        .rejects.toThrow(/never holds JEV_GITHUB_APP_PRIVATE_KEY_FILE/);
+      await expect(loadDeveloperRunner(env, runtime, new FakeDockerCli())).rejects.toThrow(/access to auth_sessions.*free task transitions/);
+      await expect(loadDeveloperRunner(env, admin, new FakeDockerCli())).rejects.toThrow(/special role attributes|reads users.password_hash/);
+      await expect(loadDeveloperRunner({ ...env, JEV_STAGING_DEPLOYER: "1" }, runner, new FakeDockerCli())).rejects.toThrow(/JEV_STAGING_DEPLOYER/);
       expect([loaded!.queue, Object.keys(loaded!.handlers!)]).toEqual(["developer", ["DEVELOPER_RUN"]]);
       for (const name of ["JEV_SECRET_ENCRYPTION_KEY", "JEV_SECRET_ENCRYPTION_KEY_PREVIOUS"]) {
-        await expect(loadDeveloperRunner({ ...env, [name]: encryptionKey }, runtime, new FakeDockerCli()))
+        await expect(loadDeveloperRunner({ ...env, [name]: encryptionKey }, runner, new FakeDockerCli()))
           .rejects.toThrow(new RegExp(`never holds ${name}`));
       }
       for (const broken of [{ JEV_RUNNER_SECRET: "" }, { JEV_RUNNER_API_URL: "ftp://api" }]) {
-        await expect(loadDeveloperRunner({ ...env, ...broken }, runtime, new FakeDockerCli())).rejects.toThrow(/JEV_RUNNER/);
+        await expect(loadDeveloperRunner({ ...env, ...broken }, runner, new FakeDockerCli())).rejects.toThrow(/JEV_RUNNER/);
       }
-      await expect(loadDeveloperRunner({ ...env, JEV_RUNNER_SECRET: "short" }, runtime, new FakeDockerCli()))
+      await expect(loadDeveloperRunner({ ...env, JEV_RUNNER_SECRET: "short" }, runner, new FakeDockerCli()))
         .rejects.toThrow(/32 characters/);
       // Longer than what the runner's own limits allow: three attempts of one hour each.
       expect(loaded!.jobTimeoutMs).toBeGreaterThan(3 * 60 * 60_000);
-      await expect(loadDeveloperRunner({ ...env, JEV_DEVELOPER_MODEL: "unpriced" }, runtime, new FakeDockerCli()))
+      await expect(loadDeveloperRunner({ ...env, JEV_DEVELOPER_MODEL: "unpriced" }, runner, new FakeDockerCli()))
         .rejects.toThrow(/price/);
-      await expect(loadDeveloperRunner(env, runtime, new FakeDockerCli().when(["version"], { exitCode: 1 })))
+      await expect(loadDeveloperRunner(env, runner, new FakeDockerCli().when(["version"], { exitCode: 1 })))
         .rejects.toThrow(/Docker/);
     } finally {
       await rm(file, { force: true });
     }
+  });
+});
+
+describe("runner boundary (PLT-033)", () => {
+  const lines: string[] = [];
+  let api: { close(): Promise<unknown>; inject(options: object): Promise<any> };
+  beforeAll(async () => {
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    api = await (await import(source)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey,
+      runnerSecret, logStream: { write: (line: string) => { lines.push(line); } } });
+  });
+  afterAll(async () => { await api?.close(); });
+
+  /** A developer run as it is while its handler works. */
+  async function running() {
+    const { handoffId, taskId } = await scenario();
+    await runs.enqueue(actor, project, handoffId);
+    const job = await claim(handoffId);
+    const runId = (await admin.query("UPDATE task_runs SET status='RUNNING', provider='anthropic', model='test-model' WHERE handoff_id=$1 RETURNING id",
+      [handoffId])).rows[0].id as string;
+    return { job, taskId, handoffId, runId };
+  }
+  const post = (jobId: string, route: string, body: object) => api.inject({ method: "POST", url: `/internal/runs/${jobId}/${route}`,
+    headers: { authorization: `Bearer ${runnerSecret}` }, payload: { workerId: "dev-test", ...body } });
+  const reason = async (response: Promise<{ json(): any }>) => (await response).json().reason;
+  const commit = (run: { taskId: string; runId: string }, path: string, commandId = `developer-run:${run.runId}:commit`) => ({
+    action: "GITHUB_COMMIT_FILES", commandId,
+    payload: { taskId: run.taskId, expectedHeadSha: BASE, message: "change", files: [{ path, content: "x\n" }] } });
+
+  it("cannot reach sessions, passwords, provider keys or anybody else's records with its database role", async () => {
+    const own = await running(), other = await scenario();
+    for (const sql of [
+      "SELECT * FROM auth_sessions", "SELECT password_hash FROM users", "SELECT * FROM provider_credentials",
+      "SELECT * FROM provider_credential_secrets", "SELECT * FROM github_user_identities",
+      `INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES('${userId}','x',NOW())`,
+      `INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES(gen_random_uuid(),'${org}','x@run.test','x','ADMIN','x')`,
+      "UPDATE users SET role='ADMIN'", "INSERT INTO jobs(queue,job_type,payload) VALUES('developer','DEVELOPER_RUN','{}')",
+      "UPDATE jobs SET payload='{}'", "UPDATE task_runs SET requested_by=NULL", "UPDATE tasks SET status='APPROVED'",
+      "INSERT INTO approvals DEFAULT VALUES", "INSERT INTO deployments DEFAULT VALUES", "INSERT INTO github_operations DEFAULT VALUES",
+      "INSERT INTO project_memberships DEFAULT VALUES", "DELETE FROM audit_events",
+      `SELECT jev_transition_task('${own.taskId}','APPROVED','USER','${userId}','x','{}'::jsonb)`,
+      // Its own job, an outcome that is not a developer's; a task without a running job.
+      `SELECT jev_runner_transition('${own.job.id}','VERIFIED','x','{}'::jsonb)`,
+      `SELECT jev_runner_transition(gen_random_uuid(),'VERIFYING','x','{}'::jsonb)`,
+      `INSERT INTO audit_events(organization_id,project_id,task_id,actor_type,actor_id,action,target_type,target_id,result)
+         VALUES('${org}','${project}','${own.taskId}','USER','${userId}','approval.granted','task','x','SUCCESS')`,
+      `INSERT INTO cost_events(organization_id,project_id,task_id,provider,model,amount,currency)
+         VALUES('${org}','${project}','${other.taskId}','anthropic','m',1,'CHF')`,
+      `INSERT INTO budget_releases(reservation_id) VALUES(gen_random_uuid())`,
+      // A success is never declared for a job that is not running.
+      "UPDATE task_runs SET status='SUCCEEDED' WHERE handoff_id IS NOT NULL AND finished_at IS NOT NULL"
+    ]) {
+      const outcome = await runner.query(sql).then((result) => `${result.command} ${result.rowCount}`, (error: { code: string }) => error.code);
+      expect(["42501", "UPDATE 0"], sql).toContain(outcome);
+    }
+    // Only its two narrow functions run with owner rights, also after provisioning again.
+    const script = await readFile(path.join(DEFAULT_MIGRATIONS_DIR, "..", "security", "provision-runner-role.sql"), "utf8");
+    await admin.query(script.replace(/\bjev_runner\b/g, runnerRole));
+    expect((await runner.query(`SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace='public'::regnamespace
+      AND has_function_privilege(current_user, oid, 'EXECUTE') ORDER BY proname`)).rows.map((row) => row.proname))
+      .toEqual(["jev_lock_project_scope", "jev_runner_transition"]);
+    // Another queue's job is left as it is, also by the queue's own recovery statements.
+    const foreign = (await admin.query("INSERT INTO jobs(queue,job_type,payload,status,locked_by,correlation_id) VALUES('default','X','{}','RUNNING','ghost','boundary') RETURNING id")).rows[0].id;
+    await new QueueService(runner).recoverStaleJobs(1);
+    await new QueueService(runner).releaseWorkerJobs("ghost");
+    await runner.query("UPDATE jobs SET status='SUCCEEDED' WHERE id=$1", [foreign]);
+    expect((await one("SELECT status, locked_by FROM jobs WHERE id=$1", [foreign]))).toEqual({ status: "RUNNING", locked_by: "ghost" });
+    await admin.query("DELETE FROM jobs WHERE id=$1", [foreign]);
+    expect((await one("SELECT status FROM tasks WHERE id=$1", [own.taskId])).status).toBe("RUNNING");
+  });
+
+  it("is served only for its own running job, task and authorized paths", async () => {
+    const run = await running(), other = await running();
+    githubCalls = [];
+    expect(await reason(post(randomUUID(), "github", commit(run, "src/a/sum.js")))).toBe("JOB_NOT_FOUND");
+    expect(await reason(post(run.job.id, "github", { ...commit(run, "src/a/sum.js"), workerId: "someone" }))).toBe("WORKER_MISMATCH");
+    expect(await reason(post(run.job.id, "clone-token", { workerId: "someone" }))).toBe("WORKER_MISMATCH");
+    // Another run's task or command ids, through this job.
+    expect(await reason(post(run.job.id, "github", commit(other, "src/a/sum.js")))).toBe("NOT_THIS_TASK");
+    expect(await reason(post(run.job.id, "github", commit({ ...run, taskId: other.taskId }, "src/a/sum.js")))).toBe("NOT_THIS_TASK");
+    expect(await reason(post(run.job.id, "github", { action: "GITHUB_READ_PR", commandId: "x", payload: { number: 999 } }))).toBe("NOT_THIS_TASK");
+    for (const action of ["GITHUB_MERGE_PR", "GITHUB_WRITE_FILE", "GITHUB_INTEGRATE_STAGING", "APPROVE", "GITHUB_READ_CHECKS"]) {
+      expect(await reason(post(run.job.id, "github", { action, commandId: `developer-run:${run.runId}:x`, payload: { taskId: run.taskId } })))
+        .toBe("ACTION_NOT_ALLOWED");
+    }
+    for (const path of ["package.json", "src/b/x.js", "src/a/../b/x.js", ".github/workflows/ci.yml"]) {
+      expect(await reason(post(run.job.id, "github", commit(run, path))), path).toBe("PATH_NOT_AUTHORIZED");
+    }
+    expect(githubCalls).toEqual([]);
+
+    const token = await post(run.job.id, "clone-token", {});
+    expect([token.statusCode, token.headers["cache-control"], token.json()])
+      .toEqual([200, "no-store", { repoFullName: repoName, token: INSTALL_TOKEN }]);
+    const stored = await one(`SELECT concat((SELECT json_agg(a.*) FROM audit_events a WHERE a.task_id=$1),
+      (SELECT json_agg(r.*) FROM task_runs r WHERE r.task_id=$1), (SELECT json_agg(j.*) FROM jobs j WHERE j.task_id=$1)) AS text`, [run.taskId]);
+    expect(stored.text).toContain("CLONE_TOKEN_DELIVERED");
+    expect(stored.text + lines.join("")).not.toContain(INSTALL_TOKEN);
+    expect(lines.join("")).not.toContain("PRIVATE KEY");
+
+    await admin.query("UPDATE jobs SET project_id=NULL WHERE id=$1", [other.job.id]);
+    expect(await reason(post(other.job.id, "clone-token", {}))).toBe("PROJECT_NOT_ACTIVE");
+    await admin.query("UPDATE jobs SET status='SUCCEEDED' WHERE id=$1", [run.job.id]);
+    expect(await reason(post(run.job.id, "github", commit(run, "src/a/sum.js")))).toBe("JOB_NOT_RUNNING");
+    expect(await reason(post(run.job.id, "clone-token", {}))).toBe("JOB_NOT_RUNNING");
   });
 });

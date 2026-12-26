@@ -59,6 +59,10 @@ jobs:
       - name: Install
         run: npm ci
 
+      # Also fails when the registry cannot answer: no report is not "no vulnerabilities".
+      - name: Reject vulnerable production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Install lockfile-pinned production verifier dependencies
         run: npm ci --ignore-scripts --prefix scripts
 
@@ -104,6 +108,12 @@ jobs:
             cat /tmp/jev-dev.log
             exit 1
           fi
+
+      # Last, so that an open finding does not hide the result of the checks above.
+      - name: Block the release on open critical or high security findings
+        run: |
+          node --test scripts/check-security-findings.test.mjs
+          node scripts/check-security-findings.mjs
 
   staging-compose:
     runs-on: ubuntu-latest

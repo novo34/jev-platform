@@ -88,6 +88,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
     request.log[status >= 500 ? "error" : "info"]({ err: error }, "request failed");
     if (error.headers) reply.headers(error.headers);
+    // An unexpected failure carries database or library text: the caller gets the status only.
+    if (status >= 500) return reply.code(status).send({ statusCode: status, error: STATUS_CODES[status], message: STATUS_CODES[status] });
     return reply.code(status).send({ statusCode: status, code: error.code, error: STATUS_CODES[status], message: error.message });
   });
   app.setNotFoundHandler((request, reply) => reply.code(404).send({
@@ -121,7 +123,8 @@ export function buildApi(options: BuildApiOptions = {}) {
     });
     registerCacheMetricsRoutes(app, options.pool);
     if (options.runnerSecret) {
-      registerRunCredentialRoutes(app, options.pool, options.runnerSecret, options.providerEncryptionKey);
+      registerRunCredentialRoutes(app, options.pool, options.runnerSecret, options.providerEncryptionKey,
+        control, options.githubOperations);
     }
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);

@@ -48,6 +48,24 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-033, endurecimiento y revisión de amenazas (rama `feat/plt-033-seguridad`, sobre PLT-020), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0046`.
+- Hecho: `apps/api/src/security.test.ts`, registro [docs/security/findings.json](docs/security/findings.json), modelo de
+  amenazas en [docs/SECURITY.md](docs/SECURITY.md), control de hallazgos y `npm audit` en `validate`. Corregidos SEC-001
+  (errores 5xx), SEC-002 (rol `jev_runner`) y SEC-003 (la clave de la GitHub App se queda en la API).
+- Abiertos con severidad `medium`: SEC-008 (un runner comprometido alcanza cualquier job de runner) y SEC-009 (un
+  verificador comprometido puede obtener la firma de su tarea). No se ha aceptado ningún riesgo en nombre del operador.
+- Antes de activar agentes: aplicar `0046`, crear `jev_runner` y su contraseña, repetir ambos provisionados y quitar la
+  clave de la App de los runners.
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): api 178, worker 186 (2 omitidas), db 46,
+  execution-plan 160 (4 omitidas), control 188, queue 6, build, typecheck, `check-secrets` y `git diff --check`.
+- No comprobado: CI, PostgreSQL 16, Docker real, despliegue, `init-db.sh` en contenedor, Greptile, revisión
+  independiente ni RSC Brain.
+- Reanudación: revisión independiente y PR con CI.
+
+### Sesión anterior
+
 PLT-020, Project Control Center (rama `feat/plt-020-proyecto`, sobre PLT-022 `21c95fe`), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migraciones, dependencias ni permisos nuevos.

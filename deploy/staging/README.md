@@ -75,4 +75,15 @@ verifier runner that never overlap: each one removes leftover `jev.workspace` co
 [DEVELOPER_RUNNER.md](../../docs/DEVELOPER_RUNNER.md) and [VERIFIER_RUNNER.md](../../docs/VERIFIER_RUNNER.md), with
 `DATABASE_URL`, `JEV_RUNNER_API_URL` and `JEV_VERIFICATION_SIGNER_URL` pointing at `JEV_STAGING_RUNNER_BIND`.
 
+The runners connect as `jev_runner`, never `jev_runtime`. On a fresh volume set `JEV_STAGING_RUNNER_DB_PASSWORD`
+(**secret**) and `init-db.sh` creates the role. On an existing volume an administrator creates it once, inside the
+postgres container, then deploys again so the migrator grants its privileges:
+
+```sh
+psql -U "$POSTGRES_USER" -d jev_staging -c "CREATE ROLE jev_runner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+psql -U "$POSTGRES_USER" -d jev_staging -c "\password jev_runner"
+```
+
+Without the role nothing changes and the stack starts as before.
+
 To turn it off, remove the overlay from the Compose command and deploy again.
