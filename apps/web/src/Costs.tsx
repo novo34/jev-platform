@@ -39,9 +39,9 @@ function Counts({ title, rows }: { title: string; rows: Array<{ status: string; 
   );
 }
 
-export function Costs({ onExpired }: { onExpired: () => void }) {
+export function Costs({ projectId = "", onExpired }: { projectId?: string; onExpired: () => void }) {
   const [filters, setFilters] = useState(() => ({
-    projectId: "", groupBy: "project", from: `${today().slice(0, 7)}-01`, to: today()
+    projectId, groupBy: "project", from: `${today().slice(0, 7)}-01`, to: today()
   }));
   const [loaded, setLoaded] = useState<{ data: CostData; report: Report | null; groupBy: string }>();
   const [projects, setProjects] = useState<CostData["projects"]>([]);
@@ -118,7 +118,7 @@ export function Costs({ onExpired }: { onExpired: () => void }) {
 
       <form className="filters" onSubmit={apply}>
         <label>Proyecto
-          <select name="projectId" defaultValue={filters.projectId}>
+          <select key={projects.length} name="projectId" defaultValue={filters.projectId}>
             <option value="">Todos</option>
             {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>

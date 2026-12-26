@@ -32,10 +32,10 @@ const Status = ({ state }: { state: State }) => <Badge state={state} labels={STA
 const text = (label: string) => label.replace(/^verification of/, "verificación de").replace(/^deployment of/, "despliegue de")
   .replace("unconfirmed publication", "publicación sin confirmar").replace(/[0-9a-f]{40}/, (sha) => sha.slice(0, 7));
 
-export function Quality({ onExpired }: { onExpired: () => void }) {
+export function Quality({ projectId = "", onExpired }: { projectId?: string; onExpired: () => void }) {
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>();
   // One cursor per page already visited, so "Anterior" needs nothing from the server.
-  const [view, setView] = useState({ projectId: "", state: "ALL", cursors: [""] });
+  const [view, setView] = useState({ projectId, state: "ALL", cursors: [""] });
   const [loaded, setLoaded] = useState<{ view: typeof view; data: Trace }>();
   const [open, setOpen] = useState("");
   const [error, setError] = useState("");

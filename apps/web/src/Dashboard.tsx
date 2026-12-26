@@ -8,7 +8,7 @@ interface Task {
   id: string; projectId: string; projectName: string; title: string;
   status: string; risk: string; updatedAt: string;
 }
-interface Policy {
+export interface Policy {
   monthlyLimitChf: number | null; dailyLimitChf: number | null; taskLimitChf: number | null;
   warningThresholdPct: number;
 }
@@ -46,14 +46,15 @@ interface Notification {
 
 const chf = new Intl.NumberFormat("de-CH", { style: "currency", currency: "CHF" });
 const date = new Intl.DateTimeFormat("es-CH", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Zurich" });
-const money = (value: number) => chf.format(value);
+export const money = (value: number) => chf.format(value);
 export const when = (value: string) => date.format(new Date(value));
 
 const STATUS: Record<string, string> = {
   ACTIVE: "Activo", SETUP: "En preparación", PAUSED: "En pausa", PLANNED: "Planificado", READY: "Listo",
   IN_PROGRESS: "En curso", RUNNING: "En ejecución", VERIFYING: "Verificando", VERIFIED: "Verificado",
   STAGING: "Desplegando en staging", AWAITING_HUMAN: "Espera aprobación", BLOCKED: "Bloqueado",
-  FAILED: "Fallido", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazado", APPROVED: "Aprobado", DONE: "Terminado"
+  FAILED: "Fallido", CHANGES_REQUESTED: "Cambios solicitados", REJECTED: "Rechazado", APPROVED: "Aprobado", DONE: "Terminado",
+  COMPLETED: "Completado", CANCELLED: "Cancelado"
 };
 const KIND: Record<string, string> = {
   APPROVAL_REQUIRED: "Aprobación necesaria", STAGING_READY: "Staging listo para revisar",
@@ -71,7 +72,7 @@ const TITLE: Record<string, string> = {
 };
 const heading = (notice: Notification) => TITLE[notice.title] ?? KIND[notice.kind] ?? notice.title;
 const SEVERITY: Record<string, string> = { CRITICAL: "Crítico", WARNING: "Atención", INFO: "Información" };
-const BUDGET: Record<string, string> = {
+export const BUDGET: Record<string, string> = {
   NO_POLICY: "Sin límite definido: la IA está bloqueada",
   BLOCKED_CURRENCY: "Bloqueado: hay costes en una moneda distinta de CHF",
   EXCEEDED: "Límite superado: la IA está bloqueada",
@@ -99,7 +100,9 @@ function Section<T extends { id: string }>({ id, title, page, empty, render }: {
   );
 }
 
-function BudgetForm({ project, onSaved }: { project: Project; onSaved: () => Promise<void> }) {
+export function BudgetForm({ project, onSaved }: {
+  project: { id: string; name: string; budget: { policy: Policy | null } }; onSaved: () => Promise<void>;
+}) {
   const policy = project.budget.policy;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -160,7 +163,7 @@ function ProjectRow({ project, canSetBudget, reload }: {
   const limit = (value: number | null | undefined) => value == null ? "sin tope" : `límite ${money(value)}`;
   return (
     <li id={`project-${project.id}`} tabIndex={-1}>
-      <div className="row-heading"><h3>{project.name}</h3><Badge state={project.status} /></div>
+      <div className="row-heading"><h3><a href={`#proyecto/${project.id}`}>{project.name}</a></h3><Badge state={project.status} /></div>
       <p className="small">
         Pedidos abiertos: {project.openOrders} · Tareas en marcha: {project.runningTasks} · Con problemas:{" "}
         {project.problemTasks} · Por aprobar: {project.pendingApprovals}

@@ -4,6 +4,7 @@ import { api, ApiError } from "./api.js";
 import { Costs } from "./Costs.js";
 import { Quality } from "./Quality.js";
 import { Dashboard } from "./Dashboard.js";
+import { Project } from "./Project.js";
 import { Review } from "./Review.js";
 import "./styles.css";
 
@@ -359,8 +360,11 @@ function Shell({
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   const settings = hash === "#ajustes";
-  const costs = hash === "#costes";
-  const quality = hash === "#calidad";
+  // Costes and Calidad may arrive with the project already chosen: #costes/<id>.
+  const [, view, chosen] = /^#(costes|calidad|proyecto)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
+  const costs = view === "costes";
+  const quality = view === "calidad";
+  const project = view === "proyecto" ? chosen : undefined;
   const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
   return (
@@ -383,8 +387,9 @@ function Shell({
 
       <div className="content">
         {settings ? <Settings session={session} />
-          : costs ? <Costs onExpired={onExpired} />
-          : quality ? <Quality onExpired={onExpired} />
+          : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
+          : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
+          : project ? <Project key={project} projectId={project} onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}
       </div>
