@@ -19,6 +19,11 @@
 - Never regenerate `JEV_STAGING_ENCRYPTION_KEY` when preserving database data.
 - Before production promotion: independent review, image/build CI, restricted role and schema topology gate, real backup/restore evidence, TLS checks, runtime browser acceptance, separate production gates.
 
+## Backup, restore and rollback
+
+[docs/BACKUP_RECOVERY.md](../../docs/BACKUP_RECOVERY.md): `db-backup.sh` for the JEV database and the rollback of a
+project's staging.
+
 ## Password recovery in staging
 
 Set all three variables on the staging API to enable email delivery:

@@ -78,9 +78,12 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
   // Same "latest staging deployment of the task" as the database triggers.
   const d = (await db.query(
     `SELECT d.id, d.status, d.url, d.revision, d.created_at, e.name,
+            -- Something else was deployed later; only a completed return to this revision clears it.
             (SELECT n.revision FROM deployments n
               WHERE n.environment_id = d.environment_id AND n.insertion_seq > d.insertion_seq
                 AND n.revision IS DISTINCT FROM d.revision
+                AND NOT EXISTS (SELECT 1 FROM deployments b WHERE b.environment_id = d.environment_id
+                  AND b.insertion_seq > n.insertion_seq AND b.revision = d.revision AND b.status = 'READY')
               ORDER BY n.insertion_seq DESC LIMIT 1) AS newer_revision
        FROM deployments d
        JOIN environments e ON e.id = d.environment_id AND e.kind = 'staging'

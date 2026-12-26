@@ -49,6 +49,7 @@ const MERGE_BASE = "a".repeat(40);
 let actor: AuthenticatedUser, outsider: AuthenticatedUser;
 
 // --- Fake GitHub: one pull request and the checks of its head. ---
+let mergeSha = "9".repeat(40);
 let prHead: string, prBranch: string, ci: Array<{ name: string; status: string; conclusion: string | null }>,
   workflows: Array<{ name: string; status: string; conclusion: string | null }>, githubCalls: string[];
 const fakeGitHub = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -59,7 +60,7 @@ const fakeGitHub = async (url: string | URL | Request, init?: RequestInit): Prom
   if (at.endsWith("/pulls/1")) return Response.json({ number: 1, state: "open", draft: false, html_url: "u",
     head: { sha: prHead, ref: prBranch, repo: { id: 42 } }, base: { ref: "main", repo: { id: 42 } }, user: null });
   if (at.includes("/branches/")) return Response.json({ commit: { sha: prHead } });
-  if (at.endsWith("/merges")) return Response.json({ sha: "9".repeat(40) }, { status: 201 });
+  if (at.endsWith("/merges")) return Response.json({ sha: mergeSha }, { status: 201 });
   if (at.includes("/check-runs")) {
     const sha = /commits\/([0-9a-f]{40})/.exec(at)![1];
     return Response.json({ total_count: ci.length, check_runs: ci.map((run, i) => ({ id: i + 1, head_sha: sha, app: { id: 1 }, ...run })) });
@@ -709,6 +710,114 @@ describe("signed technical verification", () => {
     }
     const signed = async () => (await run()).taskId;
     const reason = async (taskId: string) => (await review(taskId)).stagingRun.reason as string;
+
+    const undo = (taskId: string, revision: string, who = "ADMIN") => api.inject({ method: "POST", url: "/control/commands",
+      headers: auth(who), payload: { action: "ROLLBACK_STAGING", projectId: project, targetId: taskId, payload: { revision } } });
+    const rollbackView = async (taskId: string, who = "ADMIN") => (await review(taskId, who)).rollback;
+    const rollbacks = async (taskId: string) => (await admin.query(
+      "SELECT status, result FROM jobs WHERE task_id=$1 AND job_type='STAGING_ROLLBACK' ORDER BY created_at", [taskId])).rows;
+    const audits = async (taskId: string) => (await admin.query(
+      `SELECT action, result, actor_id, evidence FROM audit_events WHERE target_id=$1 AND action LIKE 'ROLLBACK_STAGING%'
+        ORDER BY created_at, action`, [taskId])).rows;
+    const latestDeployment = async () => (await admin.query(
+      "SELECT task_id, revision, status, metadata FROM deployments WHERE repository_id=$1 ORDER BY insertion_seq DESC LIMIT 1",
+      [repository])).rows[0];
+    /** Sends a signed task that integrates as `sha`; `healthy: false` makes its staging deployment fail. */
+    async function deployed(sha: string, healthy = true) {
+      const taskId = await signed();
+      mergeSha = sha;
+      publicSite = () => healthy ? new Response("ok") : new Response("down", { status: 503 });
+      expect((await send(taskId)).statusCode).toBe(200);
+      await work();
+      publicSite = () => new Response("ok");
+      expect(await taskStatus(taskId)).toBe(healthy ? "AWAITING_HUMAN" : "FAILED");
+      return taskId;
+    }
+
+    it("offers no rollback without an earlier READY revision", async () => {
+      const taskId = await deployed("1".repeat(40), false);
+      expect(await rollbackView(taskId)).toMatchObject({ allowed: false, reasons: ["NO_PREVIOUS_READY"], toRevision: null });
+      await refused(undo(taskId, "1".repeat(40)), 409, "NO_PREVIOUS_READY");
+      expect([await rollbacks(taskId), (await audits(taskId)).map((row) => row.result)]).toEqual([[], ["FAILED"]]);
+      mergeSha = "9".repeat(40);
+    });
+
+    it("rolls staging back to the last READY revision without touching any task, and audits request and result", async () => {
+      const good = "a".repeat(40), bad = "b".repeat(40);
+      const first = await deployed(good);
+      const failed = await deployed(bad, false);
+      expect(await rollbackView(failed)).toMatchObject({ allowed: true, reasons: [], fromRevision: bad, toRevision: good,
+        migrationsApplied: false, run: null });
+      expect((await rollbackView(failed, "DEVELOPER")).reasons).toEqual(["ROLE_NOT_ALLOWED"]);
+      for (const who of ["DEVELOPER", "AUDITOR", "OTHER"]) expect((await undo(failed, good, who)).statusCode).toBe(403);
+      await refused(undo(failed, bad), 409, "REVIEW_STALE");
+      await refused(undo(first, good), 409, "NOTHING_TO_ROLL_BACK");
+      const { buildApi } = await outside("../../api/src/app.js");
+      const off = buildApi({ pool: runtime });
+      await refused(off.inject({ method: "POST", url: "/control/commands", headers: auth("ADMIN"), payload: {
+        action: "ROLLBACK_STAGING", projectId: project, targetId: failed, payload: { revision: good } } }), 503, "STAGING_DISABLED");
+      await off.close();
+
+      const merged = merges();
+      const both = await Promise.all([undo(failed, good), undo(failed, good)]);
+      expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+      // While it is queued nothing else is deployed on the repository.
+      await refused(undo(failed, good), 409, "STAGING_IN_PROGRESS");
+      await refused(send(failed), 409, "STAGING_IN_PROGRESS");
+      expect((await rollbacks(failed)).length).toBe(1);
+      await work();
+
+      expect((await rollbacks(failed))[0]).toMatchObject({ status: "SUCCEEDED", result: { outcome: "READY", revision: good } });
+      expect(await latestDeployment()).toMatchObject({ task_id: null, revision: good, status: "READY",
+        metadata: { pipeline: "STAGING_ROLLBACK", rollbackOfTaskId: failed } });
+      expect([...mock.composes.values()][0].env).toContain(`JEV_STAGING_REVISION=${good}`);
+      expect([merges(), await taskStatus(failed), await taskStatus(first)]).toEqual([merged, "FAILED", "AWAITING_HUMAN"]);
+      const view = await review(failed);
+      expect(view.actions.approve.allowed).toBe(false);
+      expect(view.rollback).toMatchObject({ reasons: ["NOTHING_TO_ROLL_BACK"], run: { status: "SUCCEEDED", outcome: "READY" } });
+      // The earlier task is what staging shows again, and can still be approved.
+      expect((await review(first)).staging.newerRevision).toBeNull();
+      const approved = await api.inject({ method: "POST", url: "/control/commands", headers: auth("ADMIN"), payload: {
+        action: "REVIEW_TASK", projectId: project, targetId: first,
+        payload: { decision: "APPROVED", deploymentId: (await review(first)).staging.id, commitSha: prHead,
+          ...(({ ids, undetermined }) => ({ migrationIds: ids, migrationsUndetermined: undetermined }))((await review(first)).migrations) } } });
+      expect([approved.statusCode, await taskStatus(first)]).toEqual([200, "APPROVED"]);
+
+      const admins = (await admin.query("SELECT id FROM users WHERE email LIKE 'ADMIN-%@run.test'")).rows.map((row) => row.id);
+      const done = (await audits(failed)).filter((row) => row.result === "SUCCESS");
+      expect(done.map((row) => [row.action, row.evidence.fromRevision, row.evidence.toRevision])).toEqual([
+        ["ROLLBACK_STAGING", bad, good], ["ROLLBACK_STAGING_RESULT", bad, good]]);
+      for (const row of done) expect(admins).toContain(row.actor_id);
+      mergeSha = "9".repeat(40);
+    });
+
+    it("audits a rollback that fails, lets it be asked again and refuses it during a deployment", async () => {
+      const good = "3".repeat(40), bad = "4".repeat(40);
+      const earlier = await deployed(good);
+      const failed = await deployed(bad, false);
+      const results = async () => (await audits(failed)).filter((row) => row.action === "ROLLBACK_STAGING_RESULT")
+        .map((row) => row.result);
+      // A worker that cannot configure the repository never deploys: the last attempt says so.
+      expect((await undo(failed, good)).statusCode).toBe(200);
+      await work(await load({ JEV_STAGING_REPOSITORIES_JSON: JSON.stringify({ "other/repo": {} }) }), 3);
+      expect([(await rollbacks(failed))[0].status, await results()]).toEqual(["FAILED", ["FAILED"]]);
+      // A rollback whose deployment fails leaves no task behind and can be asked again.
+      expect((await undo(failed, good)).statusCode).toBe(200);
+      publicSite = () => new Response("down", { status: 503 });
+      await work();
+      expect(await latestDeployment()).toMatchObject({ task_id: null, revision: good, status: "FAILED" });
+      expect([await results(), await taskStatus(failed)]).toEqual([["FAILED", "FAILED"], "FAILED"]);
+      expect(await rollbackView(failed)).toMatchObject({ allowed: true, fromRevision: bad, toRevision: good,
+        run: { outcome: "FAILED" } });
+      // Staging is still broken: the earlier task keeps its warning.
+      expect((await review(earlier)).staging.newerRevision).toBe(bad);
+      // Retrying the failed task is a deployment in course: no rollback meanwhile.
+      publicSite = () => new Response("ok");
+      expect((await send(failed)).statusCode).toBe(200);
+      await refused(undo(failed, good), 409, "STAGING_IN_PROGRESS");
+      await work();
+      mergeSha = "9".repeat(40);
+    });
 
     it("integrates, deploys and leaves the task approvable; a double click duplicates nothing", async () => {
       const taskId = await signed();

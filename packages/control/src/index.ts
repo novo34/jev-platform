@@ -7,3 +7,4 @@ export { decisionBlockers, readReviewState, readTaskChanges, readTaskMigrations,
 
 export * from "./github-verification.js";
 export * from "./staging.js";
+export { recordAudit } from "./audit.js";

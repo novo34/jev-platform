@@ -476,6 +476,54 @@ test("browser sends a verified task to staging at 375 px and follows it until it
   } finally { await context.close(); }
 });
 
+test("browser rolls staging back to the previous version after confirming, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "13131313-1313-4313-8313-131313131313", projectId = "11111111-1111-4111-8111-111111111111";
+  const commands = [], errors = [];
+  let rollback = { allowed: true, reasons: [], fromRevision: "b".repeat(40), toRevision: "a".repeat(40),
+    migrationsApplied: true, run: null };
+  page.on("pageerror", (error) => errors.push(error.message));
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const task = () => ({ id: taskId, projectId, projectName: "Proyecto", title: "Tarea que falló", status: "FAILED",
+    risk: "R1", criteria: [], objective: null, updatedAt: "2026-01-02T03:04:05.000Z" });
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard,
+      problems: { total: 1, blocked: 0, failed: 1, changesRequested: 0, items: [task()] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
+      task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
+      decisions: [], stagingRun: null, rollback, migrations: { ids: [], undetermined: false }, agents: { rework: { ...noAgent, motive: [] }, verify: noAgent },
+      actions: { sendToStaging: { ...closed, commitSha: null }, approve: closed, requestChanges: closed,
+        reject: closed, merge: closed } } });
+    if (pathname === "/api/control/commands") {
+      commands.push(route.request().postDataJSON());
+      rollback = { ...rollback, allowed: false, reasons: ["STAGING_IN_PROGRESS"], run: { status: "RUNNING", reason: null, outcome: null } };
+      return route.fulfill({ json: { ok: true, data: {} } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea que falló" }).click();
+    await page.getByText("ejecutó migraciones de base de datos").waitFor();
+    await page.getByRole("button", { name: "Volver a la versión anterior" }).click();
+    assert.equal(commands.length, 0); // nothing before confirming
+    await page.getByRole("dialog").getByText("NO se deshacen").waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await page.getByText("Volviendo a la versión anterior…").waitFor();
+    assert.deepEqual(commands, [{ action: "ROLLBACK_STAGING", projectId, targetId: taskId, payload: { revision: "a".repeat(40) } }]);
+    rollback = { allowed: false, reasons: ["NOTHING_TO_ROLL_BACK"], fromRevision: null, toRevision: null,
+      migrationsApplied: false, run: { status: "SUCCEEDED", reason: null, outcome: "READY" } };
+    await page.getByText("staging tiene la versión anterior").waitFor({ timeout: 15_000 }); // polled, no click
+    assert.equal(await page.getByRole("button", { name: "Volver a la versión anterior" }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("browser sends a rejected task back to the developer and verifies it, at 375 px", async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   const page = await context.newPage();

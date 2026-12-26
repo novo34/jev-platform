@@ -51,10 +51,17 @@ export async function ensureStagingEnvironment(
  * with its connection, so a crashed process never leaves staging reserved.
  * `pg_try_advisory_lock` is a system function: no extra grant is needed.
  */
+export interface RegistryOptions {
+  /** Metadata of a deployment that belongs to no task (rollback): no task's evidence changes. */
+  taskless?: Record<string, unknown>;
+  /** Runs in the transaction that sets the final status, so an audit cannot be lost apart from it. */
+  onFinish?: (client: PoolClient, deploymentId: string, status: string) => Promise<void>;
+}
+
 export class PgDeploymentRegistry implements DeploymentRegistry {
   private readonly held = new Map<string, PoolClient>();
 
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly options: RegistryOptions = {}) {}
 
   async begin({ request, revision }: Parameters<DeploymentRegistry["begin"]>[0]): Promise<{ deploymentId: string; environmentId: string; busy?: boolean }> {
     const lock = await this.reserve(request.projectId, request.repositoryId);
@@ -66,9 +73,11 @@ export class PgDeploymentRegistry implements DeploymentRegistry {
         projectId: request.projectId, repositoryId: request.repositoryId, stagingUrl: request.stagingUrl
       });
       const deploymentId = await createDeployment(db, {
-        projectId: request.projectId, repositoryId: request.repositoryId, environmentId, taskId: request.taskId,
+        projectId: request.projectId, repositoryId: request.repositoryId, environmentId,
+        taskId: this.options.taskless ? undefined : request.taskId,
         revision, status: "RUNNING", url: request.stagingUrl, provider: STAGING_DEPLOYMENT_PROVIDER,
-        metadata: { pipeline: "STAGING_DEPLOY", stagingBranch: request.stagingBranch, sourceBranch: request.sourceBranch }
+        metadata: { pipeline: "STAGING_DEPLOY", stagingBranch: request.stagingBranch, sourceBranch: request.sourceBranch,
+          ...this.options.taskless }
       });
       if (lock) this.held.set(deploymentId, lock);
       return lock ? { deploymentId, environmentId } : { deploymentId, environmentId, busy: true };
@@ -81,11 +90,18 @@ export class PgDeploymentRegistry implements DeploymentRegistry {
   async finish(input: Parameters<DeploymentRegistry["finish"]>[0]): Promise<void> {
     const lock = this.held.get(input.deploymentId);
     this.held.delete(input.deploymentId);
+    const client = lock ?? await this.pool.connect();
     try {
-      const updated = await setDeploymentStatuses(lock ?? this.pool, input.projectId, [input.deploymentId], input.status);
+      await client.query("BEGIN");
+      const updated = await setDeploymentStatuses(client, input.projectId, [input.deploymentId], input.status);
       if (updated !== 1) throw new Error("deployment status update did not apply");
+      await this.options.onFinish?.(client, input.deploymentId, input.status);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
     } finally {
-      if (lock) await release(lock);
+      if (lock) await release(lock); else client.release();
     }
   }
 
