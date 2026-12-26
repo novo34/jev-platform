@@ -92,9 +92,11 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
     const under = target(run.task_id, run.head_sha);
     const tests: string[] = [];
     for (const item of Array.isArray(run.metadata.evidence) ? run.metadata.evidence : []) {
-      if (!["TEST", "E2E"].includes(item?.type) || !["PASS", "FAIL"].includes(item.result)) continue;
+      if (!["TEST", "E2E"].includes(item?.type) || !["PASS", "FAIL", "ABSENT"].includes(item.result)) continue;
       const id = `test:${run.id}:${item.id}`;
-      add({ id, type: "TEST", label: `${item.type} ${item.id}`, state: state(item.result === "PASS"), taskId: run.task_id });
+      add({ id, type: "TEST", label: `${item.type} ${item.id}`,
+        // Required but never run: the tests that did pass do not cover it.
+        state: item.result === "ABSENT" ? "MISSING" : state(item.result === "PASS"), taskId: run.task_id });
       link(id, "VERIFIES", under);
       tests.push(id);
     }

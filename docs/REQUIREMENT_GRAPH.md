@@ -37,7 +37,7 @@ Lectura con `project:read`, salvo CLIENT (403, como en los demás paneles intern
 
 - Se toma lo peor de todas las tareas del requisito. Un commit posterior al verificado deja prueba y evidencia
   en `UNVERIFIED`; los commits hechos fuera de JEV no se ven.
-- `TEST` dice que las pruebas de la tarea pasaron, no que cubran el requisito. No existe relación canónica entre
+- `TEST` dice que las pruebas de la tarea pasaron (una obligatoria sin ejecutar queda `MISSING`), no que cubran el requisito. No existe relación canónica entre
   prueba y criterio, así que `criterionCoverage` es siempre `MISSING`.
 - El impacto de una fase o un ADR incluye lo que planifica o decide. El de un requisito incluye su fase, no los
   demás requisitos de esa fase.

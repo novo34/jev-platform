@@ -97,12 +97,14 @@ async function commit(taskId: string, sha: string, status = "SUCCESS", action = 
   await admin.query("UPDATE github_operations SET status = $2, result = $3::jsonb WHERE command_id = $1",
     [command, status, status === "SUCCESS" ? JSON.stringify({ commit: { sha } }) : null]);
 }
-async function verification(taskId: string, sha: string, verdict: string | null, test: string | null) {
+async function verification(taskId: string, sha: string, verdict: string | null, test: string | null, absent = false) {
   await admin.query(
     `INSERT INTO task_runs (task_id, status, correlation_id, head_sha, metadata, finished_at)
      VALUES ($1,$2,$3,$4,$5::jsonb,NOW())`,
     [taskId, verdict ? "SUCCEEDED" : "FAILED", randomUUID(), sha,
-      JSON.stringify({ verdict, evidence: test ? [{ id: "cmd:test", type: "TEST", result: test }] : [] })]);
+      JSON.stringify({ verdict, evidence: [
+        ...(test ? [{ id: "cmd:test", type: "TEST", result: test }] : []),
+        ...(absent ? [{ id: "absent:E2E", type: "E2E", result: "ABSENT" }] : [])] })]);
 }
 async function release(taskId: string, sha: string, status: string, kind = "production") {
   const environment = (await admin.query(
@@ -202,6 +204,13 @@ describe("requirement graph", () => {
     await verification(lost, known, "PASSED", "PASS");
     await commit(lost, "", "UNKNOWN");
     expect(statuses(await traceOf("R-LOST"))).toMatchObject({ code: "PRESENT", test: "UNVERIFIED", evidence: "UNVERIFIED" });
+
+    // A required E2E that never ran is not covered by the unit tests that passed.
+    const partial = await task(await requirement("R-PARTIAL"));
+    const partialSha = sha();
+    await commit(partial, partialSha);
+    await verification(partial, partialSha, "REJECTED", "PASS", true);
+    expect(statuses(await traceOf("R-PARTIAL"))).toMatchObject({ test: "MISSING", evidence: "FAILED" });
 
     // A single WRITE_FILE is the head; next to another publication its order is unknown.
     const written = await task(await requirement("R-WRITTEN"));
