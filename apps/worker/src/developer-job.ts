@@ -4,6 +4,7 @@ import { ControlError, GitHubError, type ControlAction, type ControlService } fr
 import {
   EditPlanError, ExecutionPlanServiceError, MAX_EDITS, MAX_EDIT_FILE_BYTES, MAX_EDIT_TOTAL_BYTES,
   developerRunCost, isSafeContextItem, lastPublishedCommit, loadRunActor, parseEditPlan, readPullRequestHead, readReworkReasons,
+  stepStates, succeededSteps,
   type EditPlan, type ExecutionPlanService, type RunnableHandoff, type VerificationControl
 } from "@jev/execution-plan";
 import { ModelGatewayError, type ModelGateway, type PromptSegment, type ProviderTarget } from "@jev/model-gateway";
@@ -44,6 +45,8 @@ export interface DeveloperJobDeps {
   /** Read-only single-repository token (`GitHubOperations.cloneToken`). */
   cloneToken: (projectId: string, repoFullName: string) => Promise<{ token: string }>;
   target: ProviderTarget;
+  /** PLT-016: asks the API to queue the next step of the plan; the API decides, and only when chaining is on. */
+  chain?: () => Promise<unknown>;
 }
 
 export class RunError extends Error {
@@ -322,9 +325,22 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       });
       trace.commitSha = published.commit.sha;
       trace.baseSha = green.baseSha;
-      /** The developer stops here: verification belongs to someone else. */
+      /**
+       * The developer stops here: verification belongs to someone else. With steps of the plan still
+       * unfinished the task stays RUNNING, so the next one can run and nothing is verified half done.
+       */
       const handOver = async (pr: { number: number; url: string }) => {
         trace.pullRequest = pr;
+        const blueprint = (await pool.query(
+          "SELECT document FROM execution_blueprints WHERE task_id = $1 ORDER BY revision DESC LIMIT 1", [run.taskId]
+        )).rows[0].document;
+        const done = (await succeededSteps(pool, run.taskId, blueprint)).add(run.handoff.step_id);
+        const next = stepStates(blueprint, done).find((step) => step.state === "READY");
+        if (next) {
+          trace.nextStepId = next.stepId;
+          await audit("developer_run.step_completed", "SUCCESS", { stepId: run.handoff.step_id, nextStepId: next.stepId });
+          return;
+        }
         await pool.query("SELECT jev_runner_transition($1, 'VERIFYING', $3, $2::jsonb)",
           [job.id, JSON.stringify({ runId, commitSha: trace.commitSha, pullRequest: pr.number }),
             correction ? "developer_rework_pushed" : "developer_run_pr_opened"])
@@ -373,6 +389,11 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       commitSha: trace.commitSha ?? null, pullRequest: trace.pullRequest ?? null, cost: trace.cost ?? null
     });
     context.log?.info({ runId, status, errorCode: trace.error, actions: trace.actions }, "developer run finished");
+    // Only after the run is closed: a task has one open run. Losing the request loses no work: a person can ask.
+    if (deps.chain && status === "SUCCEEDED" && trace.nextStepId) {
+      await deps.chain().catch((error) =>
+        audit("developer_run.chained", "FAILED", { stepId: trace.nextStepId, error: codeOf(error) }));
+    }
     return { runId, status, ...(trace.error ? { error: trace.error } : {}) };
   };
 }

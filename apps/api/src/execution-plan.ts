@@ -49,7 +49,10 @@ const STATUS: Record<ExecutionPlanServiceErrorCode, number> = {
   NO_PULL_REQUEST: 409,
   PULL_REQUEST_UNAVAILABLE: 502,
   CI_PENDING: 409,
-  CI_ABSENT: 409
+  CI_ABSENT: 409,
+  DEPENDENCIES_PENDING: 409,
+  RESOURCE_LOCKED: 409,
+  NO_NEXT_STEP: 409
 };
 
 function fail(reply: FastifyReply, error: unknown) {
@@ -182,6 +185,21 @@ export function registerExecutionPlanRoutes(
         await authorizeProject(pool, actor, request.params.projectId!, "project:write");
         if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
         return reply.code(202).send({ run: await runs.rework(actor, request.params.projectId!, request.params.taskId!, readControl, request.id) });
+      } catch (error) {
+        return fail(reply, error);
+      }
+    }
+  });
+
+  app.route<{ Params: Record<string, string> }>({
+    method: "POST", url: "/projects/:projectId/tasks/:taskId/next-step", schema: { params: params("taskId") },
+    handler: async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        const actor = await requireAuthenticatedUser(pool, request);
+        await authorizeProject(pool, actor, request.params.projectId!, "project:write");
+        if (!developerRunner) return reply.code(503).send({ error: "DEVELOPER_RUNNER_DISABLED" });
+        return reply.code(202).send({ run: await runs.next(actor, request.params.projectId!, request.params.taskId!, request.id) });
       } catch (error) {
         return fail(reply, error);
       }

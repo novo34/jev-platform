@@ -10,7 +10,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { hashPassword, login, type AuthenticatedUser } from "@jev/auth";
 import { ControlService, GitHubAppClient, GitHubOperations, GitHubTechnicalVerification } from "@jev/control";
 import { createDatabasePool, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
-import { ExecutionPlanService, VerificationRunService, closeOrphanedVerifierRuns, evaluateCi } from "@jev/execution-plan";
+import {
+  DeveloperRunService, ExecutionPlanService, VerificationRunService, closeOrphanedVerifierRuns, evaluateCi, readCoordination
+} from "@jev/execution-plan";
+import { createDeveloperRunHandler } from "./developer-job.js";
 import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
@@ -140,7 +143,12 @@ function handler(overrides: Partial<Parameters<typeof createVerifierRunHandler>[
 }
 
 /** A task as the developer runner leaves it: VERIFYING, one run handoff and one pull request opened by the controlled path. */
-async function scenario(options: { resources?: string[]; requiredEvidence?: string[] } = {}) {
+async function scenario(options: {
+  resources?: string[]; requiredEvidence?: string[];
+  /** Stops after the plan, with the task RUNNING, so a real developer does the rest. */
+  develop?: false; beforePlan?: (taskId: string) => Promise<void>;
+} = {}) {
+  await releaseEarlierTasks();
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
   const order = await orders.createOrder({
@@ -156,10 +164,18 @@ async function scenario(options: { resources?: string[]; requiredEvidence?: stri
     acceptance_criteria: [{ criterion: "sum adds", verification: "unit test" }, { criterion: "subtract is exported", verification: "unit test" }],
     constraints: [], assumptions: [], non_goals: [], affected_requirements: [], compatibility_requirements: [],
     required_evidence: options.requiredEvidence ?? [], unresolved_decisions: [], specification_depth: "L0" } });
+  await options.beforePlan?.(taskId);
   await plan.createBlueprint(actor, project, taskId, { objective: "o", source_requirements: [], constraints: [], assumptions: [], parallel_groups: [],
     steps: [{ step_id: "a", objective: "make sum add", inputs: [], outputs: ["diff"], dependencies: [], affected_resources: options.resources ?? ["src"],
-      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"] }],
+      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"] },
+    ...(options.develop === false ? [{ step_id: "b", objective: "export subtract", inputs: [], outputs: ["diff"], dependencies: ["a"],
+      affected_resources: ["src/a"], capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"] }] : [])],
     required_capabilities: [], required_evidence: ["tests"], rollback_strategy: "revert", completion_criteria: ["sum is correct"] });
+  if (options.develop === false) {
+    for (const status of ["READY", "RUNNING"]) await admin.query("SELECT jev_transition_task($1,$2,'USER',$3,'test','{}'::jsonb)", [taskId, status, userId]);
+    prBranch = `feat/jev-${taskId}`;
+    return taskId;
+  }
   const pack = await plan.buildContextPack(actor, project, taskId);
   const handoff = await plan.createHandoff(actor, project, taskId, { stepId: "a", contextPackId: pack.id,
     agentRole: "developer", harness: "claude-code", authorizedResources: options.resources ?? ["src"] });
@@ -238,11 +254,19 @@ beforeAll(async () => {
   await admin.query("INSERT INTO github_repository_installations(repository_id,installation_id) VALUES($1,$2)", [repository, installationId]);
   // The runner's only way to GitHub and to provider keys: the real API, running as the runtime role.
   const appSource = new URL("../../api/src/app.ts", import.meta.url).href;
-  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret });
+  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret, developerRunner: true, agentChaining: true });
   credentials = (await loadRunCredentials(
     { JEV_RUNNER_API_URL: await runnerApi.listen({ port: 0, host: "127.0.0.1" }), JEV_RUNNER_SECRET: runnerSecret }, []))!;
   await new ProviderCredentialStore(admin, encryptionKey).configure(org, "anthropic", "sk-test-provider-key-0000000000", userId);
 });
+/**
+ * Scenarios reuse src/a, so earlier tasks would keep holding it (PLT-016). Superuser only: moves their
+ * resources aside and leaves their status and records alone.
+ */
+const releaseEarlierTasks = () => admin.query(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE execution_step_handoffs h SET authorized_resources = jsonb_build_array('released/' || h.task_id),
+    document = jsonb_set(h.document, '{authorized_resources}', jsonb_build_array('released/' || h.task_id))
+    FROM tasks t WHERE t.id = h.task_id AND t.project_id = '${project}'; COMMIT`);
 beforeEach(async () => {
   await admin.query("INSERT INTO project_memberships (project_id,user_id,role) VALUES ($1,$2,'DEVELOPER') ON CONFLICT DO NOTHING", [project, userId]);
   actor = (await login(admin, { organizationId: org, email, password })).user;
@@ -667,8 +691,8 @@ describe("signed technical verification", () => {
     if (directory) await rm(directory, { recursive: true, force: true });
   });
 
-  async function run(signer: VerificationSigner = client) {
-    const taskId = await scenario();
+  async function run(signer: VerificationSigner = client, developed?: string) {
+    const taskId = developed ?? await scenario();
     const queued = await runs.enqueue(actor, project, taskId);
     const result = await handler({ signer })(await claim(queued.id), { signal: new AbortController().signal }) as
       { status: string; verdict?: string; error?: string };
@@ -858,6 +882,87 @@ describe("signed technical verification", () => {
       await refused(undo(failed, good), 409, "STAGING_IN_PROGRESS");
       await work();
       mergeSha = "9".repeat(40);
+    });
+
+    it("relays one task from architect to developer (two chained steps), verifier and integrator (PLT-016)", async () => {
+      const turn = async (taskId: string) => {
+        const now = (await readCoordination(runtime, taskId))!;
+        return [now.turn, now.stepId];
+      };
+      const taskId = await scenario({ develop: false, beforePlan: async (id) => expect(await turn(id)).toEqual(["architect", null]) });
+      expect(await turn(taskId)).toEqual(["developer", "a"]);
+
+      // The developer with everything outside JEV faked: workspace, model and the writes to GitHub.
+      const runs = new DeveloperRunService(runtime, plan);
+      const shas = ["a1".repeat(20), prHead];
+      let head = "b".repeat(40), models = 0;
+      const ledger = async (action: string, result: object) => {
+        const command = `dev-${randomUUID()}`;
+        await admin.query(`INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING')`, [org, project, repository, taskId, userId, command, action, "c".repeat(64)]);
+        await admin.query("UPDATE github_operations SET status='SUCCESS',result=$2::jsonb WHERE command_id=$1", [command, JSON.stringify(result)]);
+      };
+      const ok = { command: "x", exitCode: 0, durationMs: 1, timedOut: false, output: "" };
+      const developer = createDeveloperRunHandler({
+        pool: runner, plan: new ExecutionPlanService(runner), chain: credentials.chain, cloneToken: async () => ({ token: "t" }),
+        target: { provider: "anthropic", model: "test-model" },
+        executor: { withWorkspace: async (_options: unknown, work: (workspace: any) => unknown) => work({
+          baseSha: head, install: async () => ok, run: async () => ok, applyEdits: async () => ({ baseSha: head }),
+          readFiles: async (paths: string[]) => ({ omitted: [], files: paths[0] === "package.json"
+            ? [{ path: "package.json", content: JSON.stringify({ scripts: { test: "node test.js" } }) }] : [] })
+        }) } as never,
+        gateway: { execute: async () => (models++, { content: JSON.stringify({ version: 1,
+          edits: [{ op: "replace", path: "src/a/sum.js", content: `// ${models}\n` }] }) }) } as never,
+        control: { execute: async (command: { action: string }) => {
+          if (command.action === "GITHUB_COMMIT_FILES") {
+            const expectedHeadSha = head;
+            head = shas.shift()!;
+            await ledger(command.action, { commit: { sha: head }, expectedHeadSha });
+            return { data: { commit: { sha: head } } };
+          }
+          if (command.action === "GITHUB_CREATE_PR") await ledger(command.action, { number: 1 });
+          if (command.action === "GITHUB_READ_PR") {
+            return { data: { state: "open", head: { sha: head, ref: prBranch }, base: { ref: "main" } } };
+          }
+          return { data: { number: 1, html_url: "u" } };
+        } } as never
+      });
+      const develop = async (handoffId: string) => {
+        await new QueueService(runner).registerWorker("dev-test");
+        const row = await one(`UPDATE jobs SET status='RUNNING', locked_by='dev-test', locked_at=NOW(), attempt_count=1
+          WHERE idempotency_key=$1 RETURNING *`, [`developer-run:${handoffId}`]);
+        return credentials.scope(developer)({ id: row.id, queue: row.queue, jobType: row.job_type, payload: row.payload, status: row.status,
+          attemptCount: 1, maxAttempts: 1, correlationId: row.correlation_id, projectId: row.project_id,
+          orderId: row.order_id, taskId: row.task_id }, { workerId: "dev-test", signal: new AbortController().signal });
+      };
+      const pack = await plan.buildContextPack(actor, project, taskId);
+      const first = await plan.createHandoff(actor, project, taskId,
+        { stepId: "a", contextPackId: pack.id, agentRole: "developer", harness: "claude-code", authorizedResources: ["src"] });
+      await runs.enqueue(actor, project, first.handoff_id);
+      expect(await develop(first.handoff_id)).toMatchObject({ status: "SUCCEEDED" });
+      // Step a done: not verifiable yet, and b was queued by the chain as the same person.
+      expect([await taskStatus(taskId), await turn(taskId)]).toEqual(["RUNNING", ["developer", "b"]]);
+      const second = await one("SELECT handoff_id, requested_by FROM task_runs WHERE task_id=$1 AND status='QUEUED'", [taskId]);
+      expect(second.requested_by).toBe(userId);
+      expect(await develop(second.handoff_id)).toMatchObject({ status: "SUCCEEDED" });
+      expect([await taskStatus(taskId), await turn(taskId), models]).toEqual(["VERIFYING", ["verifier", null], 2]);
+
+      expect((await run(client, taskId)).record.verdict).toBe("PASSED");
+      expect([await taskStatus(taskId), await turn(taskId)]).toEqual(["VERIFIED", ["integrator", null]]);
+      mergeSha = "9".repeat(40);
+      expect((await send(taskId)).statusCode).toBe(200);
+      await work();
+      const { coordination } = await review(taskId);
+      const nextStep = (who: string) => api.inject({ method: "POST", url: `/projects/${project}/tasks/${taskId}/next-step`, headers: auth(who) });
+      expect((await nextStep("DEVELOPER")).json()).toEqual({ error: "DEVELOPER_RUNNER_DISABLED" });
+      expect([(await nextStep("AUDITOR")).statusCode, (await nextStep("OTHER")).statusCode]).toEqual([403, 403]);
+      expect(coordination).toMatchObject({ turn: "person", holds: expect.arrayContaining(["src", "src/a"]),
+        roles: [{ role: "architect", state: "DONE" }, { role: "developer", state: "DONE" }, { role: "verifier", state: "DONE" },
+          { role: "integrator", state: "PENDING" }] });
+      expect(coordination.handovers.map((relay: { to: string }) => relay.to))
+        .toEqual(["PLANNED", "READY", "RUNNING", "VERIFYING", "VERIFIED", "STAGING", "AWAITING_HUMAN"]);
+      expect((await admin.query("SELECT action FROM audit_events WHERE task_id=$1 AND action IN ('developer_run.step_completed','developer_run.chained')",
+        [taskId])).rows.map((row) => row.action).sort()).toEqual(["developer_run.chained", "developer_run.step_completed"]);
     });
 
     it("integrates, deploys and leaves the task approvable; a double click duplicates nothing", async () => {

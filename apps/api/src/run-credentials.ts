@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { ControlError, GitHubError, type ControlService, type GitHubOperations } from "@jev/control";
 import {
-  DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, EditPlanError, ExecutionPlanService, ExecutionPlanServiceError,
+  DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, DeveloperRunService, EditPlanError, ExecutionPlanService, ExecutionPlanServiceError,
   VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, checkPath, loadRunActor
 } from "@jev/execution-plan";
 import { ModelGatewayError, ProviderCredentialStore } from "@jev/model-gateway";
@@ -24,7 +24,9 @@ const ALLOWED_ACTIONS: Record<string, readonly string[]> = {
 
 export function registerRunCredentialRoutes(
   app: FastifyInstance, pool: Pool, runnerSecret: string, encryptionKey: string | undefined,
-  control: ControlService, github: GitHubOperations | undefined
+  control: ControlService, github: GitHubOperations | undefined,
+  /** PLT-016: present only when the developer runner and chaining are both on. */
+  chaining?: DeveloperRunService
 ): void {
   const authorized = bearerMatcher(runnerSecret);
   const store = new ProviderCredentialStore(pool, encryptionKey);
@@ -38,8 +40,11 @@ export function registerRunCredentialRoutes(
     }
   };
 
-  /** The open run of a RUNNING job held by that worker, or why there is none. */
-  const openRun = async (rawJobId: string, workerId: unknown) => {
+  /**
+   * The open run of a RUNNING job held by that worker, or why there is none. The chaining route asks
+   * instead for the run this same job has just closed with success.
+   */
+  const openRun = async (rawJobId: string, workerId: unknown, state: "RUNNING" | "SUCCEEDED" = "RUNNING") => {
     const jobId = asUuid(rawJobId);
     if (!jobId) return { jobId, reason: "JOB_NOT_FOUND" } as const;
     const row = (await pool.query(
@@ -47,18 +52,18 @@ export function registerRunCredentialRoutes(
               EXISTS (SELECT 1 FROM worker_instances w WHERE w.worker_id = j.locked_by
                 AND w.last_heartbeat_at > clock_timestamp() - make_interval(secs => $6)) AS leased,
               r.id AS run_id, r.provider, r.handoff_id, r.head_sha, r.requested_by, r.session_id,
-              t.id AS task_id, t.repository_id, p.id AS project_id, p.organization_id, p.status AS project_status,
+              r.created_at AS run_created_at, t.id AS task_id, t.repository_id, p.id AS project_id, p.organization_id, p.status AS project_status,
               g.full_name
          FROM jobs j
          LEFT JOIN task_runs r ON r.metadata ->> 'jobId' = j.id::text AND r.task_id = j.task_id
-           AND r.status = 'RUNNING' AND r.finished_at IS NULL
+           AND r.status = $7 AND (r.finished_at IS NULL) = ($7 = 'RUNNING')
            AND CASE j.job_type WHEN $3 THEN r.handoff_id::text = j.payload ->> 'handoffId'
                                ELSE r.id::text = j.payload ->> 'verificationId' END
          LEFT JOIN tasks t ON t.id = r.task_id
          LEFT JOIN projects p ON p.id = t.project_id AND p.id = j.project_id
          LEFT JOIN repositories g ON g.id = t.repository_id AND g.project_id = p.id
         WHERE j.id = $1 AND ((j.queue = $2 AND j.job_type = $3) OR (j.queue = $4 AND j.job_type = $5))`,
-      [jobId, DEVELOPER_RUN_QUEUE, DEVELOPER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, LEASE_SECONDS]
+      [jobId, DEVELOPER_RUN_QUEUE, DEVELOPER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, VERIFIER_RUN_JOB_TYPE, LEASE_SECONDS, state]
     )).rows[0];
     const reason = !row ? "JOB_NOT_FOUND"
       : row.status !== "RUNNING" ? "JOB_NOT_RUNNING"
@@ -121,6 +126,56 @@ export function registerRunCredentialRoutes(
       } catch (error) {
         if (error instanceof GitHubError) return reply.code(422).send({ error: "GITHUB", code: error.code });
         request.log.error({ err: error, jobId }, "clone token failed");
+        return reply.code(503).send({ error: "UNAVAILABLE" });
+      }
+    });
+
+  // PLT-016: after a successful run, the API itself decides whether and what to queue next.
+  // shortcut: repeated requests share one attempt per process, or each would make the other's context stale;
+  // across several API processes the loser is refused and the button in the review remains.
+  const chainingNow = new Map<string, Promise<{ handoffId: string }>>();
+  app.post<{ Params: { jobId: string }; Body: { workerId?: unknown } }>("/internal/runs/:jobId/next-step", route,
+    async (request, reply) => {
+      const workerId = request.body?.workerId;
+      let jobId: string | undefined;
+      try {
+        const run = await openRun(request.params.jobId, workerId, "SUCCEEDED");
+        jobId = run.jobId;
+        const row = run.row;
+        if (!row) return refuse(request, reply, jobId, run.reason!);
+        if (row.job_type !== DEVELOPER_RUN_JOB_TYPE) return refuse(request, reply, jobId, "ACTION_NOT_ALLOWED");
+        if (!chaining) return { handoffId: null };
+        // A repeated request, or a person who got there first: any later run of the task answers it.
+        const later = async () => (await pool.query(
+          `SELECT handoff_id FROM task_runs WHERE task_id = $1 AND handoff_id IS NOT NULL
+              AND created_at > (SELECT created_at FROM task_runs WHERE id = $2) ORDER BY created_at LIMIT 1`,
+          [row.task_id, row.run_id])).rows[0]?.handoff_id as string | undefined;
+        const already = await later();
+        if (already) return { handoffId: already };
+        const actor = await loadRunActor(pool, row.project_id, row.requested_by, row.session_id);
+        if (!actor) return refuse(request, reply, jobId, "REQUESTER_NOT_ALLOWED");
+        let handoffId: string;
+        try {
+          const other = chainingNow.get(row.run_id);
+          if (other) return { handoffId: (await other).handoffId };
+          const attempt = chaining.next(actor, row.project_id, row.task_id, row.correlation_id);
+          chainingNow.set(row.run_id, attempt);
+          ({ handoffId } = await attempt.finally(() => chainingNow.delete(row.run_id)));
+        } catch (error) {
+          // Two requests at once: the open-run index let one in.
+          const winner = error instanceof ExecutionPlanServiceError && error.code === "RUN_EXISTS" ? await later() : undefined;
+          if (!winner) throw error;
+          return { handoffId: winner };
+        }
+        await pool.query(
+          `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
+             target_type, target_id, result, evidence)
+           VALUES ($1, $2, $3, 'SYSTEM', 'api', 'developer_run.chained', 'task_run', $4, 'SUCCESS', $5::jsonb)`,
+          [row.organization_id, row.project_id, row.task_id, row.run_id, JSON.stringify({ jobId, nextHandoffId: handoffId })]);
+        return { handoffId };
+      } catch (error) {
+        if (error instanceof ExecutionPlanServiceError) return refuse(request, reply, jobId, error.code);
+        request.log.error({ err: error, jobId }, "run chaining failed");
         return reply.code(503).send({ error: "UNAVAILABLE" });
       }
     });

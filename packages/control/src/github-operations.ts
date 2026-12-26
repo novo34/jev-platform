@@ -304,6 +304,8 @@ export class GitHubOperations {
         ["GITHUB_FORBIDDEN", "GITHUB_RATE_LIMITED", "GITHUB_CONFLICT"].includes(error.code);
       if (ownedReservation) await db.query("UPDATE github_operations SET status=$3 WHERE organization_id=$1 AND command_id=$2",
         [context.actor.organizationId, command.commandId, sent && !definitelyRejected ? "UNKNOWN" : "FAILED"]);
+      // Migration 0047: another active task holds these files; repeating the command would not help.
+      if ((error as { code?: string }).code === "JV001") throw new ControlError("CONFLICT", "RESOURCE_LOCKED");
       throw error instanceof GitHubError || error instanceof ControlError ? error : new GitHubError("GITHUB_UNAVAILABLE");
     } finally { db.release(); }
   }

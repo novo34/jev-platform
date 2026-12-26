@@ -205,7 +205,8 @@ const PUBLIC: Record<string, string> = {
   "GET /integrations/github/callback": "needs the state issued to a session and its HttpOnly cookie"
 };
 /** Not a session route: the runners' shared secret. No user session opens it. */
-const INTERNAL = ["POST /internal/runs/:jobId/credential", "POST /internal/runs/:jobId/clone-token", "POST /internal/runs/:jobId/github"];
+const INTERNAL = ["POST /internal/runs/:jobId/credential", "POST /internal/runs/:jobId/clone-token", "POST /internal/runs/:jobId/github",
+  "POST /internal/runs/:jobId/next-step"];
 /** About the caller's own session only. */
 const OWN_SESSION = ["GET /auth/me", "POST /auth/logout"];
 /** Its authorization depends on the action: see CONTROL below. */
@@ -261,6 +262,7 @@ const ROUTES: Record<string, Row> = {
   [`POST ${P}/handoffs/:handoffId/run`]: [all403],
   [`POST ${P}/tasks/:taskId/rework`]: [all403],
   [`GET ${P}/handoffs/:handoffId/run`]: [all403],
+  [`POST ${P}/tasks/:taskId/next-step`]: [all403],
   [`POST ${P}/tasks/:taskId/verification`]: [all403],
   [`GET ${P}/tasks/:taskId/verification`]: [all403],
   [`GET ${P}/handoffs/:handoffId/usage`]: [all403]
@@ -374,6 +376,7 @@ const CONTROL: Record<ControlAction, { read?: true; target?: () => string; paylo
   START_GITHUB_INSTALLATION: { payload: () => ({ repositoryId: repository }) },
   CONNECT_GITHUB_IDENTITY: { payload: () => ({ repositoryId: repository }) },
   REVIEW_TASK: { target: () => ids.taskId!, payload: () => ({ decision: "REJECTED", comment: "no" }) },
+  DISCARD_TASK: { target: () => ids.taskId!, payload: () => ({ comment: "no" }) },
   SEND_TO_STAGING: { target: () => ids.taskId! },
   ROLLBACK_STAGING: { target: () => ids.taskId! },
   GITHUB_READ_REPOSITORY: { read: true, target: () => repository },

@@ -45,6 +45,7 @@ const app = buildApi({
   runnerSecret: await loadSharedSecret(process.env, "JEV_RUNNER_SECRET"),
   pool, providerEncryptionKey: encryptionKey, githubInstallation, githubOperations, developerRunner: process.env.JEV_DEVELOPER_RUNNER === "1",
   verifierRunner: process.env.JEV_VERIFIER_RUNNER === "1",
+  agentChaining: process.env.JEV_AGENT_CHAINING === "1",
   stagingDeployer: process.env.JEV_STAGING_DEPLOYER === "1", passwordRecovery: resendPasswordRecovery(process.env),
   // Without a GitHub App the context is built from product records only.
   executionPlan: githubOperations && { contextSources: [repositoryContextSource(pool, githubOperations)] }

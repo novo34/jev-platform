@@ -11,4 +11,5 @@ export * from "./edit-plan.js";
 export * from "./service.js";
 export * from "./rework.js";
 export * from "./developer-runs.js";
+export * from "./coordination.js";
 export * from "./verification-runs.js";

@@ -9,7 +9,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { hashPassword, login, type AuthenticatedUser } from "@jev/auth";
 import { ControlService, GitHubAppClient, GitHubOperations } from "@jev/control";
 import { createDatabasePool, DEFAULT_MIGRATIONS_DIR, migrate } from "@jev/db";
-import { DeveloperRunService, ExecutionPlanService, VerificationRunService, closeOrphanedDeveloperRuns } from "@jev/execution-plan";
+import {
+  DeveloperRunService, ExecutionPlanService, VerificationRunService, closeOrphanedDeveloperRuns, readCoordination
+} from "@jev/execution-plan";
 import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
@@ -178,7 +180,9 @@ function asRunner(inner: ReturnType<typeof createDeveloperRunHandler>): typeof i
   return (job, context) => scoped(job, { workerId: "dev-test", ...context });
 }
 
-async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object } = {}) {
+async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object;
+  /** A second step `b` after `a`. */ twoSteps?: boolean; /** Earlier tasks keep their files. */ keep?: boolean; repositoryId?: string } = {}) {
+  if (!options.keep) await releaseEarlierTasks();
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
   const order = await orders.createOrder({
@@ -188,14 +192,16 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
       clarification_required: false, evidence_needed: [] }
   });
   const taskId = (await admin.query("SELECT jev_create_task($1,$2,$3,'Fix sum @everyone','R1','[]'::jsonb) AS id",
-    [project, order.id, repository])).rows[0].id as string;
+    [project, order.id, options.repositoryId ?? repository])).rows[0].id as string;
   const brief = await intents.getLatestIntentBriefForOrder(org, order.id);
   await intents.saveAcceptanceContract(org, { document: { intent_id: brief!.id,
     acceptance_criteria: [{ criterion: "works", verification: "test" }], constraints: [], assumptions: [], non_goals: [],
     affected_requirements: [], compatibility_requirements: [], required_evidence: [], unresolved_decisions: [], specification_depth: "L0" } });
   const blueprint = { objective: "o", source_requirements: [], constraints: [], assumptions: [], parallel_groups: [],
     steps: [{ step_id: "a", objective: "make sum add", inputs: [], outputs: ["diff"], dependencies: [], affected_resources: ["src/a"],
-      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"], ...options.step }],
+      capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"], ...options.step },
+      ...(options.twoSteps ? [{ step_id: "b", objective: "then b", inputs: [], outputs: ["diff"], dependencies: ["a"], affected_resources: ["src/a"],
+        capabilities: ["code_write", "command_execute"], evidence_required: ["tests"], exit_criteria: ["green"] }] : [])],
     required_capabilities: [], required_evidence: ["tests"], rollback_strategy: "revert", completion_criteria: ["merged"] };
   const { blueprint_id } = await plan.createBlueprint(actor, project, taskId, blueprint);
   const pack = await plan.buildContextPack(actor, project, taskId);
@@ -206,7 +212,10 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
     await admin.query("UPDATE tasks SET risk=COALESCE($2,risk), max_actions=$3, max_retries=$4 WHERE id=$1",
       [taskId, options.risk ?? null, options.maxActions ?? null, options.maxRetries ?? null]);
   }
-  return { taskId, handoffId: handoff.handoff_id, blueprintId: blueprint_id, blueprint };
+  const handoffFor = async (stepId: string) => (await plan.createHandoff(actor, project, taskId, { stepId,
+    contextPackId: (await plan.buildContextPack(actor, project, taskId)).id, agentRole: "developer", harness: "claude-code",
+    authorizedResources: ["src/a"] })).handoff_id;
+  return { taskId, handoffId: handoff.handoff_id, blueprintId: blueprint_id, blueprint, handoffFor };
 }
 
 /** What claimNext does, for exactly the job of this handoff. */
@@ -257,11 +266,20 @@ beforeAll(async () => {
   await admin.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,801,'developer')", [org, userId]);
   // The runner's only way to GitHub and to provider keys: the real API, running as the runtime role.
   const appSource = new URL("../../api/src/app.ts", import.meta.url).href;
-  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret });
+  runnerApi = (await import(appSource)).buildApi({ pool: runtime, githubOperations: github, providerEncryptionKey: encryptionKey, runnerSecret,
+    developerRunner: true, agentChaining: true });
   credentials = (await loadRunCredentials(
     { JEV_RUNNER_API_URL: await runnerApi.listen({ port: 0, host: "127.0.0.1" }), JEV_RUNNER_SECRET: runnerSecret }, []))!;
   await new ProviderCredentialStore(admin, encryptionKey).configure(org, "anthropic", PROVIDER_KEY, userId);
 });
+/**
+ * Scenarios reuse src/a, so earlier tasks would keep holding it (PLT-016). Superuser only: moves their
+ * resources aside and leaves their status and records alone.
+ */
+const releaseEarlierTasks = () => admin.query(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE execution_step_handoffs h SET authorized_resources = jsonb_build_array('released/' || h.task_id),
+    document = jsonb_set(h.document, '{authorized_resources}', jsonb_build_array('released/' || h.task_id))
+    FROM tasks t WHERE t.id = h.task_id AND t.project_id = '${project}'; COMMIT`);
 beforeEach(async () => {
   await admin.query("INSERT INTO project_memberships (project_id,user_id,role) VALUES ($1,$2,'DEVELOPER') ON CONFLICT DO NOTHING", [project, userId]);
   actor = (await login(admin, { organizationId: org, email, password })).user;
@@ -1158,5 +1176,249 @@ describe("runner boundary (PLT-033)", () => {
     await admin.query("UPDATE jobs SET status='SUCCEEDED' WHERE id=$1", [run.job.id]);
     expect(await reason(post(run.job.id, "github", commit(run, "src/a/sum.js")))).toBe("JOB_NOT_RUNNING");
     expect(await reason(post(run.job.id, "clone-token", {}))).toBe("JOB_NOT_RUNNING");
+  });
+});
+
+// PLT-016: the dependencies of the plan and the resources of other tasks, with the restricted role.
+describe("coordination: dependencies and resource locks", () => {
+  const code = (promise: Promise<unknown>) => promise.then(() => "OK", (error: { code?: string }) => error.code);
+  const holds = async (taskId: string) => (await one("SELECT jev_task_holds_resources($1) AS h", [taskId])).h as boolean;
+  const control = (who: AuthenticatedUser, taskId: string, comment = "not wanted") => new ControlService(runtime).execute(
+    { action: "DISCARD_TASK", commandId: randomUUID(), projectId: project, targetId: taskId, payload: { comment } },
+    { actor: who, correlationId: randomUUID() });
+  const admin_ = async () => {
+    const mail = `boss-${randomUUID()}@run.test`;
+    await admin.query("INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES($1,$2,$3,'Boss','ADMIN',$4)",
+      [randomUUID(), org, mail, hashPassword(password)]);
+    return (await login(admin, { organizationId: org, email: mail, password })).user;
+  };
+
+  it("queues a step only after its dependencies succeeded for the blueprint in force", async () => {
+    const task = await scenario({ twoSteps: true });
+    const early = await task.handoffFor("b");
+    await expect(runs.enqueue(actor, project, early)).rejects.toMatchObject({ code: "DEPENDENCIES_PENDING", details: ["a"] });
+    await expect(runs.next(actor, project, task.taskId)).rejects.toMatchObject({ code: "NO_NEXT_STEP" });
+
+    testExits = [1, 1, 1];
+    expect((await queueAndRun(task.handoffId)).run.status).toBe("FAILED");
+    expect(await code(runs.enqueue(actor, project, early))).toBe("DEPENDENCIES_PENDING");
+    expect((await readCoordination(runtime, task.taskId))!.stepId).toBe("a");
+
+    expect((await queueAndRun(await task.handoffFor("a"))).run.status).toBe("SUCCEEDED");
+    expect((await one("SELECT status FROM tasks WHERE id=$1", [task.taskId])).status).toBe("RUNNING");
+    expect((await readCoordination(runtime, task.taskId))!).toMatchObject({ turn: "developer", stepId: "b", blockers: [],
+      steps: [{ stepId: "a", state: "DONE" }, { stepId: "b", state: "READY" }] });
+
+    // A new revision of the plan: what succeeded under the old one no longer counts.
+    const current = (await one("SELECT document FROM execution_blueprints WHERE task_id=$1 ORDER BY revision DESC LIMIT 1", [task.taskId])).document;
+    await plan.revisePlan(actor, project, task.blueprintId, {
+      revision: { from_revision: current.revision, reason: "new plan", evidence: ["e"], operations: [{ operation: "BLOCK", step_id: "a" }],
+        dependency_impact: [], risk_impact: "none", budget_impact: "none" },
+      blueprint: current
+    });
+    await expect(runs.enqueue(actor, project, await task.handoffFor("b"))).rejects.toMatchObject({ code: "DEPENDENCIES_PENDING" });
+    expect((await readCoordination(runtime, task.taskId))!.stepId).toBe("a");
+  });
+
+  it("lets a person give up an idle task between steps, which releases its files, but not one that is working", async () => {
+    const boss = await admin_();
+    const task = await scenario({ twoSteps: true });
+    await queueAndRun(task.handoffId);
+    expect((await one("SELECT status FROM tasks WHERE id=$1", [task.taskId])).status).toBe("RUNNING");
+    expect(await holds(task.taskId)).toBe(true);
+    await expect(control(actor, task.taskId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const second = await task.handoffFor("b");
+    await runs.enqueue(actor, project, second);
+    await expect(control(boss, task.taskId)).rejects.toMatchObject({ message: "RUN_EXISTS" });
+    await handler()(await claim(second), { signal: new AbortController().signal });
+    expect((await one("SELECT status FROM tasks WHERE id=$1", [task.taskId])).status).toBe("VERIFYING");
+    await control(boss, task.taskId);
+    expect((await one("SELECT status FROM tasks WHERE id=$1", [task.taskId])).status).toBe("REJECTED");
+    expect(await holds(task.taskId)).toBe(false);
+
+    const idle = await scenario({ twoSteps: true });
+    await queueAndRun(idle.handoffId);
+    await control(boss, idle.taskId);
+    expect(await holds(idle.taskId)).toBe(false);
+  });
+
+  it("checks the dependency again in the worker, before paying", async () => {
+    const task = await scenario({ twoSteps: true });
+    await queueAndRun(task.handoffId);
+    const second = await task.handoffFor("b");
+    await runs.enqueue(actor, project, second);
+    await admin.query("UPDATE task_runs SET status='FAILED' WHERE handoff_id=$1", [task.handoffId]);
+    prompts = [];
+    expect(await handler()(await claim(second), { signal: new AbortController().signal }))
+      .toMatchObject({ status: "FAILED", error: "DEPENDENCIES_PENDING" });
+    expect(prompts).toEqual([]);
+  });
+
+  const nextStep = async (api: { inject(options: object): Promise<any> }, jobId: string, workerId = "dev-test") => (await api.inject({
+    method: "POST", url: `/internal/runs/${jobId}/next-step`, headers: { authorization: `Bearer ${runnerSecret}` },
+    payload: { workerId, stepId: "ignored" } })).json();
+  const runsOf = async (taskId: string) => (await one("SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1", [taskId])).n as number;
+
+  it("queues the next step only through the API, for the job that just succeeded, and once", async () => {
+    const api = runnerApi as unknown as { inject(options: object): Promise<any> };
+    const task = await scenario({ twoSteps: true });
+    await runs.enqueue(actor, project, task.handoffId);
+    const job = await claim(task.handoffId);
+    expect(await nextStep(api, job.id)).toMatchObject({ reason: "RUN_NOT_OPEN" }); // Not finished yet.
+    await handler()(job, { signal: new AbortController().signal });
+    expect(await nextStep(api, randomUUID())).toMatchObject({ reason: "JOB_NOT_FOUND" });
+    expect(await nextStep(api, job.id, "someone")).toMatchObject({ reason: "WORKER_MISMATCH" });
+    await admin.query("UPDATE task_runs SET session_id=$2 WHERE handoff_id=$1", [task.handoffId, randomUUID()]);
+    expect(await nextStep(api, job.id)).toMatchObject({ reason: "REQUESTER_NOT_ALLOWED" });
+    await admin.query("UPDATE task_runs SET session_id=$2 WHERE handoff_id=$1", [task.handoffId, actor.sessionId]);
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    const off = (await import(source)).buildApi({ pool: runtime, runnerSecret, developerRunner: true });
+    expect(await nextStep(off, job.id)).toEqual({ handoffId: null }); // The switch is off by default.
+    await off.close();
+    expect(await runsOf(task.taskId)).toBe(1);
+
+    const [first, second] = await Promise.all([nextStep(api, job.id), nextStep(api, job.id)]);
+    expect(first.handoffId).toBeTruthy();
+    expect(second).toEqual(first);
+    expect(await nextStep(api, job.id)).toEqual(first);
+    expect(await runsOf(task.taskId)).toBe(2);
+    expect((await one("SELECT h.step_id, r.requested_by FROM task_runs r JOIN execution_step_handoffs h ON h.id=r.handoff_id WHERE h.id=$1",
+      [first.handoffId]))).toEqual({ step_id: "b", requested_by: userId });
+    expect((await one("SELECT count(*)::int AS n FROM audit_events WHERE task_id=$1 AND action='developer_run.chained'", [task.taskId])).n).toBe(1);
+    await admin.query("UPDATE jobs SET status='SUCCEEDED' WHERE id=$1", [job.id]);
+    expect(await nextStep(api, job.id)).toMatchObject({ reason: "JOB_NOT_RUNNING" });
+    // The runner itself still cannot create any of it.
+    for (const sql of ["INSERT INTO task_runs(task_id,status,correlation_id) VALUES(gen_random_uuid(),'QUEUED','x')",
+      "INSERT INTO execution_step_handoffs DEFAULT VALUES", "INSERT INTO jobs DEFAULT VALUES"]) {
+      expect(await code(runner.query(sql)), sql).toBe("42501");
+    }
+  });
+
+  it("refuses the commit the API would reserve when another task holds the files", async () => {
+    const other = await scenario(), mine = await scenario({ keep: true });
+    await runs.enqueue(actor, project, mine.handoffId);
+    const job = await claim(mine.handoffId);
+    const runId = (await admin.query("UPDATE task_runs SET status='RUNNING', provider='anthropic', model='test-model' WHERE handoff_id=$1 RETURNING id",
+      [mine.handoffId])).rows[0].id;
+    // Only data that predates the guard can overlap an open run; made here by bypassing it.
+    await admin.query(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO task_runs(task_id,status,correlation_id,handoff_id) VALUES('${other.taskId}','QUEUED','old','${other.handoffId}'); COMMIT`);
+    githubCalls = [];
+    const response = await (runnerApi as unknown as { inject(options: object): Promise<any> }).inject({ method: "POST",
+      url: `/internal/runs/${job.id}/github`, headers: { authorization: `Bearer ${runnerSecret}` },
+      payload: { workerId: "dev-test", action: "GITHUB_COMMIT_FILES", commandId: `developer-run:${runId}:commit`,
+        payload: { taskId: mine.taskId, expectedHeadSha: BASE, message: "m", files: [{ path: "src/a/sum.js", content: "x\n" }] } } });
+    expect([response.statusCode, response.json()]).toEqual([422, expect.objectContaining({ error: "CONTROL", message: "RESOURCE_LOCKED" })]);
+    expect(githubCalls).toEqual([]);
+  });
+
+  it("lets only one of two simultaneous requests for overlapping files in, and both when they do not overlap", async () => {
+    const first = await scenario();
+    const second = await scenario({ keep: true, resources: ["src/a/sum.js"], step: { affected_resources: ["src/a/sum.js"] } });
+    const results = await Promise.all([first, second].map((task) => code(runs.enqueue(actor, project, task.handoffId))));
+    expect(results.sort()).toEqual(["OK", "RESOURCE_LOCKED"]);
+
+    const left = await scenario({ resources: ["src/a"] });
+    const right = await scenario({ keep: true, resources: ["docs"], step: { affected_resources: ["docs"] } });
+    expect(await Promise.all([left, right].map((task) => code(runs.enqueue(actor, project, task.handoffId))))).toEqual(["OK", "OK"]);
+  });
+
+  it("is enforced by the database itself: the second open transaction waits for the first and is refused", async () => {
+    const [first, second] = [await scenario(), await scenario({ keep: true })];
+    const insert = (db: { query: Pool["query"] }, task: { taskId: string; handoffId: string }) => db.query(
+      "INSERT INTO task_runs(task_id,status,correlation_id,handoff_id,requested_by) VALUES($1,'QUEUED','raw',$2,$3)",
+      [task.taskId, task.handoffId, userId]);
+    const one_ = await runtime.connect(), two = await runtime.connect();
+    try {
+      await one_.query("BEGIN");
+      await two.query("BEGIN");
+      await insert(one_, first);
+      const waiting = code(insert(two, second));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await one_.query("COMMIT");
+      expect(await waiting).toBe("JV001");
+      await two.query("ROLLBACK");
+      await two.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      expect(await code(insert(two, second))).toBe("25001");
+      await two.query("ROLLBACK");
+      // The runtime role cannot switch the guard off.
+      expect(await code(two.query("ALTER TABLE task_runs DISABLE TRIGGER jev_guard_resources_run"))).toBe("42501");
+      expect(await code(two.query("SET session_replication_role = replica"))).toBe("42501");
+    } finally { one_.release(); two.release(); }
+  });
+
+  it.each([
+    ["the same directory", "src/a", "src/a", true], ["a file inside", "src/a", "src/a/sum.js", true],
+    ["a directory around", "src/a/deep/x.js", "src", true], ["another case", "src/a", "SRC/A/Sum.js", true],
+    ["backslashes and dots", "src/a", ".\\src\\.\\a\\", true], ["doubled slashes", "src/a", "./src//a/", true],
+    ["trailing dot", "src/a", "src/a.", true], ["a wildcard", "src/a/sum.js", "src/a/*.js", true],
+    ["a parent step", "docs", "src/../docs", true], ["a sibling with the same prefix", "src/a", "src/ab", false],
+    ["another directory", "src/a", "docs", false], ["brackets are literal names", "app/[id]", "app/other", false]
+  ])("compares %s", async (_name, held, wanted, overlap) => {
+    expect((await runtime.query("SELECT jev_resources_overlap(jev_resource_key($1), jev_resource_key($2)) AS o", [held, wanted])).rows[0].o)
+      .toBe(overlap);
+  });
+
+  it("locks per repository, not across repositories", async () => {
+    const other = randomUUID();
+    await admin.query("INSERT INTO repositories(id,project_id,full_name,role) VALUES($1,$2,$3,'other')", [other, project, `${repoName}-other`]);
+    const first = await scenario();
+    await runs.enqueue(actor, project, first.handoffId);
+    const second = await scenario({ keep: true, repositoryId: other });
+    expect(await code(runs.enqueue(actor, project, second.handoffId))).toBe("OK");
+    const twin = randomUUID();
+    await admin.query("INSERT INTO repositories(id,project_id,full_name,role) VALUES($1,$2,$3,'other')", [twin, project, repoName.toUpperCase()]);
+    const third = await scenario({ keep: true, repositoryId: twin });
+    expect(await code(runs.enqueue(actor, project, third.handoffId))).toBe("RESOURCE_LOCKED");
+  });
+
+  it("keeps the files of published work until it is merged or discarded, and never blocks itself", async () => {
+    const first = await scenario();
+    await queueAndRun(first.handoffId);
+    const second = await scenario({ keep: true });
+    await expect(runs.enqueue(actor, project, second.handoffId)).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect((await readCoordination(runtime, second.taskId))!.blockers)
+      .toEqual([{ code: "RESOURCE_LOCKED", taskId: first.taskId, taskTitle: "Fix sum @everyone" }]);
+    // Its own rework runs on the files it holds.
+    await admin.query("SELECT jev_transition_task($1,'BLOCKED','USER',$2,'test','{}'::jsonb)", [first.taskId, userId]);
+    const again = await runs.rework(actor, project, first.taskId, new ControlService(runtime, undefined, github));
+    expect(again.status).toBe("QUEUED");
+
+    const boss = await admin_();
+    expect(await code(control(boss, first.taskId))).toBe("CONFLICT"); // RUNNING with an open run.
+    await handler()(await claim(again.handoffId), { signal: new AbortController().signal });
+    await admin.query("SELECT jev_transition_task($1,'BLOCKED','USER',$2,'test','{}'::jsonb)", [first.taskId, userId]);
+    expect(await code(control(actor, first.taskId))).toBe("FORBIDDEN"); // A developer cannot discard.
+    expect(await code(control(outsider, first.taskId))).not.toBe("OK");
+    expect(await holds(first.taskId)).toBe(true);
+    await control(boss, first.taskId);
+    expect([await holds(first.taskId), (await one("SELECT status FROM tasks WHERE id=$1", [first.taskId])).status])
+      .toEqual([false, "REJECTED"]);
+    expect(await code(runs.enqueue(actor, project, second.handoffId))).toBe("OK");
+
+    // Merged to main: DONE is only reachable through the promotion, checked elsewhere; here the status alone.
+    await admin.query("BEGIN; SET LOCAL session_replication_role = replica; UPDATE tasks SET status='DONE' WHERE id='" + second.taskId + "'; COMMIT");
+    expect(await holds(second.taskId)).toBe(false);
+    await expect(runs.next(outsider, project, second.taskId)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  });
+
+  it("frees the files of a run that died or failed without publishing, and lets the task retry", async () => {
+    const dead = await scenario();
+    await runs.enqueue(actor, project, dead.handoffId);
+    await claim(dead.handoffId);
+    await admin.query("UPDATE jobs SET locked_by='gone-worker' WHERE idempotency_key=$1", [`developer-run:${dead.handoffId}`]);
+    const waiting = await scenario({ keep: true });
+    await new QueueService(runtime).recoverStaleJobs(60_000);
+    expect(await code(runs.enqueue(actor, project, waiting.handoffId))).toBe("RESOURCE_LOCKED"); // Nobody closed it yet.
+    await closeOrphanedDeveloperRuns(runtime);
+    expect(await holds(dead.taskId)).toBe(false);
+    testExits = [1, 1];
+    expect((await queueAndRun(waiting.handoffId)).run.status).toBe("FAILED");
+    expect(await holds(waiting.taskId)).toBe(false);
+    expect((await queueAndRun(await dead.handoffFor("a"))).run.status).toBe("SUCCEEDED");
+    // A late commit of the task that lost the files cannot be reserved.
+    expect(await code(runtime.query(`INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
+      VALUES($1,$2,$3,$4,$5,$6,'GITHUB_COMMIT_FILES',$7,'PENDING')`,
+      [org, project, repository, waiting.taskId, userId, randomUUID(), "c".repeat(64)]))).toBe("JV001");
   });
 });
