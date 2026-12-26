@@ -109,7 +109,7 @@ async function release(taskId: string, sha: string, status: string, kind = "prod
     "INSERT INTO environments (project_id, repository_id, kind, name) VALUES ($1,$2,$3,$4) RETURNING id",
     [projectA, repo, kind, randomUUID()])).rows[0].id;
   await admin.query(
-    "INSERT INTO deployments (project_id, repository_id, environment_id, task_id, revision, status) VALUES ($1,$2,$3,$4,$5,$6)",
+    "INSERT INTO deployments (project_id, repository_id, environment_id, task_id, revision, status, url) VALUES ($1,$2,$3,$4,$5,$6,'https://rg.test')",
     [projectA, repo, environment, taskId, sha, status]);
 }
 const traceOf = async (key: string) => {
