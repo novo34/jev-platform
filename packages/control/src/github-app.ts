@@ -9,7 +9,8 @@ const publicPullRequest = z.object({
   number: publicId, state: z.string(), draft: z.boolean(), html_url: z.string(),
   head: z.object({ sha: z.string(), ref: z.string(), repo: z.object({ id: publicId }).nullable() }),
   base: z.object({ ref: z.string(), repo: z.object({ id: publicId }).nullable() }),
-  user: publicUser.nullable()
+  user: publicUser.nullable(),
+  merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional()
 });
 const publicReview = z.object({
   id: publicId, commit_id: z.string(), state: z.string(), user: publicUser.nullable()

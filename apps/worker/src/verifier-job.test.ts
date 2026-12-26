@@ -726,7 +726,8 @@ describe("signed technical verification", () => {
         actions: { approve: { allowed: true } } });
       const approved = await api.inject({ method: "POST", url: "/control/commands", headers: auth("ADMIN"), payload: {
         action: "REVIEW_TASK", projectId: project, targetId: taskId,
-        payload: { decision: "APPROVED", deploymentId: view.staging.id, commitSha: prHead } } });
+        payload: { decision: "APPROVED", deploymentId: view.staging.id, commitSha: prHead,
+          migrationIds: view.migrations.ids, migrationsUndetermined: view.migrations.undetermined } } });
       expect([approved.statusCode, await taskStatus(taskId)]).toEqual([200, "APPROVED"]);
       expect(await one("SELECT count(*)::int AS n FROM audit_events WHERE target_id=$1 AND action='SEND_TO_STAGING' AND result='SUCCESS'",
         [taskId])).toEqual({ n: 1 });

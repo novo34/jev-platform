@@ -48,6 +48,24 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-013, promoción a main y migraciones explícitas (rama `feat/plt-013-promocion`, sobre `c4bc3a0`),
+2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. Una tarea fusionada se quedaba en `APPROVED` sin registro de la
+  promoción. No cambia `next_task`. Sin permisos ni dependencias nuevas; no se añade despliegue de producción.
+- Hecho: el merge confirmado registra la promoción en `github_operations` y pasa a `DONE` en la misma transacción;
+  migración `0044` (la base rechaza `DONE` sin promoción del SHA aprobado); confirmación de migraciones al aprobar y
+  al fusionar; un merge de resultado desconocido se reconcilia repitiendo el mismo comando; pantalla de revisión.
+  Reglas y reversión en [docs/GITHUB_APP.md](docs/GITHUB_APP.md#promotion-to-main-plt-013).
+- Cambios de comportamiento: solo se fusiona si la rama principal es `main`; las aprobaciones anteriores sin lista de
+  migraciones no se pueden fusionar (pedir cambios y aprobar de nuevo); no se admite rehacer con un merge sin resolver.
+- Evidencia local (PostgreSQL 18, una suite cada vez): db 42, control 186 y 25, api 153, worker 180 (2 omitidas),
+  execution-plan 160 (4 omitidas), work-orders 157 (1 omitida), navegador 13; build y typecheck.
+- No comprobado: GitHub real, staging, roles con los guiones de `deploy/staging` ni CI.
+- Reanudación: revisión independiente, PR con CI y Greptile sobre su SHA; aplicar `0044` antes que el código.
+
+### Sesión anterior
+
 PLT-023, Cost Center e informes (rama `feat/plt-023-costes`, sobre `0391c90`), 2026-12-25.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, tablas, permisos ni

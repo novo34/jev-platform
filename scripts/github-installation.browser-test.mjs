@@ -298,7 +298,7 @@ test("browser reviews a task: stale decision, required comment, disabled product
     staging: { id: deploymentId, status: "READY", url: "https://staging.example.test", revision: "c".repeat(40),
       createdAt: "2026-01-02T03:04:05.000Z", environment: "staging", newerRevision: null, stages: null },
     commitSha: "b".repeat(40), pullRequest: { number: 9, url: "https://github.com/demo/repo/pull/9" },
-    changes: null, report: null, decisions: [], agents,
+    changes: null, report: null, decisions: [], agents, migrations: { ids: [], undetermined: false },
     actions: { approve: open, requestChanges: open, reject: open,
       merge: { allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"] } }
   });
@@ -353,6 +353,79 @@ test("browser reviews a task: stale decision, required comment, disabled product
   } finally { await context.close(); }
 });
 
+test("browser confirms migrations to approve and merge, checks an unknown merge and shows the promotion, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "13131313-1313-4313-8313-131313131313", projectId = "11111111-1111-4111-8111-111111111111";
+  const migration = "packages/db/migrations/0099_una_migracion_con_un_nombre_bastante_largo.sql";
+  const commands = [], errors = [];
+  let status = "AWAITING_HUMAN", unconfirmedCommandId = null, promotion = null;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const closed = { allowed: false, reasons: ["TASK_NOT_IN_REVIEW"] };
+  const task = () => ({ id: taskId, projectId, projectName: "Proyecto", title: "Tarea con migración", status, risk: "R2",
+    criteria: [], objective: null, updatedAt: "2026-01-02T03:04:05.000Z" });
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, approvals: { total: 1, items: [task()] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
+      task: task(), repository: { id: "22222222-2222-4222-8222-222222222222", fullName: "demo/repo" }, staging: null,
+      commitSha: "b".repeat(40), pullRequest: { number: 9, url: "https://github.com/demo/repo/pull/9" }, changes: null,
+      report: null, decisions: [], stagingRun: null, agents, promotion,
+      migrations: { ids: [migration], undetermined: true },
+      actions: { sendToStaging: { ...closed, commitSha: null }, requestChanges: closed, reject: closed,
+        approve: status === "AWAITING_HUMAN" ? { allowed: true, reasons: [] } : closed,
+        merge: { allowed: status === "APPROVED" && !unconfirmedCommandId, unconfirmedCommandId,
+          reasons: status === "APPROVED" && !unconfirmedCommandId ? [] : ["TASK_NOT_APPROVED"] } } } });
+    if (pathname === "/api/control/commands") {
+      commands.push(route.request().postDataJSON());
+      if (commands.length === 1) { status = "APPROVED"; return route.fulfill({ json: { ok: true, data: {} } }); }
+      if (commands.length === 2) {
+        unconfirmedCommandId = "cmd-unconfirmed";
+        return route.fulfill({ status: 503, json: { ok: false, error: { code: "UPSTREAM_UNAVAILABLE", message: "GITHUB_UNAVAILABLE" } } });
+      }
+      status = "DONE"; unconfirmedCommandId = null;
+      promotion = { production_pr: "https://github.com/demo/repo/pull/9", promoted_commit: "c".repeat(40),
+        source_commit: "b".repeat(40), promoted_migration_ids: [migration], migrations_undetermined: true };
+      return route.fulfill({ json: { ok: true, data: {} } });
+    }
+    return route.abort();
+  });
+  const fits = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  const confirmBoth = async () => {
+    const before = commands.length;
+    await page.getByRole("button", { name: "Confirmar", exact: true }).click();
+    assert.equal(commands.length, before); // neither box is ticked
+    await page.getByRole("checkbox", { name: "Confirmo exactamente esta lista de migraciones" }).check();
+    await page.getByRole("checkbox", { name: "Acepto que no se puede determinar si hay más migraciones" }).check();
+    await fits();
+    await page.getByRole("button", { name: "Confirmar", exact: true }).click();
+  };
+  const confirmed = { migrationIds: [migration], migrationsUndetermined: true };
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea con migración" }).click();
+    await page.getByRole("button", { name: "Aprobar", exact: true }).click();
+    await page.getByRole("dialog").getByText(migration).waitFor();
+    await confirmBoth();
+    await page.getByRole("status").filter({ hasText: "Aprobada" }).waitFor();
+    assert.deepEqual(commands[0].payload, { decision: "APPROVED", deploymentId: null, commitSha: "b".repeat(40), ...confirmed });
+    await page.getByRole("button", { name: "Fusionar a producción" }).click();
+    await confirmBoth();
+    await page.getByRole("button", { name: "Comprobar la fusión en GitHub" }).click();
+    await confirmBoth();
+    await page.getByText("Promovida a main.").waitFor();
+    assert.equal(commands[2].commandId, "cmd-unconfirmed");
+    assert.deepEqual(commands[2].payload, commands[1].payload);
+    assert.deepEqual(commands[1].payload, { taskId, number: 9, approvedSha: "b".repeat(40), ...confirmed });
+    await page.getByText("c".repeat(40)).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Fusionar a producción" }).count(), 0);
+    await fits();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("browser sends a verified task to staging at 375 px and follows it until it fails", async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   const page = await context.newPage();
@@ -370,7 +443,7 @@ test("browser sends a verified task to staging at 375 px and follows it until it
     if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
     if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: {
       task: task(), repository: null, staging: null, commitSha: null, pullRequest: null, changes: null, report: null,
-      decisions: [], stagingRun, agents,
+      decisions: [], stagingRun, agents, migrations: { ids: [], undetermined: false },
       actions: { sendToStaging: { ...sendable, commitSha: "b".repeat(40) }, approve: closed, requestChanges: closed,
         reject: closed, merge: closed } } });
     if (pathname === "/api/control/commands") {

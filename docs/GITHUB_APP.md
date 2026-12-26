@@ -162,7 +162,8 @@ action and a canonical input hash. Reservation and authorization audit are atomi
 SUCCESS returns the persisted result without repeating a write. Definitive denials
 or pre-send failures are FAILED and may be explicitly retried with the same input.
 PENDING or UNKNOWN never trigger an automatic retry (GITHUB_COMMIT_FILES may only
-adopt a commit it already published, see above). A timeout, connection loss,
+adopt a commit it already published, see above; GITHUB_MERGE_PR may only adopt a merge
+GitHub already shows, see Promotion to main). A timeout, connection loss,
 or malformed response after a possible mutation requires reconciliation first.
 
 For UNKNOWN/PENDING, inspect the exact repository branch/file blob/PR/merge and
@@ -225,8 +226,43 @@ is dismissed before the merge call. Teams and overriding path rules are denied.
 A COMMENTED Codex review is not a GitHub APPROVED review. Single-operator mode
 does not need such a review; independent-review mode still does. Neither mode
 accepts caller booleans as approval, fabricated evidence or protection bypasses.
-A successful GitHub merge does not mark a task DONE or deploy production.
-Promotion remains PLT-013; no PLT-011 work is included.
+### Promotion to main (PLT-013)
+
+`main` is production. GITHUB_MERGE_PR only merges into a repository whose default
+branch is `main`; any other default branch is refused (PRODUCTION_BRANCH_NOT_MAIN).
+When the merge is confirmed, one transaction records SUCCESS in the ledger with a
+`promotion` (`status: PROMOTED_TO_MAIN`, `source_commit`, `production_pr`,
+`promoted_commit`, `promoted_migration_ids`, `migrations_undetermined`) and moves the
+task APPROVED -> DONE. Migration 0044 makes the database refuse DONE unless that
+ledger row matches the current approval: same task and repository, approved SHA,
+pull request and migration list. As with the rest of the ledger, the database cannot
+ask GitHub: a compromised runtime role that writes ledger rows is outside this gate.
+Tasks already DONE are not touched.
+
+**Migrations.** A migration is any file published by the task under a directory
+named `migrations`, `migration`, `migrate` or `alembic/versions`, at any depth
+(case-insensitive; deletions included). Its id is the repository path. Approving and
+merging both send `migrationIds`; the server recomputes the list and refuses with
+MIGRATIONS_NOT_CONFIRMED or MIGRATIONS_MISMATCH. If some write recorded no path
+(GITHUB_WRITE_FILE) or is unresolved, the list cannot be determined and
+`migrationsUndetermined: true` is also required. The list is stored in the approval
+evidence. An approval recorded before this rule has none and cannot be merged
+(APPROVAL_WITHOUT_MIGRATIONS): request changes and approve again. JEV does not run
+these migrations; applying them in production is part of the separate deployment.
+
+**Unknown outcome.** The same person repeats the same command (the review screen
+offers it). Nothing is sent to GitHub again: if the pull request shows as merged with
+the approved head, the promotion is recorded as above. If it does not, the operation
+stays unresolved; ten minutes after it was created, repeating it marks it FAILED so a
+new merge can be attempted. Rework is refused while a merge is unresolved.
+
+**Production deployment is separately gated.** Merging creates no job, deployment or
+production environment; nothing in JEV deploys production.
+
+**Reverting.** Never rewrite `main`. Create a new task for the reversal and take it
+through the same path: branch, pull request with the revert, verification, staging,
+approval (confirming its migrations) and merge. A migration already applied needs a
+new forward migration; reverting the file does not undo it.
 
 ## Exact GitHub App configuration
 
