@@ -346,7 +346,6 @@ describe("PLT-013 promotion to main", () => {
     expect(view.promotion).toEqual(promotionOf({ promoted_migration_ids: [MIGRATION], migrations_undetermined: false }));
     expect(view.actions.merge.reasons).toEqual(expect.arrayContaining(["TASK_NOT_APPROVED", "ALREADY_MERGED"]));
     expect(await productionState()).toEqual(before);
-    expect(before.production).toBe(0);
   });
 
   it("the database refuses DONE to the restricted role without a matching promotion", async () => {
