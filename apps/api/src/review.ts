@@ -6,7 +6,7 @@ import {
   rollbackBlockers, stagingBlockers,
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
-import { REWORKABLE_STATUSES, readCoordination, readReworkReasons } from "@jev/execution-plan";
+import { REWORKABLE_STATUSES, lastPublishedCommit, readCoordination, readReworkReasons } from "@jev/execution-plan";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
@@ -72,6 +72,22 @@ async function mergeAction(pool: Pool, operations: GitHubOperations | undefined,
     mine && actor.role === "ADMIN" && state.status === "APPROVED" ? mine.command_id as string : null };
 }
 
+/** PLT-048: hygiene, cleanup evidence and debt delta of the latest verification that analyzed them. */
+async function readHygiene(pool: Pool, taskId: string) {
+  const run = (await pool.query(
+    `SELECT head_sha AS "commitSha", metadata -> 'hygiene' AS hygiene, metadata -> 'hygieneOnly' AS "hygieneOnly" FROM task_runs
+      WHERE task_id = $1 AND head_sha IS NOT NULL AND metadata ? 'hygiene' ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId]
+  )).rows[0];
+  if (!run) return null;
+  const justifications = (await pool.query(
+    `SELECT a.evidence ->> 'key' AS key, a.evidence ->> 'reason' AS reason, a.evidence ->> 'expiresAt' AS "expiresAt",
+            u.display_name AS "actorName", a.created_at AS "createdAt"
+       FROM audit_events a LEFT JOIN users u ON u.id::text = a.actor_id
+      WHERE a.task_id = $1 AND a.actor_type = 'USER' AND a.action = 'hygiene.justified' ORDER BY a.created_at, a.id LIMIT 100`, [taskId]
+  )).rows;
+  return { commitSha: run.commitSha as string, hygieneOnly: run.hygieneOnly === true, ...run.hygiene as { status: string; blockers: string[] }, justifications };
+}
+
 /** Progress of the latest deployment job. Only messages the staging job wrote (already redacted) leave. */
 function stagingRun(job: StagingSendState["job"]) {
   if (!job) return null;
@@ -102,6 +118,24 @@ function discardAction(mayDecide: boolean, status: string, busy: boolean) {
 }
 
 /**
+ * PLT-048: the published head was rejected by hygiene alone and every blocker has a justification in
+ * force. Only to offer the button: the database decides when it is asked (migration 0048).
+ */
+async function mayRepeatVerification(pool: Pool, taskId: string): Promise<boolean> {
+  const head = await lastPublishedCommit(pool, taskId);
+  if (!head) return false;
+  const run = (await pool.query(
+    `SELECT metadata FROM task_runs WHERE task_id = $1 AND head_sha = $2 AND status = 'SUCCEEDED'
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId, head.sha])).rows[0]?.metadata;
+  if (run?.verdict !== "REJECTED" || run.hygieneOnly !== true) return false;
+  const justified = new Set((await pool.query(
+    `SELECT evidence ->> 'key' AS key FROM audit_events WHERE task_id = $1 AND actor_type = 'USER'
+      AND action = 'hygiene.justified' AND (evidence ->> 'expiresAt')::timestamptz > NOW()`, [taskId]
+  )).rows.map((row) => row.key));
+  return run.hygiene.blockers.every((key: string) => justified.has(key));
+}
+
+/**
  * What a person can launch from the review: a correction by the developer and a verification. The
  * server repeats every check when asked, and only then looks at GitHub (moved branch, CI).
  */
@@ -128,18 +162,63 @@ async function agentActions(pool: Pool, taskId: string, status: string, mayWrite
     ];
     return { allowed: reasons.length === 0, reasons };
   };
+  const sameHead = ["RUNNING", "VERIFYING"].includes(status) && await mayRepeatVerification(pool, taskId);
   return {
     rework: { ...action(developerRunner, "DEVELOPER_RUNNER_DISABLED", REWORKABLE_STATUSES.includes(status), "TASK_NOT_REWORKABLE"),
       motive: await readReworkReasons(pool, taskId), run: await last("handoff_id") },
     busy: row.busy as boolean,
     nextStep: action(developerRunner, "DEVELOPER_RUNNER_DISABLED", status === "RUNNING", "TASK_NOT_RUNNING"),
-    verify: { ...action(verifierRunner, "VERIFIER_RUNNER_DISABLED", status === "VERIFYING", "TASK_NOT_VERIFYING"),
-      run: await last("head_sha") }
+    verify: { ...action(verifierRunner, "VERIFIER_RUNNER_DISABLED", status === "VERIFYING" || sameHead, "TASK_NOT_VERIFYING"),
+      sameHead, run: await last("head_sha") }
   };
 }
 
 export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operations?: GitHubOperations,
   stagingDeployer = false, developerRunner = false, verifierRunner = false): void {
+  // PLT-048: only a project administrator, one blocker of the latest analysis at a time, audited and expiring.
+  app.post<{ Params: { taskId: string }; Body: { key: string; reason: string; expiresAt: string } }>(
+    "/tasks/:taskId/hygiene-justifications",
+    { schema: {
+      params: { type: "object", required: ["taskId"], properties: { taskId: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
+      body: { type: "object", required: ["key", "reason", "expiresAt"], additionalProperties: false, properties: {
+        key: { type: "string", minLength: 1, maxLength: 400 }, reason: { type: "string", pattern: "\\S", maxLength: 1000 },
+        expiresAt: { type: "string", format: "date-time" } } }
+    } },
+    async (request, reply) => {
+      try {
+        const actor = await requireAuthenticatedUser(pool, request);
+        const task = (await pool.query(
+          `SELECT t.id, t.project_id AS "projectId", p.organization_id AS "organizationId"
+             FROM tasks t JOIN projects p ON p.id = t.project_id
+            WHERE t.id::text = lower($1) AND p.organization_id = $2`, [request.params.taskId, actor.organizationId])).rows[0];
+        if (!task) return reply.code(404).send({ error: "NOT_FOUND" });
+        if (actor.role === "CLIENT") throw new AuthError("FORBIDDEN");
+        // Same as the review: a project the actor cannot see looks like a task that does not exist.
+        const visible = await authorizeProject(pool, actor, task.projectId, "project:read").then(() => true, (error: unknown) => {
+          if (error instanceof AuthError) return false;
+          throw error;
+        });
+        if (!visible) return reply.code(404).send({ error: "NOT_FOUND" });
+        await authorizeProject(pool, actor, task.projectId, "project:admin");
+        const { key, reason, expiresAt } = request.body;
+        if (!(Date.parse(expiresAt) > Date.now())) return reply.code(400).send({ error: "EXPIRY_NOT_IN_THE_FUTURE" });
+        if (!(await readHygiene(pool, task.id))?.blockers.includes(key)) return reply.code(409).send({ error: "NOT_A_BLOCKER" });
+        await pool.query(
+          `INSERT INTO audit_events (organization_id, project_id, task_id, actor_type, actor_id, action,
+             target_type, target_id, result, evidence)
+           VALUES ($1, $2, $3, 'USER', $4, 'hygiene.justified', 'task', $5, 'SUCCESS', $6::jsonb)`,
+          [task.organizationId, task.projectId, task.id, actor.id, task.id, JSON.stringify({ key, reason, expiresAt })]);
+        return reply.code(201).send({ key, expiresAt });
+      } catch (error) {
+        if (error instanceof AuthError) {
+          const status = error.code === "UNAUTHENTICATED" || error.code === "INVALID_CREDENTIALS" ? 401 : 403;
+          return reply.code(status).send({ error: error.code });
+        }
+        request.log.error(error);
+        return reply.code(500).send({ error: "INTERNAL_ERROR" });
+      }
+    });
+
   app.get<{ Params: { taskId: string } }>(
     "/tasks/:taskId/review",
     { schema: { params: { type: "object", required: ["taskId"],
@@ -205,6 +284,8 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           promotion,
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
+          hygiene: await readHygiene(pool, task.id),
+          canJustify: canDecide,
           agents,
           coordination: await readCoordination(pool, task.id),
           actions: {

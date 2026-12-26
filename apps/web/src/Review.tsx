@@ -35,8 +35,13 @@ interface ReviewData {
   report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
     reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
+  canJustify: boolean;
+  hygiene: { commitSha: string; status: string; blockers: string[]; hygieneOnly: boolean;
+    health?: { cleanup_debt_score: number; baseline_cleanup_debt_score: number };
+    report?: { classifications: Array<{ item: string; classification: string }> };
+    justifications: Array<{ key: string; reason: string; expiresAt: string; actorName: string | null }> } | null;
   agents: { rework: Action & { motive: Array<{ source: string; text: string }>; run: AgentRun | null };
-    verify: Action & { run: AgentRun | null } };
+    verify: Action & { sameHead: boolean; run: AgentRun | null } };
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
   actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action;
@@ -171,6 +176,41 @@ function Panel({ id, title, children }: { id: string; title: string; children: R
   );
 }
 
+const HYGIENE_STATUS: Record<string, string> = { CLEAN: "Limpio", BLOCKED: "Bloqueado", NOT_EVALUATED: "No evaluado" };
+
+/** PLT-048: debt of the diff, what blocks it and what a person still has to look at. */
+function Hygiene({ data, onJustify }: { data: ReviewData; onJustify: (key: string, reason: string) => void }) {
+  const { hygiene, canJustify } = data;
+  if (!hygiene) return <p className="muted">No hay análisis de higiene.</p>;
+  const { health } = hygiene;
+  const pending = hygiene.report?.classifications.filter((entry) => entry.classification === "POSSIBLY_DYNAMIC") ?? [];
+  return <>
+    <p>Resultado: <strong>{HYGIENE_STATUS[hygiene.status] ?? hygiene.status}</strong> · Commit <code>{hygiene.commitSha}</code></p>
+    {health ? <p className="small">Deuda de limpieza: {health.baseline_cleanup_debt_score} en la base, {health.cleanup_debt_score} en
+      este commit (variación {health.cleanup_debt_score - health.baseline_cleanup_debt_score}).</p> : null}
+    {hygiene.blockers.length ? <><h3>Bloqueos</h3><ul>{hygiene.blockers.map((key) => <li key={key}>
+      <code>{key}</code>
+      {hygiene.justifications.some((entry) => entry.key === key && Date.parse(entry.expiresAt) > Date.now())
+        ? <p className="muted small">{hygiene.hygieneOnly
+          ? "Justificado. Cuando todos los bloqueos lo estén, se puede verificar de nuevo este mismo commit."
+          : "Justificado: se aplica en la verificación del siguiente commit."}</p>
+        : canJustify ? <form onSubmit={(event) => {
+          event.preventDefault();
+          onJustify(key, String(new FormData(event.currentTarget).get("reason")));
+        }}>
+          <label>Motivo para aceptarlo (caduca en 30 días)<input name="reason" required maxLength={1000} /></label>
+          <button type="submit">Justificar</button>
+        </form> : null}
+    </li>)}</ul></> : null}
+    {pending.length ? <><h3>Pendiente de revisión (posible uso dinámico)</h3>
+      <ul>{pending.map((entry) => <li key={entry.item}><code>{entry.item}</code></li>)}</ul></> : null}
+    {hygiene.justifications.length ? <><h3>Justificaciones</h3><ul>{hygiene.justifications.map((entry, index) => <li key={index}>
+      <code>{entry.key}</code>: {entry.reason} <span className="muted small">{entry.actorName} · caduca {when(entry.expiresAt)}</span>
+    </li>)}</ul></> : null}
+    <p className="muted small">JEV no borra nada automáticamente.</p>
+  </>;
+}
+
 export function Review({ taskId, onExpired }: { taskId: string; onExpired: () => void }) {
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState("");
@@ -207,6 +247,19 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
     setTicked({ list: false, unknown: false });
     if (pending) dialog.current?.showModal(); else dialog.current?.close();
   }, [pending]);
+
+  async function justify(key: string, reason: string) {
+    setError(""); setNotice("");
+    try {
+      await api(`/tasks/${data!.task.id}/hygiene-justifications`, { method: "POST",
+        body: JSON.stringify({ key, reason, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }) });
+      setNotice("Justificación registrada.");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) return onExpired();
+      setError(`No se ha registrado la justificación: ${caught instanceof ApiError ? why(caught.code) : "no hay conexión con el servidor."}`);
+    }
+    await load();
+  }
 
   async function launch(kind: Launch) {
     setBusy(true); setError(""); setNotice("");
@@ -397,7 +450,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
 
         {(["REWORK", "VERIFY"] as Launch[]).map((kind) => {
           const action = data.agents[kind === "REWORK" ? "rework" : "verify"];
-          const shown = busyRun(action.run) || (kind === "VERIFY" ? data.task.status === "VERIFYING"
+          const shown = busyRun(action.run) || (kind === "VERIFY" ? data.task.status === "VERIFYING" || data.agents.verify.sameHead
             : ["RUNNING", "CHANGES_REQUESTED", "FAILED", "BLOCKED"].includes(data.task.status));
           if (!shown) return null;
           const id = `agent-${LAUNCH[kind].path}`;
@@ -418,7 +471,8 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               <button type="button" className="primary" disabled={busy || !action.allowed}
                 aria-describedby={action.allowed ? undefined : `why-${id}`}
                 onClick={() => { setError(""); setNotice(""); setPending(kind); }}>{LAUNCH[kind].title}</button>
-              {action.allowed ? <p className="muted small">{LAUNCH[kind].hint}</p> : reasons(`why-${id}`, action)}
+              {action.allowed ? <p className="muted small">{kind === "VERIFY" && data.agents.verify.sameHead
+                ? "Todos los bloqueos de higiene están justificados: se vuelve a verificar el mismo commit. " : ""}{LAUNCH[kind].hint}</p> : reasons(`why-${id}`, action)}
             </>}
           </Panel>;
         })}
@@ -444,6 +498,10 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               ? "La firma del informe la comprueba el servidor al fusionar."
               : "Informe del agente verificador, sin firma: sirve para revisar, pero no permite fusionar."}</p>
           </> : <p className="muted">No hay informe de verificación.</p>}
+        </Panel>
+
+        <Panel id="hygiene" title="Higiene del repositorio">
+          <Hygiene data={data} onJustify={(key, reason) => void justify(key, reason)} />
         </Panel>
 
         <Panel id="changes" title="Cambios">

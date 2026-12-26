@@ -48,6 +48,25 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-048, higiene del repositorio y reutilización (rama `feat/plt-048-higiene`, sobre PLT-024), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin permisos ni dependencias nuevas; migración `0048`.
+- Hecho: análisis determinista base/head en la verificación, decisión de reutilización declarada por el desarrollador,
+  línea base y variación de deuda en la ejecución inmutable, justificación auditada (`project:admin`) y panel en la
+  revisión. Contrato en [docs/VERIFIER_RUNNER.md](docs/VERIFIER_RUNNER.md#repository-hygiene-plt-048).
+- Límites: sin probar con Docker real (`TREE_SCRIPT` probado con git y sh locales) ni con proveedor real; el panel web
+  tiene build, typecheck y la prueba de navegador general. Referencias textuales. El worker y
+  la API deben desplegarse juntos, con el desarrollador (el formato del plan de edición admite dos claves nuevas).
+- Ajuste posterior: una cabeza rechazada solo por higiene se puede volver a verificar cuando todos sus bloqueos están
+  justificados y vigentes (`task_runs.retry_of`, índice y disparador de la migración `0048`). Clasificada además la ruta
+  `GET /projects/:projectId/overview`. Aplicar la `0048` antes que el código.
+- Evidencia local (PostgreSQL 18 desechable): db 46, execution-plan 320 (8 omitidas), worker 416 (4), api 185, build,
+  typecheck, `check-secrets`, `check-security-findings`, `check-progress` y `git diff --check`; `verify-db-topology` PASS con 49
+  migraciones, unida a PLT-016 y PLT-024.
+- Reanudación: PR con CI y revisión sobre su SHA; prueba con Docker.
+
+### Sesión anterior
+
 PLT-024, Command Center (rama `feat/plt-024-ordenes`, sobre PLT-016), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0049`

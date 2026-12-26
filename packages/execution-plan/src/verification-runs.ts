@@ -154,7 +154,10 @@ export class VerificationRunService {
     actor: AuthenticatedUser, projectId: string, taskId: string, requestId?: string
   ): Promise<VerificationRun> {
     await this.assertInProject(actor, projectId, taskId);
-    const task = await this.plan.loadVerifiableTask(projectId, taskId);
+    // PLT-048: a rejected task is back in RUNNING; only a repeat of a head already judged may start from there.
+    const judged = (await this.pool.query(
+      "SELECT 1 FROM task_runs WHERE task_id = $1 AND head_sha IS NOT NULL AND status = 'SUCCEEDED' LIMIT 1", [taskId])).rowCount;
+    const task = await this.plan.loadVerifiableTask(projectId, taskId, judged ? ["VERIFYING", "RUNNING"] : ["VERIFYING"]);
     if (!(await loadRunActor(this.pool, projectId, actor.id, actor.sessionId))) {
       throw new ExecutionPlanServiceError("REQUESTER_NOT_ALLOWED");
     }
@@ -172,14 +175,41 @@ export class VerificationRunService {
     if (ci === "ABSENT") {
       throw new ExecutionPlanServiceError("CI_ABSENT", "no CI result yet for the head of the pull request");
     }
+    // The verdict this head already has, if any. The database decides whether it may be followed (0048).
+    const retryOf: string | null = (await this.pool.query(
+      `SELECT id FROM task_runs WHERE task_id = $1 AND head_sha = $2 AND status = 'SUCCEEDED'
+        ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId, pr.headSha])).rows[0]?.id ?? null;
+    if (!retryOf) await this.plan.loadVerifiableTask(projectId, taskId);
+    // PLT-048: the runner cannot read audit_events, so the justifications in force travel with the run.
+    const justified = (await this.pool.query(
+      `SELECT DISTINCT evidence ->> 'key' AS key FROM audit_events
+        WHERE organization_id = $1 AND project_id = $2 AND task_id = $3 AND actor_type = 'USER'
+          AND action = 'hygiene.justified' AND (evidence ->> 'expiresAt')::timestamptz > NOW()`,
+      [task.organizationId, projectId, taskId]
+    )).rows.map((row) => row.key as string);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (retryOf) {
+        // The lock of the developer rework: one of the two moves the task.
+        await client.query("SELECT jev_lock_project_scope($1::uuid)", [projectId]);
+        const state = (await client.query(
+          `SELECT status, EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id AND r.finished_at IS NULL) AS busy
+             FROM tasks t WHERE id = $1`, [taskId])).rows[0];
+        if (state.busy) throw new ExecutionPlanServiceError("RUN_EXISTS", "the task has an open run");
+        if (state.status === "RUNNING") {
+          await client.query("SELECT jev_transition_task($1, 'VERIFYING', 'USER', $2, 'hygiene_reverification', $3::jsonb)",
+            [taskId, actor.id, JSON.stringify({ runId, retryOf, headSha: pr.headSha })]);
+        } else if (state.status !== "VERIFYING") {
+          throw new ExecutionPlanServiceError("TASK_NOT_VERIFYING");
+        }
+      }
+      // clock_timestamp: the run has to be newer than the VERIFYING row written just above (the signer's cycle).
       await client.query(
-        `INSERT INTO task_runs (id, task_id, status, correlation_id, head_sha, requested_by, session_id, metadata)
-         VALUES ($1, $2, 'QUEUED', $3, $4, $5, $6, $7::jsonb)`,
+        `INSERT INTO task_runs (id, task_id, status, correlation_id, head_sha, requested_by, session_id, metadata, retry_of, created_at)
+         VALUES ($1, $2, 'QUEUED', $3, $4, $5, $6, $7::jsonb, $8, clock_timestamp())`,
         [runId, taskId, correlationId, pr.headSha, actor.id, actor.sessionId,
-          JSON.stringify({ jobId, pullRequest: pr.number })]
+          JSON.stringify({ jobId, pullRequest: pr.number, ...(justified.length ? { hygieneJustified: justified } : {}) }), retryOf]
       );
       await client.query(
         `INSERT INTO jobs (id, queue, job_type, payload, idempotency_key, max_attempts, correlation_id, project_id, order_id, task_id)
@@ -193,12 +223,13 @@ export class VerificationRunService {
            target_type, target_id, result, evidence)
          VALUES ($1, $2, $3, 'USER', $4, 'verification.queued', 'task_run', $5, 'SUCCESS', $6::jsonb)`,
         [task.organizationId, projectId, taskId, actor.id, runId,
-          JSON.stringify({ headSha: pr.headSha, pullRequest: pr.number, jobId, correlationId })]
+          JSON.stringify({ headSha: pr.headSha, pullRequest: pr.number, jobId, correlationId, ...(retryOf ? { retryOf } : {}) })]
       );
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
-      if ((error as { code?: string }).code === "23505") {
+      const { code } = error as { code?: string };
+      if (code === "23505" || (retryOf && code === "23514")) {
         throw new ExecutionPlanServiceError("RUN_EXISTS", "this head of the pull request already has a verification");
       }
       throw error;

@@ -2,12 +2,13 @@ import type { Pool } from "pg";
 import type { AuthenticatedUser } from "@jev/auth";
 import {
   ExecutionPlanServiceError, developerRunCost, loadRunActor, readCi, readPullRequestHead,
-  type ExecutionPlanService, type VerifiableTask, type VerificationControl
+  type ExecutionPlanService, type HygieneDeclarations, type VerifiableTask, type VerificationControl
 } from "@jev/execution-plan";
 import type { ModelGateway, PromptSegment, ProviderTarget } from "@jev/model-gateway";
 import { STAGING_DEPLOYMENT_PROVIDER } from "@jev/staging";
-import { WorkspaceError, sanitizeOutput, type PreviewSpec, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
+import { WorkspaceError, sanitizeOutput, type DiffEntry, type PreviewSpec, type Workspace, type WorkspaceExecutor } from "@jev/workspace";
 import { RunError, codeOf, toJsonb } from "./developer-job.js";
+import { analyzeHygiene, notEvaluated } from "./hygiene.js";
 import type { JobHandler } from "./runtime.js";
 import { SignerError, type SignedVerification, type VerificationSigner } from "./signer-client.js";
 import {
@@ -17,7 +18,8 @@ import {
 
 // PLT-015: one pull request head -> fresh workspace, own diff and checks, CI of that SHA, then one
 // model opinion that can only make the result stricter. The job payload is only {verificationId}.
-// Nothing of the developer run (prompts, trace, pull request text) is read, and nothing is written
+// Nothing of the developer run (prompts, trace, pull request text) is read, except the structured reuse
+// and retention declarations that PLT-048 checks and no model sees, and nothing is written
 // to GitHub: the only effects are the run record and the task moving to VERIFIED or back to RUNNING.
 
 export const VERIFIER_LIMITS = Object.freeze({
@@ -94,7 +96,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       [runId, job.id, deps.target.provider, deps.target.model]
     )).rows[0] as {
       task_id: string; project_id: string; head_sha: string; requested_by: string; session_id: string;
-      metadata: { pullRequest: number };
+      metadata: { pullRequest: number; hygieneJustified?: string[] };
     } | undefined;
     if (!claimed) return { status: "SKIPPED" };
     const head = claimed.head_sha;
@@ -139,6 +141,26 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       return ci.result;
     };
 
+    /** PLT-048: hygiene of the diff, read from git objects only: no repository code takes part. */
+    const hygiene = async (workspace: Workspace, task: VerifiableTask, entries: DiffEntry[], files: FileDiff[]) => {
+      const justified = new Set(claimed.metadata.hygieneJustified ?? []);
+      const rows = (await pool.query(
+        `SELECT metadata -> 'hygiene' AS declared FROM task_runs
+          WHERE task_id = $1 AND handoff_id IS NOT NULL AND metadata ? 'hygiene' ORDER BY created_at, id`, [task.taskId]
+      )).rows as Array<{ declared: HygieneDeclarations }>;
+      const declared: HygieneDeclarations = {
+        reuse_decisions: rows.flatMap((row) => row.declared.reuse_decisions ?? []),
+        retained_for_compatibility: rows.flatMap((row) => row.declared.retained_for_compatibility ?? [])
+      };
+      const trees = await workspace.readTrees();
+      const result = trees
+        ? analyzeHygiene({ ...trees, entries, files, declared, justified })
+        : notEvaluated("output", justified);
+      trace.hygiene = { repositoryId: task.repositoryId, ...result };
+      record("hygiene", "HYGIENE", "workspace", result.blockers.length ? "FAIL" : "PASS", `repository hygiene: ${result.status}`);
+      return result.blockers;
+    };
+
     /** The diff from trusted git and the repository's own checks, in a new workspace at the head. */
     const inspect = async (task: VerifiableTask, ciPassed: boolean): Promise<Inspection> => {
       const preview = deps.preview?.repositories.get(task.repoFullName);
@@ -157,6 +179,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
             record("diff", "DIFF", "workspace", files ? "PASS" : "FAIL", `git diff ${diff.mergeBaseSha}..${head}`);
             if (!files) reasons.push("DIFF_NOT_READABLE");
             reasons.push(...diffViolations(diff.entries, files ?? [], task.authorizedResources));
+            if (files) reasons.push(...await hygiene(workspace, task, diff.entries, files));
           }
         } catch (error) {
           if (!(error instanceof WorkspaceError) || error.code !== "diff_too_large") throw error;
@@ -257,6 +280,9 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       // CI can turn red (a re-run) while the model answers.
       if (!reasons.length && (await readCi(deps.control, actor, task, correlationId, head)).result !== "PASS") reasons.push("CI_CHANGED");
       const verdict = reasons.length ? "REJECTED" : "PASSED";
+      // PLT-048: recorded so that the same head can be repeated once every blocker is justified (migration 0048).
+      const blockers = (trace.hygiene as { blockers?: string[] } | undefined)?.blockers ?? [];
+      trace.hygieneOnly = reasons.length > 0 && reasons.every((reason) => blockers.includes(reason));
       Object.assign(trace, { verdict, reasons, cost: await developerRunCost(pool, task.projectId, task.taskId, runId) });
       let signed: SignedVerification | undefined;
       if (verdict === "PASSED" && deps.signer) {

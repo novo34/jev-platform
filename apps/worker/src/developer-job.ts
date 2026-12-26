@@ -67,6 +67,10 @@ const SYSTEM_PROMPT = `You are the JEV developer agent. You implement one approv
 Answer with exactly one JSON document and nothing else (no prose, no code fences):
 {"version":1,"edits":[{"op":"create"|"replace","path":"<relative path>","content":"<complete new file content>"},{"op":"delete","path":"<relative path>"}]}
 
+Two optional keys may follow "edits". "reuse_decisions":[{"proposed_surface":"<new path>","rationale":"<why existing code
+cannot be reused or extended>"}] and "retained_for_compatibility":[{"item":"<path or path#symbol>","reason":"<why it stays
+although nothing references it any more>"}]. Prefer reusing to creating, delete what you replace, add no temporary files.
+
 Rules enforced by the server; an answer that breaks one is discarded:
 - At most ${MAX_EDITS} edits, ${MAX_EDIT_FILE_BYTES} bytes per file and ${MAX_EDIT_TOTAL_BYTES} bytes in total.
 - Paths stay inside the authorized resources. Never .git, .github/workflows, .github/actions, node_modules,
@@ -325,6 +329,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
       });
       trace.commitSha = published.commit.sha;
       trace.baseSha = green.baseSha;
+      const { reuse_decisions, retained_for_compatibility } = green.plan;
+      if (reuse_decisions || retained_for_compatibility) trace.hygiene = { reuse_decisions, retained_for_compatibility };
       /**
        * The developer stops here: verification belongs to someone else. With steps of the plan still
        * unfinished the task stays RUNNING, so the next one can run and nothing is verified half done.

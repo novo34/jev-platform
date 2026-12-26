@@ -234,6 +234,8 @@ const ROUTES: Record<string, Row> = {
   [`POST ${P}/notifications/:notificationId/read`]: [[404, 404, 403, 204]],
   "POST /notifications/:notificationId/read": [[404, 404, 403, 204]],
   "GET /tasks/:taskId/review": [read404],
+  "POST /tasks/:taskId/hygiene-justifications": [[404, 404, 403, 403],
+    () => ({ key: "HYGIENE_TEMPORARY:x", reason: "r", expiresAt: "2999-01-01T00:00:00Z" })],
   [`GET ${P}/requirement-graph`]: [read403],
   [`GET ${P}/requirement-graph/nodes/:nodeId/impact`]: [read403],
   [`GET ${P}/requirement-trace`]: [read403],

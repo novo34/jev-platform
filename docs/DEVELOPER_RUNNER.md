@@ -25,6 +25,9 @@ published.
 A rejected answer or failed check is retried in a new workspace with a bounded, delimited excerpt.
 `BUDGET_*`, provider errors and lost authorization stop at once.
 
+The plan may also carry `reuse_decisions` (`proposed_surface`, `rationale`) and `retained_for_compatibility`
+(`item`, `reason`). They are stored in the run and the verifier checks them (PLT-048, VERIFIER_RUNNER.md).
+
 ## Limits (`DEVELOPER_LIMITS`, apps/worker/src/developer-job.ts)
 
 - Attempts: 1 + `tasks.max_retries` (1 when NULL), never more than 3.

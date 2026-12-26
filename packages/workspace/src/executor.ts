@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { validateEditPlan, type EditPlan, type EditPolicy, type FileEdit } from "@jev/execution-plan";
 import type { DockerCli, DockerRunResult } from "./docker-cli.js";
 import {
-  APPLY_SCRIPT, COMMIT_DIFF_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, READ_SCRIPT, parseCommitDiff, parseDiffOutput, type DiffEntry
+  APPLY_SCRIPT, COMMIT_DIFF_SCRIPT, DIFF_SCRIPT, MAX_DIFF_BYTES, MAX_TREE_OUTPUT_CHARS, READ_SCRIPT, TREE_SCRIPT,
+  parseCommitDiff, parseDiffOutput, parseTrees, type DiffEntry, type RepositoryTree
 } from "./edits.js";
 import {
   BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
@@ -386,11 +387,12 @@ export class Workspace {
   }
 
   /** @internal Low-level call with abort/deadline checks; throws on failure unless allowFailure. */
-  async docker(args: string[], opts: { stdin?: string; allowFailure?: boolean; timeoutMs?: number } = {}): Promise<DockerRunResult> {
+  async docker(args: string[], opts: { stdin?: string; allowFailure?: boolean; timeoutMs?: number; maxOutputChars?: number } = {}): Promise<DockerRunResult> {
     this.checkAbort();
     // Never outlive the task deadline: the call gets the smaller of its own timeout and the time left.
     const timeoutMs = Math.min(opts.timeoutMs ?? this.init.limits.commandTimeoutMs, this.remainingMs());
-    const result = await this.init.docker.run(args, { stdin: opts.stdin, timeoutMs, signal: this.signal });
+    const result = await this.init.docker.run(args,
+      { stdin: opts.stdin, timeoutMs, signal: this.signal, maxOutputChars: opts.maxOutputChars });
     this.checkAbort();
     if (!opts.allowFailure && (result.exitCode !== 0 || result.timedOut)) {
       throw new WorkspaceError("docker_failed", `docker ${args[0]} failed (exit ${result.exitCode}): ${this.clean(result.stderr).slice(-500)}`);
@@ -527,6 +529,22 @@ export class Workspace {
       throw new WorkspaceError("diff_too_large", "the diff exceeds its limit");
     }
     return { headSha, mergeBaseSha, ...parsed };
+  }
+
+  /**
+   * PLT-048: file names and source texts of the merge base and of the head, read by trusted git from the
+   * objects copied at clone time. Null when the output is incomplete (too large or too slow).
+   */
+  async readTrees(): Promise<{ base: RepositoryTree; head: RepositoryTree } | null> {
+    await this.ensureWithinDeadline();
+    if (this.state === "dead") throw new WorkspaceError("workspace_destroyed", "workspace was destroyed");
+    const { baseSha: headSha, mergeBaseSha } = this;
+    if (!headSha || !mergeBaseSha) throw new WorkspaceError("apply_failed", "the merge base is unknown");
+    const output = await this.docker([
+      ...this.helperArgs(this.gitName, ":ro"), "-v", `${this.baseName}:${BASE_DIR}:ro`,
+      "--entrypoint", "sh", this.init.gitImage, "-c", TREE_SCRIPT, "sh", mergeBaseSha, headSha
+    ], { timeoutMs: 120_000, maxOutputChars: MAX_TREE_OUTPUT_CHARS, allowFailure: true });
+    return output.exitCode === 0 && !output.timedOut ? parseTrees(output.stdout) : null;
   }
 
   /**

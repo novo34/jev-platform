@@ -32,6 +32,30 @@ Then the model answers `SATISFIED`, `NOT_SATISFIED` or `UNVERIFIABLE` per criter
 all are `SATISFIED` and every citation exists: diff lines that include a change, or a passed check
 (a build or a health answer never proves a criterion). Omitted criteria, invented citations and any other format reject.
 
+## Repository hygiene (PLT-048)
+
+Deterministic analysis of merge base against head (`apps/worker/src/hygiene.ts`), from git objects in a helper with no
+network: no repository code, no model, nothing is ever deleted. It follows the Foundation contracts hygiene-report,
+reuse-decision, cleanup-evidence and repository-health, and is stored in the run (`trace.hygiene`), which is immutable.
+
+Blocking keys (they are rejection reasons): `HYGIENE_TEMPORARY`, `_DUPLICATE` (exact copy, or similarity >= 0.85 without
+a `reuse_decisions` rationale), `_DUPLICATE_BLOCK` (10 added lines that already exist), `_UNUSED_SURFACE`, `_ABANDONED`
+(lost its last reference and was not removed or declared in `retained_for_compatibility`), `_DEBT_REGRESSION` and
+`_NOT_EVALUATED` (limits: see `HYGIENE_LIMITS`, 48 MiB of tree output). Candidates reachable by convention,
+configuration, decorators or dynamic loading are only listed as `POSSIBLY_DYNAMIC`, pending review.
+
+Cleanup debt is the number of unreferenced files and exported symbols, exact duplicates, temporary files, unused
+`dependencies` and TODO/FIXME comments, computed the same way on both revisions. The developer's declarations never
+lower it. A person with `project:admin` can accept one blocking key of one task with a reason and an expiry
+(`POST /tasks/:taskId/hygiene-justifications`, audit action `hygiene.justified`); it applies to verifications queued
+afterwards.
+
+A head rejected by hygiene **alone** (`trace.hygieneOnly`) can be verified again once every recorded blocker has a
+justification in force: the new run names the previous one (`task_runs.retry_of`) and the task goes from RUNNING back to
+VERIFYING (cause `hygiene_reverification`). Migration 0048 enforces it in the database: unique index plus trigger, so
+concurrent requests create one run and the rejected row stays as it was. Any other verdict keeps `RUN_EXISTS`; a mixed
+rejection needs a new commit, where the justifications still apply.
+
 ## Evidence producers
 
 | Type | Producer |
@@ -143,3 +167,5 @@ attempt (the gateway may repeat it once without cache marks). Maximum cost:
 - The whole history of the branch is cloned to find the merge base.
 - After a rejection a person can send the task back with "Volver a trabajar"
   ([rework](DEVELOPER_RUNNER.md#rework-same-branch-same-pull-request)).
+- Hygiene references are textual (names, not a parsed module graph): a homonym hides dead code, and code reached only
+  through a path built at run time outside the loading directory can be reported as unused.

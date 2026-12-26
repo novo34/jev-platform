@@ -19,7 +19,7 @@ import {
 } from "@jev/model-gateway";
 import type { QueueJob } from "@jev/queue";
 import { assertNoSigningKey } from "@jev/shared";
-import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type PreviewSpec } from "@jev/workspace";
+import { FakeDockerCli, READ_SCRIPT, TREE_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type PreviewSpec } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildSignerServer, createSignerPool, loadSignerConfig } from "./signer.js";
 import { loadSignerClient, type VerificationSigner } from "./signer-client.js";
@@ -107,6 +107,16 @@ function diffOutput(): string {
   const patch = changes.map((c) => `diff --git a/${c.path} b/${c.path}\nindex 1111111..2222222\n--- a/${c.path}\n+++ b/${c.path}\n${c.hunk}`).join("");
   return `BEGIN\0${raw}PATCH\0${patch}\0END`;
 }
+// PLT-048: the two revisions as TREE_SCRIPT prints them.
+const TREE: Record<string, string> = { "package.json": "{}", "src/a/sum.js": "export const sum = (a, b) => a - b;",
+  "src/main.js": 'import { sum } from "./a/sum.js";\nsum(1, 2);' };
+let extra: Record<string, string>, treeCut: boolean;
+function treeOutput(): string {
+  const section = (rev: "b" | "h", files: Record<string, string>) => `TREE\0${Object.keys(files).map((name) => `${name}\0`).join("")}\0` +
+    Object.entries(files).flatMap(([name, text]) => text.split("\n").map((line) => `${rev}:${name}\0${line}\n`)).join("");
+  const out = `${section("b", TREE)}${section("h", { ...TREE, ...extra })}END\0`;
+  return treeCut ? out.slice(20) : out;
+}
 function fakeDocker(): FakeDockerCli {
   const fake = new FakeDockerCli();
   const cloned = prHead;
@@ -114,6 +124,7 @@ function fakeDocker(): FakeDockerCli {
     const text = call.args.join(" ");
     if (text.includes("--name jev-clone-")) return { stdout: `${cloned}\n${MERGE_BASE}\n` };
     if (call.args.includes(READ_SCRIPT)) return { stdout: JSON.stringify({ omitted: [], files: [{ path: "package.json", content: JSON.stringify({ scripts }) }] }) };
+    if (call.args.includes(TREE_SCRIPT)) return { stdout: treeOutput() };
     if (text.includes("--name jev-git-")) return { stdout: diffOutput() };
     return {};
   });
@@ -275,6 +286,7 @@ beforeEach(async () => {
   prHead = "d".repeat(40); ci = green(); workflows = []; githubCalls = [];
   changes = [SUM]; scripts = { test: "node test.js", build: "node build.js" }; failing = undefined;
   answer = verdicts(); prompts = [];
+  extra = {}; treeCut = false;
 });
 afterAll(async () => {
   await runnerApi?.close();
@@ -351,7 +363,7 @@ describe("verifier run", () => {
     expect(run).toMatchObject({ verdict: "PASSED", headSha: prHead, requestedBy: userId, cost: { chf: 0.0105, calls: 1, reservedChf: 0 },
       trace: { mergeBaseSha: MERGE_BASE, files: ["M src/a/sum.js"], criteria: [{ id: "AC1", criterion: "sum adds" }, { id: "AC2" }, { id: "CC1" }] } });
     expect((run.trace.evidence as Array<{ id: string; result: string; sha: string }>).map((e) => `${e.id} ${e.result}`))
-      .toEqual(["ci PASS", "ci:1 PASS", "diff PASS", "cmd:npm run build PASS", "cmd:npm test PASS"]);
+      .toEqual(["ci PASS", "ci:1 PASS", "diff PASS", "hygiene PASS", "cmd:npm run build PASS", "cmd:npm test PASS"]);
     // Independent and read-only: nothing of the developer run, and no write to GitHub.
     const prompt = prompts[0]!.prompt;
     expect(prompt).not.toContain("DEVELOPER-CONCLUSIONS");
@@ -701,6 +713,20 @@ describe("signed technical verification", () => {
   }
   const verifiedRow = (taskId: string) => one(
     "SELECT evidence, created_at FROM task_state_history WHERE task_id=$1 AND to_status='VERIFIED'", [taskId]);
+  it("signs the repeat of a head rejected only by hygiene, and that signature integrates (PLT-048)", async () => {
+    const taskId = await scenario();
+    extra = { "src/a/sum.js": "// TODO later\nexport const sum = (a, b) => a + b;" };
+    const first = await verify(taskId);
+    await admin.query(`INSERT INTO audit_events (organization_id,project_id,task_id,actor_type,actor_id,action,target_type,target_id,result,evidence)
+      VALUES($1,$2,$3,'USER',$4,'hygiene.justified','task',$5,'SUCCESS',$6::jsonb)`, [org, project, taskId, userId, taskId,
+      JSON.stringify({ key: first.reasons[0], reason: "r", expiresAt: new Date(Date.now() + 86_400_000).toISOString() })]);
+    const queued = await runs.enqueue(actor, project, taskId);
+    const result = await handler({ signer: client })(await claim(queued.id), { signal: new AbortController().signal });
+    expect(result).toMatchObject({ verdict: "PASSED" });
+    expect((await verifiedRow(taskId)).evidence).toHaveProperty("technicalVerification");
+    await integrate(taskId);
+  });
+
   async function integrate(taskId: string, keyring: unknown = trust, headSha = prHead) {
     const admins = await one("SELECT email FROM users WHERE organization_id=$1 AND role='ADMIN' LIMIT 1", [org]);
     const operator = (await login(admin, { organizationId: org, email: admins.email, password })).user;
@@ -1366,6 +1392,180 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("verifier run with real Do
       rmSync(source, { recursive: true, force: true });
     }
   }, 600_000);
+});
+
+describe("repository hygiene in the verification (PLT-048)", () => {
+  const WITH_TODO = { "src/a/sum.js": "// TODO later\nexport const sum = (a, b) => a + b;" };
+  type Hygiene = { status: string; blockers: string[]; repositoryId: string; health: Record<string, number>;
+    report: { classifications: Array<{ item: string; classification: string }> } };
+  const hygieneOf = (run: { trace: Record<string, unknown> }) => run.trace.hygiene as Hygiene;
+
+  /** The developer publishes a new head and the task is back in VERIFYING. */
+  async function rework(taskId: string, sha: string) {
+    await controlledCommit(taskId, sha, prHead);
+    prHead = sha;
+    await admin.query("SELECT jev_transition_task($1,'VERIFYING','USER',$2,'test','{}'::jsonb)", [taskId, userId]);
+  }
+
+  it("blocks a debt regression until an authorized person justifies it, audited and only for that task", async () => {
+    const source = new URL("../../api/src/app.ts", import.meta.url).href;
+    const api = (await import(source)).buildApi({ pool: runtime });
+    try {
+      const adminId = randomUUID(), adminEmail = `ver-${adminId}@run.test`;
+      await admin.query("INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES($1,$2,$3,'Boss','ADMIN',$4)",
+        [adminId, org, adminEmail, hashPassword(password)]);
+      const headers = async (organizationId: string, address: string) => ({ authorization: `Bearer ${(await api.inject({
+        method: "POST", url: "/auth/login", payload: { organizationId, email: address, password } })).json().token}` });
+      const [boss, developer, foreign] = [await headers(org, adminEmail), await headers(org, email), await headers(foreignOrg, foreignEmail)];
+
+      const taskId = await scenario();
+      extra = WITH_TODO;
+      const first = await verify(taskId);
+      expect(first.run).toMatchObject({ verdict: "REJECTED", cost: { calls: 0 } });
+      const [key] = first.reasons;
+      expect(key).toMatch(/^HYGIENE_DEBT_REGRESSION:[0-9a-f]{16}$/);
+      expect(hygieneOf(first.run)).toMatchObject({ status: "BLOCKED", repositoryId: repository,
+        health: { baseline_cleanup_debt_score: 0, cleanup_debt_score: 1 } });
+      expect(await taskStatus(taskId)).toBe("RUNNING");
+      // Baseline and delta are history: not even the owner rewrites them.
+      await expect(admin.query("UPDATE task_runs SET metadata = metadata - 'hygiene' WHERE id=$1", [first.run.id]))
+        .rejects.toMatchObject({ code: "23514" });
+
+      const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+      const justify = (who: object, payload: object, task = taskId) =>
+        api.inject({ method: "POST", url: `/tasks/${task}/hygiene-justifications`, headers: who, payload });
+      const body = { key, reason: "tracked in the backlog", expiresAt };
+      expect((await justify({}, body)).statusCode).toBe(401);
+      expect((await justify(developer, body)).statusCode).toBe(403);
+      expect((await justify(foreign, body)).statusCode).toBe(404);
+      expect((await justify(boss, { ...body, key: "HYGIENE_DEBT_REGRESSION:other" })).statusCode).toBe(409);
+      expect((await justify(boss, { ...body, expiresAt: "2001-01-01T00:00:00Z" })).statusCode).toBe(400);
+      // The runner cannot write a person's justification for itself.
+      await expect(runner.query(`INSERT INTO audit_events (organization_id,project_id,task_id,actor_type,actor_id,action,target_type,target_id,result,evidence)
+        VALUES($1,$2,$3,'USER',$4,'hygiene.justified','task',$5,'SUCCESS','{}')`, [org, project, taskId, adminId, taskId]))
+        .rejects.toMatchObject({ code: "42501" });
+      expect((await justify(boss, body)).statusCode).toBe(201);
+      const review = await api.inject({ method: "GET", url: `/tasks/${taskId}/review`, headers: boss });
+      expect(review.json()).toMatchObject({ canJustify: true,
+        hygiene: { status: "BLOCKED", blockers: [key], justifications: [{ key, actorName: "Boss" }] } });
+      expect((await api.inject({ method: "GET", url: `/tasks/${taskId}/review`, headers: foreign })).statusCode).toBe(404);
+
+      await rework(taskId, "6".repeat(40));
+      const second = await verify(taskId);
+      expect(second.reasons).toEqual([]);
+      expect(second.run.verdict).toBe("PASSED");
+      expect(hygieneOf(second.run)).toMatchObject({ status: "CLEAN", justified: [key] });
+
+      // Same debt, another task: still blocked. Last, because a new scenario releases the resources of the first.
+      const other = await scenario();
+      expect((await justify(boss, body, other)).statusCode).toBe(409);
+      expect((await verify(other)).reasons).toEqual([key]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  describe("repeating a head rejected only by hygiene", () => {
+    const api = async () => (await import(new URL("../../api/src/app.ts", import.meta.url).href)).buildApi({ pool: runtime });
+    const justify = async (taskId: string, key: string, expiresAt = new Date(Date.now() + 86_400_000).toISOString()) =>
+      admin.query(`INSERT INTO audit_events (organization_id,project_id,task_id,actor_type,actor_id,action,target_type,target_id,result,evidence)
+        VALUES($1,$2,$3,'USER',$4,'hygiene.justified','task',$5,'SUCCESS',$6::jsonb)`,
+        [org, project, taskId, userId, taskId, JSON.stringify({ key, reason: "false positive", expiresAt })]);
+    const rows = async (taskId: string) => (await admin.query(
+      "SELECT id, retry_of, status, metadata FROM task_runs WHERE task_id=$1 AND head_sha IS NOT NULL ORDER BY created_at", [taskId])).rows;
+    const TWO = { "src/a/sum.js": "// TODO later\nexport const sum = (a, b) => a + b;\nexport const spare = 1;" };
+
+    it("is offered in the review and passes, keeping the rejected run as it was", async () => {
+      const server = await api();
+      try {
+        const taskId = await scenario();
+        extra = WITH_TODO;
+        const first = await verify(taskId);
+        expect(first.run.trace.hygieneOnly).toBe(true);
+        const before = (await rows(taskId))[0];
+        const token = (await server.inject({ method: "POST", url: "/auth/login", payload: { organizationId: org, email, password } })).json().token;
+        const review = async () => (await server.inject({ method: "GET", url: `/tasks/${taskId}/review`,
+          headers: { authorization: `Bearer ${token}` } })).json().agents.verify;
+        expect(await review()).toMatchObject({ sameHead: false });
+        await justify(taskId, first.reasons[0]!);
+        expect(await review()).toMatchObject({ sameHead: true });
+
+        const second = await verify(taskId);
+        expect([second.reasons, second.run.verdict]).toEqual([[], "PASSED"]);
+        expect(await taskStatus(taskId)).toBe("VERIFIED");
+        const after = await rows(taskId);
+        expect(after[0]).toEqual(before);
+        expect(after[1]).toMatchObject({ retry_of: before.id });
+        await expect(runtime.query("UPDATE task_runs SET retry_of=NULL WHERE id=$1", [after[1].id])).rejects.toMatchObject({ code: "42501" });
+      } finally {
+        await server.close();
+      }
+    });
+
+    it.each<[string, (taskId: string, reasons: string[]) => Promise<unknown>, Record<string, string>]>([
+      ["a mixed rejection", async (taskId, reasons) => { for (const key of reasons) await justify(taskId, key); }, WITH_TODO],
+      ["a partial justification", async (taskId, reasons) => justify(taskId, reasons[0]!), TWO],
+      ["an expired justification", async (taskId, reasons) => justify(taskId, reasons[0]!, "2001-01-01T00:00:00Z"), WITH_TODO],
+      ["no justification", async () => undefined, WITH_TODO]
+    ])("stays RUN_EXISTS after %s", async (name, arrange, files) => {
+      const taskId = await scenario();
+      extra = files;
+      if (name === "a mixed rejection") ci = [{ name: "build-test", status: "completed", conclusion: "failure" }];
+      const first = await verify(taskId);
+      expect(first.run.trace.hygieneOnly).toBe(name !== "a mixed rejection");
+      if (files === TWO) expect(first.reasons.length).toBeGreaterThan(1);
+      ci = green();
+      await arrange(taskId, first.reasons);
+      await expect(runs.enqueue(actor, project, taskId)).rejects.toMatchObject({ code: "RUN_EXISTS" });
+      expect(await taskStatus(taskId)).toBe("RUNNING");
+      expect(await rows(taskId)).toHaveLength(1);
+      // The database refuses it by itself, whoever asks.
+      await expect(runtime.query(`INSERT INTO task_runs (task_id,status,correlation_id,head_sha,retry_of,requested_by)
+        VALUES($1,'QUEUED','x',$2,$3,$4)`, [taskId, prHead, (await rows(taskId))[0].id, userId])).rejects.toMatchObject({ code: "23514" });
+    });
+
+    it("creates one verification for two simultaneous requests", async () => {
+      const taskId = await scenario();
+      extra = WITH_TODO;
+      await justify(taskId, (await verify(taskId)).reasons[0]!);
+      const settled = await Promise.allSettled([runs.enqueue(actor, project, taskId), runs.enqueue(actor, project, taskId)]);
+      expect(settled.map((entry) => entry.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(settled.find((entry) => entry.status === "rejected")).toMatchObject({ reason: { code: "RUN_EXISTS" } });
+      expect(await rows(taskId)).toHaveLength(2);
+      expect((await one("SELECT count(*)::int AS n FROM task_state_history WHERE task_id=$1 AND cause='hygiene_reverification'", [taskId])).n).toBe(1);
+    });
+  });
+
+  it("checks the developer's reuse declaration and leaves dynamic candidates pending, not dead", async () => {
+    const copy = Array.from({ length: 12 }, (_, i) => `const value${i} = input.items.map((item) => item.amount * ${i});`).join("\n");
+    const first = `export function total(input) {\n${copy}\n}\ntotal({ items: [] });\nimport "./second.js";`;
+    const second = `export function total(input) {\n${copy}\n}\ntotal({ items: [1] });\nimport "./first.js";`;
+    TREE["src/a/first.js"] = first;
+    try {
+      extra = { "src/a/second.js": second, "src/plugins/pdf.js": "export const pdf = 1;" };
+      changes = [SUM, { path: "src/a/second.js", status: "A", hunk: "@@ -0,0 +1 @@\n+total\n" }];
+      const blocked = await verify(await scenario());
+      expect(blocked.reasons).toEqual(["HYGIENE_DUPLICATE:src/a/second.js ~ src/a/first.js"]);
+      expect(hygieneOf(blocked.run).report.classifications)
+        .toContainEqual(expect.objectContaining({ item: "src/plugins/pdf.js", classification: "POSSIBLY_DYNAMIC" }));
+
+      const taskId = await scenario();
+      await admin.query("UPDATE task_runs SET metadata = metadata || $2::jsonb WHERE task_id=$1 AND handoff_id IS NOT NULL",
+        [taskId, JSON.stringify({ hygiene: { reuse_decisions: [{ proposed_surface: "src/a/second.js", rationale: "other boundary" }] } })]);
+      expect((await verify(taskId)).reasons).toEqual([]);
+      expect(prompts[0]!.prompt).not.toContain("other boundary");
+    } finally {
+      delete TREE["src/a/first.js"];
+    }
+  });
+
+  it("is not evaluated, never clean, when the trees do not arrive complete", async () => {
+    treeCut = true;
+    const { run, reasons } = await verify(await scenario());
+    expect(reasons).toEqual(["HYGIENE_NOT_EVALUATED:output"]);
+    expect(hygieneOf(run).status).toBe("NOT_EVALUATED");
+    expect(run.verdict).toBe("REJECTED");
+  });
 });
 
 describe("verifier activation", () => {

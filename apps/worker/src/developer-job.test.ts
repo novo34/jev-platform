@@ -16,7 +16,7 @@ import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
 import { QueueService, type QueueJob } from "@jev/queue";
-import { FakeDockerCli, READ_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
+import { FakeDockerCli, READ_SCRIPT, TREE_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildWorkerHealthServer } from "./app.js";
 import { createDeveloperRunHandler } from "./developer-job.js";
@@ -873,6 +873,8 @@ describe("rework: the developer takes the task back", () => {
       if (text.includes("--name jev-clone-")) return { stdout: `${cloned}\n${BASE}\n` };
       if (call.args.includes(READ_SCRIPT)) return { stdout: JSON.stringify({ omitted: [],
         files: [{ path: "package.json", content: JSON.stringify({ scripts }) }] }) };
+      // PLT-048: identical trees, so hygiene finds nothing.
+      if (call.args.includes(TREE_SCRIPT)) return { stdout: "TREE\0\0TREE\0\0END\0" };
       if (text.includes("--name jev-git-")) return { stdout: "BEGIN\0:100644 100644 1111111 2222222 M\0src/a/sum.js\0PATCH\0" +
         "diff --git a/src/a/sum.js b/src/a/sum.js\nindex 1111111..2222222\n--- a/src/a/sum.js\n+++ b/src/a/sum.js\n@@ -1 +1 @@\n-a\n+b\n\0END" };
       return {};
