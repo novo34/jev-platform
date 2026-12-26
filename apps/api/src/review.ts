@@ -7,6 +7,7 @@ import {
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
 import { REWORKABLE_STATUSES, lastPublishedCommit, readCoordination, readReworkReasons } from "@jev/execution-plan";
+import { documentationState } from "./artifacts.js";
 import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
@@ -52,6 +53,7 @@ async function mergeAction(pool: Pool, operations: GitHubOperations | undefined,
   const reasons: string[] = [];
   if (actor.role !== "ADMIN") reasons.push("ADMIN_REQUIRED");
   if (state.status !== "APPROVED") reasons.push("TASK_NOT_APPROVED");
+  if (state.documentationBlocked) reasons.push("DOCUMENTATION_IMPACT_UNRESOLVED");
   const rows = (await pool.query(
     `SELECT status, command_id, actor_id FROM github_operations
       WHERE task_id = $1 AND action = 'GITHUB_MERGE_PR' AND status <> 'FAILED' ORDER BY created_at DESC`, [taskId])).rows;
@@ -282,6 +284,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           changes: await readTaskChanges(pool, task.id),
           migrations: await readTaskMigrations(pool, task.id),
           promotion,
+          documentation: await documentationState(pool, task.id),
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           hygiene: await readHygiene(pool, task.id),

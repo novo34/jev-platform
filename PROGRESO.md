@@ -48,6 +48,22 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-043, revisión de artefactos y documentación viva (rama `feat/plt-043-documentos`, sobre PLT-025), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0051`.
+- Hecho: documentos PRD/SPEC/ROADMAP/ADR versionados; planes y evidencia leídos de sus tablas; comentarios atados a
+  revisión, SHA-256 y fragmento; decisiones APPROVE/REQUEST_CHANGES/REJECT; impacto documental que bloquea aprobación
+  y fusión solo si es crítico y está sin resolver (API y triggers); vista «Documentos» del proyecto. Contrato en
+  [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#artifact-review-and-living-documentation-plt-043).
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): api 203 (28 archivos), control 190 y 25 de
+  node, db 46, work-orders 157 (1 omitida), navegador 20, build, typecheck, `verify-db-topology`, `check-secrets`,
+  `check-security-findings` (9, ninguno bloquea) y `git diff --check`.
+- No comprobado: PostgreSQL 16, GitHub y modelo reales, datos reales, despliegue, lector de pantalla. Sin CI, Greptile
+  ni revisión independiente.
+- Reanudación: PR con CI y revisión sobre su SHA; aplicar 0051 y ambos guiones de permisos antes que el código.
+
+### Sesión anterior
+
 PLT-025, Multimodal Intake (rama `feat/plt-025-entrada`, sobre PLT-048), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0050`.

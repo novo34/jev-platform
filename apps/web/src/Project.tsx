@@ -189,6 +189,11 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
 
         <QualitySummary projectId={projectId} onExpired={onExpired} version={version} />
 
+        <section className="panel" aria-labelledby="documents-title">
+          <h2 id="documents-title">Documentos</h2>
+          <p><a href={`#documentos/${projectId}`}>Abrir documentos y revisiones</a></p>
+        </section>
+
         <Panel id="tasks" title="Tareas" total={data.tasks?.total} data={data.tasks}>{() =>
           data.tasks!.total === 0 ? <p className="muted">No hay tareas.</p> : <>
             <Counts rows={data.tasks!.byStatus} />

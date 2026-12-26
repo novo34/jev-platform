@@ -157,6 +157,14 @@ beforeAll(async () => {
   ids.prdId = (await ok("POST", `/projects/${projectA}/requirement-graph/nodes`,
     { type: "PRD_CAPABILITY", key: "c1", label: "c" })).node.id;
   await ok("POST", `/projects/${projectA}/decisions`, decision(`${MARK} decision`));
+  const artifacts = `/projects/${projectA}/artifacts`;
+  ids.artifactId = (await ok("POST", `/projects/${projectA}/documents`, { kind: "PRD", title: `${MARK} prd`, content: `${MARK} content` })).artifact_id;
+  const shown = (await ok("GET", `${artifacts}/${ids.artifactId}`));
+  ids.commentId = (await ok("POST", `${artifacts}/${ids.artifactId}/comments`,
+    { revision: 1, sha256: shown.content_sha256, selector: MARK, text: `${MARK} comment` })).comment_id;
+  ids.impactId = (await ok("POST", `/projects/${projectA}/documentation-impacts`, { taskId: ids.taskId, severity: "NON_CRITICAL",
+    affected_artifacts: [`${MARK} artifact`], required_updates: [], optional_updates: [], no_change_rationale: [`${MARK} rationale`],
+    trace_links: [], drift_findings: [] })).impact_id;
   await admin.query(
     `INSERT INTO notifications (id, organization_id, project_id, task_id, kind, title, body)
      VALUES ($1,$2,$3,$4,'TASK_BLOCKED',$5,$5)`, [notification, orgA, projectA, ids.taskId, `${MARK} notification`]);
@@ -199,6 +207,7 @@ const all403: [number, number, number, number] = [403, 403, 403, 403];
 /** Reads of one project: foreign and member-less callers and CLIENT are refused; its auditor reads. */
 const read403: [number, number, number, number] = [403, 403, 403, 200];
 const read404: [number, number, number, number] = [404, 404, 403, 200];
+const write404: [number, number, number, number] = [404, 404, 403, 403];
 /** Lists of the caller's own organization: 200 without a byte of organization A for the foreign admin. */
 const adminOnly: [number, number, number, number] = [200, 403, 403, 403];
 const ofProject = () => `projectId=${ids.projectId}`;
@@ -255,6 +264,17 @@ const ROUTES: Record<string, Row> = {
   [`POST ${P}/requirement-graph/nodes`]: [all403, () => ({ type: "BUSINESS_GOAL", key: "g2", label: "l" })],
   [`POST ${P}/requirement-graph/edges`]: [all403, () => ({ from: ids.prdId, to: ids.nodeId, relation: "REFINES" })],
   [`POST ${P}/decisions`]: [all403, () => decision("t")],
+  // PLT-043: what is not visible is a 404; the auditor reads and never writes.
+  [`GET ${P}/artifacts`]: [read404],
+  [`GET ${P}/artifacts/:artifactId`]: [read404],
+  [`POST ${P}/documents`]: [write404, () => ({ kind: "PRD", title: "t", content: "c" })],
+  [`POST ${P}/artifacts/:artifactId/revisions`]: [write404, () => ({ baseRevision: 1, content: "c2" })],
+  [`POST ${P}/artifacts/:artifactId/comments`]: [write404, () => ({ revision: 1, sha256: "0".repeat(64), selector: "c", text: "t" })],
+  [`POST ${P}/artifacts/:artifactId/comments/:commentId/resolution`]: [write404, () => ({ text: "t" })],
+  [`POST ${P}/artifacts/:artifactId/decisions`]: [write404, () => ({ revision: 1, sha256: "0".repeat(64), decision: "APPROVE" })],
+  [`POST ${P}/documentation-impacts`]: [write404, () => ({ taskId: ids.taskId, severity: "NON_CRITICAL",
+    affected_artifacts: [], required_updates: [], optional_updates: [], no_change_rationale: ["r"], trace_links: [], drift_findings: [] })],
+  [`POST ${P}/documentation-impacts/:impactId/resolution`]: [write404, () => ({ outcome: "ACCEPTED", reason: "r" })],
   // The auditor may read project A but not pause it; the others do not even see its name.
   "POST /commands/interpret": [[200, 200, 403, 403], () => ({ text: `pausa ${MARK} project` })],
   "POST /commands/execute": [[404, 404, 403, 404], () => ({ proposalId: randomUUID(), fingerprint: "0".repeat(64), decision: "CONFIRM" })],

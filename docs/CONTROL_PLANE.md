@@ -104,6 +104,37 @@ for the panel today and the channel adapters later; it authorizes and validates 
   the project get 404.
 - Deploy: apply migration `0050` and the runtime provisioning before the code.
 
+## Artifact review and living documentation (PLT-043)
+
+Routes under `/projects/:projectId` (`apps/api/src/artifacts.ts`, migration `0051`). Names and decisions are those of
+Foundation's `artifact-review` and `documentation-impact` schemas.
+
+| Route | Permission |
+|-------|-----------|
+| `GET /artifacts`, `GET /artifacts/:artifactId?revision=N` | `project:read` (plans: `project:write`, as blueprint routes) |
+| `POST /documents`, `POST /artifacts/:artifactId/revisions` (`baseRevision`) | `project:write` |
+| `POST /artifacts/:artifactId/comments`, `.../comments/:commentId/resolution` | `project:write` |
+| `POST /artifacts/:artifactId/decisions` | `project:admin` |
+| `POST /documentation-impacts` | `project:write` |
+| `POST /documentation-impacts/:impactId/resolution` (`RESOLVED` or `ACCEPTED`, with reason) | `project:admin` |
+
+- `artifact_id` is `document:<id>` (PRD, SPEC, ROADMAP, ADR; content stored here), `plan:<blueprint_id>` (revisions of
+  `execution_blueprints`) or `evidence:<task_id>` (each succeeded, finished verification run of the task, in order).
+  Plans and evidence are read from their own tables, never copied.
+- Comments and decisions name the revision and the SHA-256 of its content. The selector is a literal fragment of that
+  content. `REQUEST_CHANGES` demands the next revision (`resulting_revision`); one decision per revision; a newer
+  revision leaves it stale. Comment status `OPEN`, `RESOLVED` or `SUPERSEDED` is derived.
+- Everything is append-only and audited in the same transaction. Writes take the project lock. A decision only exists
+  as an explicit request of a signed-in person with `project:admin` (who may be its author): no agent has a session and
+  nothing decides alone.
+- An impact belongs to a task (`change_id`). Severity `CRITICAL` needs a required update or a drift finding, and while
+  unresolved it blocks approval and merge of that task (`DOCUMENTATION_IMPACT_UNRESOLVED`, and in the database
+  `JV002`). A task without impacts is `NOT_EVALUATED` and is not blocked. A merge already sent is still recorded.
+- Not visible project: 404. Visible without the permission, or CLIENT: 403.
+- Limits: content of 200000 characters; the newest 200 artifacts, impacts and tasks are listed; impacts are recorded by
+  a person, not derived from the requirement graph; signed verification reports are not an evidence revision.
+- Deploy: apply migration `0051` and both provisioning scripts before the code.
+
 ## Audit invariant
 
 A denied command produces a BLOCKED audit event. A failed authorized command produces FAILED. A successful command produces SUCCESS.

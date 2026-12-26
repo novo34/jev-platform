@@ -4,7 +4,7 @@ import { authorizeProject, lockActorAuthorization, type AuthenticatedUser, type 
 import { z } from "zod";
 import { GitHubAppClient, GitHubError, assertGitHubRepositoryName, assertTaskBranch, type GitHubRepositoryScope } from "./github-app.js";
 import { ControlError, type ControlCommand, type ControlContext } from "./types.js";
-import { assertMigrationsConfirmed, readTaskMigrations } from "./review.js";
+import { documentationBlocked, assertMigrationsConfirmed, readTaskMigrations } from "./review.js";
 import { recordAudit } from "./audit.js";
 import { GitHubTechnicalVerification } from "./github-verification.js";
 
@@ -306,6 +306,8 @@ export class GitHubOperations {
         [context.actor.organizationId, command.commandId, sent && !definitelyRejected ? "UNKNOWN" : "FAILED"]);
       // Migration 0047: another active task holds these files; repeating the command would not help.
       if ((error as { code?: string }).code === "JV001") throw new ControlError("CONFLICT", "RESOURCE_LOCKED");
+      // Migration 0051: the merge was not sent.
+      if ((error as { code?: string }).code === "JV002") throw new ControlError("CONFLICT", "DOCUMENTATION_IMPACT_UNRESOLVED");
       throw error instanceof GitHubError || error instanceof ControlError ? error : new GitHubError("GITHUB_UNAVAILABLE");
     } finally { db.release(); }
   }
@@ -461,6 +463,8 @@ export class GitHubOperations {
     if (pr.state !== "open" || pr.draft !== false || pr.head?.sha !== input.approvedSha || pr.head.ref !== branch ||
         pr.head.repo?.id !== scope.repositoryId || pr.base?.repo?.id !== scope.repositoryId ||
         pr.base.ref !== scope.defaultBranch || !pr.user || !number.safeParse(pr.user.id).success) throw new GitHubError("GITHUB_FORBIDDEN");
+    // Again under the project lock: an impact may have been recorded after the reservation.
+    if (await documentationBlocked(db, input.taskId)) throw new ControlError("CONFLICT", "DOCUMENTATION_IMPACT_UNRESOLVED");
     const migrations = await this.confirmedApproval(db, command, context, scope, input);
     const assertVerification = await this.verificationAssertion(db, scope, command.projectId, input.taskId, input.number, input.approvedSha);
     const observations = await this.app.checks(scope, input.approvedSha);

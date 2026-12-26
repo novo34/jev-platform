@@ -1096,3 +1096,93 @@ test("browser creates an order with files and links by role and offers the downl
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser reviews a document: hostile text stays text, comment by selection, decision, staleness and impact, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", id = "document:22222222-2222-4222-8222-222222222222";
+  const hostile = "# PRD\n<img src=x onerror=alert(1)> <script>alert(2)</script>\n[enlace](javascript:alert(3))\n" + "a".repeat(120);
+  const posts = [], errors = [], dialogs = [];
+  let decided = false, resolved = false;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); return dialog.accept(); });
+  const at = "2026-01-02T03:04:05.000Z";
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (request.method() === "POST") {
+      posts.push([url.pathname.split(projectId)[1], request.postDataJSON()]);
+      if (url.pathname.endsWith("/comments")) return route.fulfill({ status: 400, json: { error: "SELECTOR_NOT_FOUND" } });
+      if (url.pathname.endsWith("/decisions")) decided = true;
+      if (url.pathname.endsWith("/resolution")) resolved = true;
+      return route.fulfill({ status: 201, json: {} });
+    }
+    if (url.pathname.endsWith("/artifacts")) return route.fulfill({ json: { project: "Espacore", canWrite: true, canDecide: true,
+      artifacts: [{ artifact_id: id, kind: "PRD", title: "PRD de pagos", revision: 2, updatedAt: at, decision: "APPROVE",
+        stale: true, decisionRevision: 1, unresolvedComments: 0 }],
+      impacts: [{ impact_id: "i1", taskId: projectId, taskTitle: "Cobro con tarjeta", severity: "CRITICAL", blocking: !resolved,
+        createdAt: at, createdBy: "Dev", outcome: resolved ? "ACCEPTED" : null, reason: resolved ? "Va después" : null,
+        resolvedBy: resolved ? "Test Admin" : null, document: { affected_artifacts: ["SPEC"], required_updates: ["SPEC"],
+          optional_updates: [], no_change_rationale: [], trace_links: [], drift_findings: [] } }],
+      tasks: [{ id: projectId, title: "Cobro con tarjeta", status: "AWAITING_HUMAN", documentation: "BLOCKING" },
+        { id: "t2", title: "Otra tarea", status: "PLANNED", documentation: "NOT_EVALUATED" }] } });
+    if (url.pathname.includes("/artifacts/")) return route.fulfill({ json: {
+      artifact: { artifact_id: id, kind: "PRD", title: "PRD de pagos", latestRevision: 2 }, canWrite: true, canDecide: true,
+      revision: 2, content: hostile, content_sha256: "a".repeat(64),
+      revisions: [{ revision: 1, createdAt: at, author: "Dev" }, { revision: 2, createdAt: at, author: "Dev" }],
+      review: { decision: decided ? "REQUEST_CHANGES" : "PENDING" }, comments: [],
+      decisions: [{ revision: 1, decision: "APPROVE", reason: "", decidedBy: "Test Admin", createdAt: at, stale: true }] } });
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(`${origin}/#documentos/${projectId}`);
+    await page.getByText("Bloquea la entrega").first().waitFor();
+    await page.getByText("Estado por tarea").click();
+    await page.getByText("Sin evaluar", { exact: true }).waitFor();
+    await page.getByText("Desfasado: la decisión era de la revisión 1").waitFor();
+    assert.equal(await narrow(), true);
+
+    await page.getByRole("button", { name: "PRD de pagos" }).press("Enter");
+    const content = page.getByLabel("Contenido de la revisión 2");
+    await content.waitFor();
+    assert.equal(await content.textContent(), hostile);
+    assert.equal(await page.locator("pre img, pre script, pre a").count(), 0);
+    await page.getByText("ya no vigente").waitFor();
+    assert.equal(await narrow(), true);
+
+    await page.getByText("Comentar un fragmento").click();
+    await content.evaluate((node) => window.getSelection().selectAllChildren(node));
+    await page.getByRole("button", { name: "Usar el texto seleccionado" }).click();
+    const quoted = page.getByLabel("Fragmento citado (tal como aparece)");
+    assert.equal(await quoted.inputValue(), hostile);
+    await quoted.fill("no está");
+    await page.getByLabel("Comentario", { exact: true }).fill("Falta el efectivo");
+    await page.getByRole("button", { name: "Comentar", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "no aparece tal cual" }).waitFor();
+    // A refused write keeps what was typed.
+    assert.equal(await page.getByLabel("Comentario", { exact: true }).inputValue(), "Falta el efectivo");
+
+    await page.getByRole("button", { name: "Pedir cambios" }).click();
+    await page.getByRole("alert").filter({ hasText: "Escribe el motivo." }).waitFor();
+    await page.getByLabel("Motivo (obligatorio para pedir cambios o rechazar)").fill("Falta el efectivo");
+    await page.getByRole("button", { name: "Pedir cambios" }).click();
+    await page.getByRole("status").filter({ hasText: "Decisión registrada." }).waitFor();
+    await page.getByRole("button", { name: "Aprobar" }).waitFor({ state: "detached" });
+
+    await page.getByText("Resolver o aceptar").click();
+    await page.getByLabel("Cómo se cierra").selectOption("ACCEPTED");
+    await page.locator('textarea[name="reason"]').first().fill("Va después");
+    await page.getByRole("button", { name: "Guardar", exact: true }).click();
+    await page.getByText("Aceptado", { exact: true }).waitFor();
+
+    assert.equal(dialogs.length, 1);
+    assert.deepEqual(posts, [
+      [`/artifacts/${id}/comments`, { revision: 2, sha256: "a".repeat(64), selector: "no está", text: "Falta el efectivo" }],
+      [`/artifacts/${id}/decisions`, { revision: 2, sha256: "a".repeat(64), decision: "REQUEST_CHANGES", reason: "Falta el efectivo" }],
+      ["/documentation-impacts/i1/resolution", { outcome: "ACCEPTED", reason: "Va después" }]
+    ]);
+    assert.deepEqual(errors, []);
+    assert.equal(await narrow(), true);
+  } finally { await context.close(); }
+});

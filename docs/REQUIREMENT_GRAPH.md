@@ -47,6 +47,12 @@ registros canónicos de la tabla anterior. Acceso como en Costes (CLIENT, 403).
 - Los campos de `requirement-quality` sin fuente canónica (ficheros, separación unitaria/integración, defectos
   abiertos) no se muestran.
 
+## Revisión de artefactos (PLT-043)
+
+El contenido versionado de PRD, SPEC, ROADMAP y ADR, sus comentarios, decisiones y el impacto documental por tarea
+viven fuera del grafo (migración `0051`; rutas en [CONTROL_PLANE.md](CONTROL_PLANE.md#artifact-review-and-living-documentation-plt-043)).
+Los nodos del grafo siguen siendo etiquetas; `trace_links` los cita como texto, sin clave foránea.
+
 ## Límites de la traza
 
 - Se toma lo peor de todas las tareas del requisito. Un commit posterior al verificado deja prueba y evidencia

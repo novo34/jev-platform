@@ -67,6 +67,7 @@ const REASON: Record<string, string> = {
   APPROVAL_WITHOUT_MIGRATIONS: "La aprobación es anterior a la confirmación de migraciones. Pide cambios y vuelve a aprobar.",
   PRODUCTION_BRANCH_NOT_MAIN: "Solo se promociona a main y la rama principal del repositorio es otra.",
   GITHUB_NOT_CONFIGURED: "La conexión con GitHub no está configurada en el servidor.",
+  DOCUMENTATION_IMPACT_UNRESOLVED: "Hay un impacto crítico en la documentación sin resolver. Revísalo en Documentos del proyecto.",
   MERGE_POLICY_NOT_CONFIGURED: "El servidor no tiene configurada la política de fusión.",
   GITHUB_IDENTITY_REQUIRED: "Conecta tu identidad de GitHub en Ajustes.",
   REPOSITORY_NOT_CONNECTED: "El repositorio no está conectado a la GitHub App.",

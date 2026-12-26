@@ -26,6 +26,10 @@ plano, nombres y enlaces: no revisa imágenes ni PDF, y no hay antivirus.
 `CONTROL_ACTIONS`. Una ruta o acción sin clasificar en sus tablas hace fallar la suite: al añadirla,
 declarar qué recibe cada llamante.
 
+Revisión de artefactos (PLT-043): el contenido es un dato hostil. La API lo devuelve tal cual y el panel solo lo
+pinta como texto (sin Markdown ni HTML). Se limita el tamaño, se rechaza lo que parece una credencial al escribir y las
+tablas son de solo añadir para `jev_runtime`; `jev_runner` no recibe nada.
+
 ## Hallazgos y bloqueo
 
 El registro es [security/findings.json](security/findings.json). `scripts/check-security-findings.mjs`,
