@@ -18,6 +18,9 @@ interface ReviewData {
   stagingRun: { status: string; reason: string | null } | null;
   pullRequest: { number: number; url: string } | null;
   changes: { complete: boolean; files: Array<{ path: string; deleted: boolean }> } | null;
+  migrations: { ids: string[]; undetermined: boolean };
+  promotion: { production_pr: string; promoted_commit: string; source_commit: string;
+    promoted_migration_ids: string[]; migrations_undetermined: boolean } | null;
   report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
     reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
@@ -25,7 +28,8 @@ interface ReviewData {
     verify: Action & { run: AgentRun | null } };
   decisions: Array<{ id: string; decision: Decision; stale: boolean; commitSha: string | null; createdAt: string;
     comment: string | null; actorName: string }>;
-  actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action; merge: Action };
+  actions: { sendToStaging: Action & { commitSha: string | null }; approve: Action; requestChanges: Action; reject: Action;
+    merge: Action & { unconfirmedCommandId: string | null } };
 }
 
 const REASON: Record<string, string> = {
@@ -39,7 +43,12 @@ const REASON: Record<string, string> = {
   REVISION_NOT_INTEGRATED: "No consta qué commit de la tarea contiene la revisión desplegada.",
   NO_PULL_REQUEST: "La tarea no tiene una única pull request registrada.",
   ALREADY_MERGED: "La pull request ya se fusionó.",
-  MERGE_OUTCOME_UNKNOWN: "Hay una fusión anterior sin resultado confirmado; revísala en GitHub.",
+  MERGE_OUTCOME_UNKNOWN: "Hay una fusión anterior sin resultado confirmado; quien la lanzó puede comprobarla en Producción.",
+  MERGE_NOT_CONFIRMED: "GitHub todavía no muestra la pull request como fusionada. Pasados 10 minutos, al comprobarlo de nuevo se da por no hecha.",
+  MIGRATIONS_NOT_CONFIRMED: "Falta confirmar las migraciones de la tarea.",
+  MIGRATIONS_MISMATCH: "La lista de migraciones confirmada no coincide con la que cambia la tarea.",
+  APPROVAL_WITHOUT_MIGRATIONS: "La aprobación es anterior a la confirmación de migraciones. Pide cambios y vuelve a aprobar.",
+  PRODUCTION_BRANCH_NOT_MAIN: "Solo se promociona a main y la rama principal del repositorio es otra.",
   GITHUB_NOT_CONFIGURED: "La conexión con GitHub no está configurada en el servidor.",
   MERGE_POLICY_NOT_CONFIGURED: "El servidor no tiene configurada la política de fusión.",
   GITHUB_IDENTITY_REQUIRED: "Conecta tu identidad de GitHub en Ajustes.",
@@ -104,6 +113,17 @@ const deploying = (data?: ReviewData) =>
   data?.task.status === "STAGING" && ["QUEUED", "RUNNING"].includes(data.stagingRun?.status ?? "");
 const busyRun = (run?: AgentRun | null) => ["QUEUED", "RUNNING"].includes(run?.status ?? "");
 const working = (data?: ReviewData) => deploying(data) || busyRun(data?.agents.rework.run) || busyRun(data?.agents.verify.run);
+/** What the person confirms when approving and when merging. */
+function Migrations({ migrations }: { migrations: ReviewData["migrations"] }) {
+  return <>
+    <h3 className="small">Migraciones de base de datos</h3>
+    {migrations.ids.length ? <ul className="small">{migrations.ids.map((id) => <li key={id}><code>{id}</code></li>)}</ul>
+      : <p className="small">{migrations.undetermined ? "No consta ninguna." : "Esta tarea no cambia migraciones."}</p>}
+    {migrations.undetermined ? <p className="error small">
+      No se puede determinar la lista completa: parte de los cambios no registró los nombres de archivo.
+    </p> : null}
+  </>;
+}
 const item = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
 
 const List = ({ values }: { values: unknown[] }) =>
@@ -124,6 +144,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | Launch>();
   const [comment, setComment] = useState("");
+  const [ticked, setTicked] = useState({ list: false, unknown: false });
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -149,7 +170,10 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   }, [following, load]);
-  useEffect(() => { if (pending) dialog.current?.showModal(); else dialog.current?.close(); }, [pending]);
+  useEffect(() => {
+    setTicked({ list: false, unknown: false });
+    if (pending) dialog.current?.showModal(); else dialog.current?.close();
+  }, [pending]);
 
   async function launch(kind: Launch) {
     setBusy(true); setError(""); setNotice("");
@@ -173,19 +197,23 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
     if (pending === "REWORK" || pending === "VERIFY") return launch(pending);
     if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
     setBusy(true); setError(""); setNotice("");
+    const migrations = { migrationIds: data.migrations.ids, migrationsUndetermined: data.migrations.undetermined };
+    // Repeating the unconfirmed command never merges again: the server only asks GitHub what happened.
+    const unconfirmed = data.actions.merge.unconfirmedCommandId;
     const command = pending === "STAGING"
       ? { action: "SEND_TO_STAGING", projectId: data.task.projectId, targetId: data.task.id,
           payload: { commitSha: data.actions.sendToStaging.commitSha } }
       : pending === "MERGE"
       ? { action: "GITHUB_MERGE_PR", projectId: data.task.projectId, targetId: data.repository!.id,
-          payload: { taskId: data.task.id, number: data.pullRequest!.number, approvedSha: data.commitSha } }
+          ...(unconfirmed ? { commandId: unconfirmed } : {}),
+          payload: { taskId: data.task.id, number: data.pullRequest!.number, approvedSha: data.commitSha, ...migrations } }
       : { action: "REVIEW_TASK", projectId: data.task.projectId, targetId: data.task.id,
           payload: { decision: pending, deploymentId: data.staging?.id ?? null, commitSha: data.commitSha,
-            ...(comment.trim() ? { comment: comment.trim() } : {}) } };
+            ...(comment.trim() ? { comment: comment.trim() } : {}), ...(pending === "APPROVED" ? migrations : {}) } };
     try {
       await api("/control/commands", { method: "POST", body: JSON.stringify(command) });
       setNotice(pending === "STAGING" ? "Enviada a staging."
-        : pending === "MERGE" ? "Pull request fusionada." : `Decisión registrada: ${DONE[pending]}.`);
+        : pending === "MERGE" ? "Pull request fusionada: la tarea queda terminada." : `Decisión registrada: ${DONE[pending]}.`);
       setComment("");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) return onExpired();
@@ -361,12 +389,25 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
         </Panel>
 
         <Panel id="merge" title="Producción">
-          <button type="button" className="primary" disabled={busy || !data.actions.merge.allowed}
-            aria-describedby={data.actions.merge.allowed ? undefined : "why-merge"}
-            onClick={() => { setError(""); setNotice(""); setPending("MERGE"); }}>Fusionar a producción</button>
-          {data.actions.merge.allowed ? <p className="muted small">
-            Al fusionar, el servidor vuelve a comprobar la evidencia, el CI, las revisiones y la protección de la rama.
-          </p> : reasons("why-merge", data.actions.merge)}
+          {data.promotion ? <>
+            <p><strong>Promovida a main.</strong> Fusionar no despliega en producción: ese paso va aparte.</p>
+            <dl>
+              <dt>Pull request</dt><dd><a href={data.promotion.production_pr} target="_blank" rel="noreferrer">{data.promotion.production_pr}</a></dd>
+              <dt>Commit promocionado</dt><dd><code>{data.promotion.promoted_commit}</code></dd>
+              <dt>Commit aprobado</dt><dd><code>{data.promotion.source_commit}</code></dd>
+            </dl>
+            <Migrations migrations={{ ids: data.promotion.promoted_migration_ids, undetermined: data.promotion.migrations_undetermined }} />
+          </> : <>
+            {data.actions.merge.unconfirmedCommandId ? <button type="button" className="primary" disabled={busy}
+              onClick={() => { setError(""); setNotice(""); setPending("MERGE"); }}>Comprobar la fusión en GitHub</button>
+              : <button type="button" className="primary" disabled={busy || !data.actions.merge.allowed}
+                aria-describedby={data.actions.merge.allowed ? undefined : "why-merge"}
+                onClick={() => { setError(""); setNotice(""); setPending("MERGE"); }}>Fusionar a producción</button>}
+            {data.actions.merge.allowed ? <p className="muted small">
+              Al fusionar, el servidor vuelve a comprobar la evidencia, el CI, las revisiones y la protección de la rama.
+              No despliega en producción.
+            </p> : reasons("why-merge", data.actions.merge)}
+          </>}
         </Panel>
 
         <dialog ref={dialog} aria-labelledby="confirm-title" onClose={() => setPending(undefined)}>
@@ -385,6 +426,19 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               <textarea rows={4} maxLength={2000} value={comment} required={pending !== "APPROVED"}
                 onChange={(event) => setComment(event.target.value)} />
             </label> : null}
+            {pending === "APPROVED" || pending === "MERGE" ? <>
+              <Migrations migrations={data.migrations} />
+              {data.migrations.ids.length ? <label className="check">
+                <input type="checkbox" required checked={ticked.list}
+                  onChange={(event) => setTicked({ ...ticked, list: event.target.checked })} />
+                Confirmo exactamente esta lista de migraciones
+              </label> : null}
+              {data.migrations.undetermined ? <label className="check">
+                <input type="checkbox" required checked={ticked.unknown}
+                  onChange={(event) => setTicked({ ...ticked, unknown: event.target.checked })} />
+                Acepto que no se puede determinar si hay más migraciones
+              </label> : null}
+            </> : null}
             {error ? <p className="error" role="alert">{error}</p> : null}
             <div className="actions">
               <button type="submit" className="primary" disabled={busy}>Confirmar</button>

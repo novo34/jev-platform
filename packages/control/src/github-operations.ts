@@ -3,7 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { authorizeProject, lockActorAuthorization, type AuthenticatedUser, type ProjectPermission } from "@jev/auth";
 import { z } from "zod";
 import { GitHubAppClient, GitHubError, assertGitHubRepositoryName, assertTaskBranch, type GitHubRepositoryScope } from "./github-app.js";
-import type { ControlCommand, ControlContext } from "./types.js";
+import { ControlError, type ControlCommand, type ControlContext } from "./types.js";
+import { assertMigrationsConfirmed, readTaskMigrations } from "./review.js";
 import { recordAudit } from "./audit.js";
 import { GitHubTechnicalVerification } from "./github-verification.js";
 
@@ -19,8 +20,11 @@ const commitPayload = taskPayload.extend({ expectedHeadSha: sha, message: z.stri
     z.object({ path: z.string().min(1).max(1024), delete: z.literal(true) }).strict()
   ])).min(1).max(100) }).strict();
 const prPayload = taskPayload.extend({ title: z.string().min(1).max(256), body: z.string().max(65_536) }).strict();
-const mergePayload = taskPayload.extend({ number, approvedSha: sha }).strict();
+const mergePayload = taskPayload.extend({ number, approvedSha: sha,
+  migrationIds: z.array(z.string().max(1024)).max(1000).optional(), migrationsUndetermined: z.boolean().optional() }).strict();
 const integratePayload = taskPayload.extend({ headSha: sha }).strict();
+/** main is production (PLT-013): the only branch a merge promotes to. */
+const PRODUCTION_BRANCH = "main";
 /** Branches that can never be a staging integration target, whatever the repository row says. */
 const protectedTargets = ["main", "master", "production", "prod"];
 
@@ -115,7 +119,7 @@ export class GitHubOperations {
     row.default_branch, paths, maxBytes);
   }
 
-  private async task(db: Pool | PoolClient, command: ControlCommand, scope: Scope, taskId: string, expected = "RUNNING"): Promise<string> {
+  private async task(db: Pool | PoolClient, command: ControlCommand, scope: Scope, taskId: string, ...expected: string[]): Promise<string> {
     const result = await db.query<{ branch_name: string | null; status: string }>(
       `SELECT t.branch_name,t.status FROM tasks t JOIN projects p ON p.id=t.project_id
         WHERE t.id=$1 AND t.project_id=$2 AND t.repository_id=$3 AND p.organization_id=$4
@@ -125,7 +129,7 @@ export class GitHubOperations {
       [taskId, command.projectId, scope.repositoryKey, scope.organizationId]
     );
     const row = result.rows[0];
-    if (!row || row.status !== expected) throw new GitHubError("GITHUB_FORBIDDEN");
+    if (!row || !expected.includes(row.status)) throw new GitHubError("GITHUB_FORBIDDEN");
     const branch = row.branch_name ?? `feat/jev-${taskId}`;
     assertTaskBranch(branch);
     if ([scope.defaultBranch, scope.stagingBranch, "main", "master"].includes(branch)) throw new GitHubError("GITHUB_FORBIDDEN");
@@ -151,8 +155,12 @@ export class GitHubOperations {
       command.action === "GITHUB_MERGE_PR" ? parse(mergePayload, command.payload) :
       command.action === "GITHUB_INTEGRATE_STAGING" ? parse(integratePayload, command.payload) : parse(taskPayload, command.payload);
     const requiredStatus = command.action === "GITHUB_MERGE_PR" ? "APPROVED" : command.action === "GITHUB_INTEGRATE_STAGING" ? "VERIFIED" : "RUNNING";
-    await this.task(this.pool, command, scope, payload.taskId, requiredStatus);
-    const fingerprint = createHash("sha256").update(JSON.stringify({ action: command.action, repository: scope.repositoryKey, payload })).digest("hex");
+    // A merged task is DONE: repeating its command must still return the recorded result.
+    await this.task(this.pool, command, scope, payload.taskId, requiredStatus,
+      ...(command.action === "GITHUB_MERGE_PR" ? ["DONE"] : []));
+    // The migration confirmation is checked on every attempt; it does not identify the merge.
+    const { migrationIds: _ids, migrationsUndetermined: _undetermined, ...identity } = payload as z.infer<typeof mergePayload>;
+    const fingerprint = createHash("sha256").update(JSON.stringify({ action: command.action, repository: scope.repositoryKey, payload: identity })).digest("hex");
     const db = await this.pool.connect();
     let sent = false;
     let ownedReservation = false;
@@ -176,8 +184,8 @@ export class GitHubOperations {
             "UPDATE github_operations SET status='PENDING',result=NULL WHERE organization_id=$1 AND command_id=$2 AND status='FAILED' RETURNING command_id",
             [context.actor.organizationId, command.commandId]);
           if (retried.rowCount !== 1) throw new GitHubError("GITHUB_CONFLICT");
-        } else if (command.action === "GITHUB_COMMIT_FILES") {
-          // PENDING/UNKNOWN: only adopt a commit this command already published; never publish again.
+        } else if (command.action === "GITHUB_COMMIT_FILES" || command.action === "GITHUB_MERGE_PR") {
+          // PENDING/UNKNOWN: only adopt what this command already published or merged; never send again.
           reconcile = true;
         } else throw new GitHubError("GITHUB_CONFLICT");
       }
@@ -192,7 +200,6 @@ export class GitHubOperations {
       const activeActor = await this.activeActor(db, context, command.projectId, permission);
       const lockedScope = await this.scope(db, command, context);
       if (JSON.stringify(lockedScope) !== JSON.stringify(scope)) throw new GitHubError("GITHUB_CONFLICT");
-      const branch = await this.task(db, command, scope, payload.taskId, requiredStatus);
       if (reconcile) {
         // The original request may have finished while this one waited for the project lock.
         const current = (await db.query("SELECT status,result FROM github_operations WHERE organization_id=$1 AND command_id=$2",
@@ -200,6 +207,7 @@ export class GitHubOperations {
         if (current.status === "SUCCESS") { await db.query("ROLLBACK"); return current.result; }
         if (current.status === "FAILED") throw new GitHubError("GITHUB_CONFLICT");
       }
+      const branch = await this.task(db, command, scope, payload.taskId, requiredStatus);
       let verifyBeforeMerge: (() => void) | undefined;
       const beforeSend = async () => {
         const current = await this.activeActor(db, context, command.projectId, permission);
@@ -208,6 +216,7 @@ export class GitHubOperations {
         sent = true;
       };
       let result: unknown;
+      let promotion: Record<string, unknown> | undefined;
       switch (command.action) {
         case "GITHUB_CREATE_BRANCH": {
           const base = await this.app.branch(scope, scope.defaultBranch);
@@ -236,8 +245,36 @@ export class GitHubOperations {
         }
         case "GITHUB_MERGE_PR": {
           const input = parse(mergePayload, payload);
-          verifyBeforeMerge = await this.authorizeMerge(db, command, { ...context, actor: activeActor }, scope, branch, input);
-          result = await this.app.mergePullRequest(scope, input.number, input.approvedSha, beforeSend); break;
+          let merged: { merged: boolean; sha: string };
+          let migrations: { ids: string[]; undetermined: boolean };
+          if (reconcile) {
+            // Authorized before it was sent. GitHub is asked first: an unmerged request is released even if its
+            // approval predates the migration list; adopting a merge still needs that approval.
+            if (activeActor.role !== "ADMIN") throw new GitHubError("GITHUB_FORBIDDEN");
+            const pr = await this.app.pullRequest(scope, input.number);
+            if (pr.merged === false) {
+              // shortcut: after 10 minutes an unmerged request is taken as never applied; GitHub merges synchronously.
+              await db.query(`UPDATE github_operations SET status='FAILED' WHERE organization_id=$1 AND command_id=$2
+                AND created_at < NOW() - INTERVAL '10 minutes'`, [context.actor.organizationId, command.commandId]);
+              await db.query("COMMIT");
+              throw new ControlError("CONFLICT", "MERGE_NOT_CONFIRMED");
+            }
+            if (pr.merged !== true || pr.head.sha !== input.approvedSha || pr.head.ref !== branch ||
+                pr.head.repo?.id !== scope.repositoryId || pr.base.repo?.id !== scope.repositoryId ||
+                pr.base.ref !== PRODUCTION_BRANCH) throw new GitHubError("GITHUB_FORBIDDEN");
+            migrations = await this.confirmedApproval(db, command, context, scope, input);
+            merged = { merged: true, sha: parse(sha, pr.merge_commit_sha) };
+          } else {
+            const authorized = await this.authorizeMerge(db, command, { ...context, actor: activeActor }, scope, branch, input);
+            verifyBeforeMerge = authorized.verify;
+            migrations = authorized.migrations;
+            merged = await this.app.mergePullRequest(scope, input.number, input.approvedSha, beforeSend);
+          }
+          promotion = { status: "PROMOTED_TO_MAIN", source_commit: input.approvedSha,
+            production_pr: `https://github.com/${scope.fullName}/pull/${input.number}`, promoted_commit: merged.sha,
+            promoted_migration_ids: migrations.ids, migrations_undetermined: migrations.undetermined };
+          result = { ...merged, promotion };
+          break;
         }
         case "GITHUB_INTEGRATE_STAGING": {
           const input = parse(integratePayload, payload);
@@ -252,8 +289,13 @@ export class GitHubOperations {
       }
       await db.query("UPDATE github_operations SET status='SUCCESS',result=$3::jsonb WHERE organization_id=$1 AND command_id=$2",
         [context.actor.organizationId, command.commandId, JSON.stringify(result)]);
+      // Same transaction as the ledger result: DONE and its promotion exist together or not at all.
+      if (promotion) {
+        await db.query("SELECT jev_transition_task($1,'DONE','USER',$2,'production_promotion',$3::jsonb)",
+          [payload.taskId, context.actor.id, JSON.stringify({ promotion })]);
+      }
       await recordAudit(db, context, command, "SUCCESS", { taskId: payload.taskId,
-        ...(command.action === "GITHUB_COMMIT_FILES" ? result as object : {}) });
+        ...(command.action === "GITHUB_COMMIT_FILES" ? result as object : {}), ...(promotion ? { promotion } : {}) });
       await db.query("COMMIT");
       return result;
     } catch (error) {
@@ -262,7 +304,7 @@ export class GitHubOperations {
         ["GITHUB_FORBIDDEN", "GITHUB_RATE_LIMITED", "GITHUB_CONFLICT"].includes(error.code);
       if (ownedReservation) await db.query("UPDATE github_operations SET status=$3 WHERE organization_id=$1 AND command_id=$2",
         [context.actor.organizationId, command.commandId, sent && !definitelyRejected ? "UNKNOWN" : "FAILED"]);
-      throw error instanceof GitHubError ? error : new GitHubError("GITHUB_UNAVAILABLE");
+      throw error instanceof GitHubError || error instanceof ControlError ? error : new GitHubError("GITHUB_UNAVAILABLE");
     } finally { db.release(); }
   }
 
@@ -292,13 +334,22 @@ export class GitHubOperations {
     const local = (await this.pool.query(
       `SELECT EXISTS (SELECT 1 FROM github_user_identities WHERE organization_id=$1 AND user_id=$2) AS identity,
               EXISTS (SELECT 1 FROM github_repository_installations WHERE repository_id=$3) AS connected,
-              EXISTS (SELECT 1 FROM approvals WHERE task_id=$4 AND decision='APPROVED' AND NOT stale
-                AND commit_sha=$5 AND pull_request_url=$6) AS approved`,
+              (SELECT default_branch FROM repositories WHERE id=$3) AS branch,
+              (SELECT evidence FROM approvals WHERE task_id=$4 AND decision='APPROVED' AND NOT stale
+                AND commit_sha=$5 AND pull_request_url=$6 LIMIT 1) AS approval`,
       [input.organizationId, input.userId, input.repositoryId, input.taskId, input.commitSha,
         `https://github.com/${input.repositoryFullName}/pull/${input.pullRequestNumber}`])).rows[0];
     if (!local.identity) reasons.push("GITHUB_IDENTITY_REQUIRED");
     if (!local.connected) reasons.push("REPOSITORY_NOT_CONNECTED");
-    if (!local.approved) reasons.push("APPROVAL_MISSING");
+    if (local.branch !== PRODUCTION_BRANCH) reasons.push("PRODUCTION_BRANCH_NOT_MAIN");
+    if (!local.approval) reasons.push("APPROVAL_MISSING");
+    else {
+      try { this.approvedMigrations(local.approval, await readTaskMigrations(this.pool, input.taskId)); }
+      catch (error) {
+        if (!(error instanceof ControlError)) throw error;
+        reasons.push(error.message);
+      }
+    }
     try {
       await this.verificationAssertion(this.pool,
         { organizationId: input.organizationId, repositoryKey: input.repositoryId, fullName: input.repositoryFullName },
@@ -375,22 +426,40 @@ export class GitHubOperations {
     return this.verificationAssertion(db, scope, command.projectId, input.taskId, number, input.headSha);
   }
 
-  /** Check merge policy, signed cycle evidence, and GitHub state while the project row is locked. */
-  private async authorizeMerge(db: PoolClient, command: ControlCommand, context: ControlContext, scope: Scope, branch: string,
-    input: z.infer<typeof mergePayload>): Promise<() => void> {
-    if (!this.policy || context.actor.role !== "ADMIN") throw new GitHubError("GITHUB_FORBIDDEN");
-    const pr = await this.app.pullRequest(scope, input.number);
-    if (pr.state !== "open" || pr.draft !== false || pr.head?.sha !== input.approvedSha || pr.head.ref !== branch ||
-        pr.head.repo?.id !== scope.repositoryId || pr.base?.repo?.id !== scope.repositoryId ||
-        pr.base.ref !== scope.defaultBranch || !pr.user || !number.safeParse(pr.user.id).success) throw new GitHubError("GITHUB_FORBIDDEN");
+  /** The list the approval recorded must still be what the task changes. Older approvals recorded none. */
+  private approvedMigrations(evidence: { migrationIds?: string[]; migrationsUndetermined?: boolean },
+    actual: { ids: string[]; undetermined: boolean }): void {
+    if (!Array.isArray(evidence.migrationIds)) throw new ControlError("CONFLICT", "APPROVAL_WITHOUT_MIGRATIONS");
+    assertMigrationsConfirmed(evidence, actual);
+  }
+
+  /** Current approval of exactly this SHA and pull request, with the migrations confirmed again for the merge. */
+  private async confirmedApproval(db: PoolClient, command: ControlCommand, context: ControlContext, scope: Scope,
+    input: z.infer<typeof mergePayload>): Promise<{ ids: string[]; undetermined: boolean }> {
     const approval = await db.query(
-      `SELECT a.id FROM approvals a JOIN tasks t ON t.id=a.task_id JOIN projects p ON p.id=t.project_id
+      `SELECT a.evidence FROM approvals a JOIN tasks t ON t.id=a.task_id JOIN projects p ON p.id=t.project_id
         WHERE a.task_id=$1 AND t.project_id=$2 AND p.organization_id=$3 AND t.status='APPROVED'
           AND a.decision='APPROVED' AND NOT a.stale AND a.commit_sha=$4 AND a.pull_request_url=$5`,
       [input.taskId, command.projectId, context.actor.organizationId, input.approvedSha,
         `https://github.com/${scope.fullName}/pull/${input.number}`]
     );
     if (approval.rowCount !== 1) throw new GitHubError("GITHUB_FORBIDDEN");
+    const actual = await readTaskMigrations(db, input.taskId);
+    const evidence = approval.rows[0].evidence;
+    this.approvedMigrations(evidence, actual);
+    assertMigrationsConfirmed(input, actual);
+    return { ids: evidence.migrationIds, undetermined: actual.undetermined };
+  }
+
+  /** Check merge policy, signed cycle evidence, and GitHub state while the project row is locked. */
+  private async authorizeMerge(db: PoolClient, command: ControlCommand, context: ControlContext, scope: Scope, branch: string,
+    input: z.infer<typeof mergePayload>): Promise<{ verify: () => void; migrations: { ids: string[]; undetermined: boolean } }> {
+    if (!this.policy || context.actor.role !== "ADMIN" || scope.defaultBranch !== PRODUCTION_BRANCH) throw new GitHubError("GITHUB_FORBIDDEN");
+    const pr = await this.app.pullRequest(scope, input.number);
+    if (pr.state !== "open" || pr.draft !== false || pr.head?.sha !== input.approvedSha || pr.head.ref !== branch ||
+        pr.head.repo?.id !== scope.repositoryId || pr.base?.repo?.id !== scope.repositoryId ||
+        pr.base.ref !== scope.defaultBranch || !pr.user || !number.safeParse(pr.user.id).success) throw new GitHubError("GITHUB_FORBIDDEN");
+    const migrations = await this.confirmedApproval(db, command, context, scope, input);
     const assertVerification = await this.verificationAssertion(db, scope, command.projectId, input.taskId, input.number, input.approvedSha);
     const observations = await this.app.checks(scope, input.approvedSha);
     const checks = z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(z.object({
@@ -435,13 +504,13 @@ export class GitHubOperations {
     if ([...latest.values()].some((item) => item.state === "CHANGES_REQUESTED")) throw new GitHubError("GITHUB_FORBIDDEN");
     // Explicit owner-approved mode: the canonical SHA-bound human approval above
     // remains mandatory, but no second GitHub account is required.
-    if (this.policy.approvalMode === "single_operator") return assertVerification;
+    if (this.policy.approvalMode === "single_operator") return { verify: assertVerification, migrations };
     if (!this.policy.trustedReviewerIds.some((id) => {
           const review = latest.get(id);
           return review?.state === "APPROVED" && review.commit_id === input.approvedSha &&
             review.user.id !== prAuthorId && !writerIdentities.has(review.user.id);
         })) throw new GitHubError("GITHUB_FORBIDDEN");
-    return assertVerification;
+    return { verify: assertVerification, migrations };
   }
 
   /** Read-only Administration permission inspects complete classic protection;

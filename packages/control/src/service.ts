@@ -112,9 +112,9 @@ export class ControlService {
         return { ok: true, commandId: command.commandId, action: command.action, data: data as T };
       } catch (error) {
         await recordAudit(this.pool, context, command, "FAILED", {
-          code: error instanceof GitHubError ? error.code : "GITHUB_UNAVAILABLE"
+          code: error instanceof GitHubError ? error.code : error instanceof ControlError ? error.message : "GITHUB_UNAVAILABLE"
         });
-        throw error instanceof GitHubError ? error : new GitHubError("GITHUB_UNAVAILABLE");
+        throw error instanceof GitHubError || error instanceof ControlError ? error : new GitHubError("GITHUB_UNAVAILABLE");
       }
     }
 

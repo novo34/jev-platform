@@ -10,8 +10,51 @@ const decisionPayload = z.object({
   decision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]),
   deploymentId: z.uuid().nullable(),
   commitSha: sha.nullable(),
-  comment: z.string().trim().max(2000).optional()
+  comment: z.string().trim().max(2000).optional(),
+  migrationIds: z.array(z.string().max(1024)).max(1000).optional(),
+  migrationsUndetermined: z.boolean().optional()
 }).strict();
+
+export interface TaskChanges { complete: boolean; files: Array<{ path: string; deleted: boolean }> }
+
+/** Changed files as the controlled writer recorded them; null when nothing did. */
+export async function readTaskChanges(db: Queryable, taskId: string): Promise<TaskChanges | null> {
+  // A commit names its predecessor, so reservation order is commit order: the last one wins per path.
+  const rows = (await db.query(
+    `SELECT action, status, result->'files' AS files FROM github_operations
+      WHERE task_id = $1 AND action IN ('GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES') AND status <> 'FAILED'
+      ORDER BY created_at, command_id`, [taskId])).rows;
+  if (rows.length === 0) return null;
+  const files = new Map<string, boolean>();
+  for (const row of rows) {
+    for (const file of (row.files ?? []) as Array<{ path: string; deleted?: boolean }>) files.set(file.path, file.deleted === true);
+  }
+  // WRITE_FILE records no path and an unresolved write may have published: either makes the list partial.
+  return { complete: rows.every((row) => row.action === "GITHUB_COMMIT_FILES" && row.status === "SUCCESS"),
+    files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, deleted]) => ({ path, deleted })) };
+}
+
+// The migration rule (docs/GITHUB_APP.md): any file under a directory with one of these names.
+const MIGRATION_PATH = /(^|\/)(migrations?|migrate|alembic\/versions)\//i;
+
+export interface TaskMigrations { ids: string[]; undetermined: boolean }
+export async function readTaskMigrations(db: Queryable, taskId: string): Promise<TaskMigrations> {
+  const changes = await readTaskChanges(db, taskId);
+  return { ids: (changes?.files ?? []).map((file) => file.path).filter((path) => MIGRATION_PATH.test(path)),
+    undetermined: !changes?.complete };
+}
+
+/** The person must have confirmed exactly what the server computes now. */
+export function assertMigrationsConfirmed(confirmed: { migrationIds?: string[]; migrationsUndetermined?: boolean },
+  actual: TaskMigrations): void {
+  if (!confirmed.migrationIds || (actual.undetermined && !confirmed.migrationsUndetermined)) {
+    throw new ControlError("CONFLICT", "MIGRATIONS_NOT_CONFIRMED");
+  }
+  if (Boolean(confirmed.migrationsUndetermined) !== actual.undetermined ||
+      JSON.stringify([...confirmed.migrationIds].sort()) !== JSON.stringify([...actual.ids].sort())) {
+    throw new ControlError("CONFLICT", "MIGRATIONS_MISMATCH");
+  }
+}
 
 export interface ReviewState {
   status: string;
@@ -21,6 +64,8 @@ export interface ReviewState {
   /** Task head that the deployed revision integrates; null when the ledger does not prove it. */
   commitSha: string | null;
   pullRequest: { number: number; url: string } | null;
+  /** A merge was sent (or reserved) and its outcome is not recorded yet. */
+  mergeUnconfirmed: boolean;
 }
 
 export async function readReviewState(db: Queryable, projectId: string, taskId: string): Promise<ReviewState | null> {
@@ -56,6 +101,9 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
       WHERE task_id = $1 AND project_id = $2 AND action = 'GITHUB_CREATE_PR' AND status = 'SUCCESS'`,
     [taskId, projectId])).rows;
   const number = prs.length === 1 ? Number(prs[0].number) : NaN;
+  const unconfirmed = (await db.query(
+    `SELECT 1 FROM github_operations WHERE task_id = $1 AND project_id = $2
+        AND action = 'GITHUB_MERGE_PR' AND status IN ('PENDING','UNKNOWN') LIMIT 1`, [taskId, projectId])).rows.length > 0;
 
   return {
     status: task.status,
@@ -63,6 +111,7 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
     deployment: d ? { id: d.id, status: d.status, url: /^https?:\/\//i.test(d.url ?? "") ? d.url : null,
       revision: d.revision, createdAt: d.created_at, environment: d.name, newerRevision: d.newer_revision } : null,
     commitSha: head,
+    mergeUnconfirmed: unconfirmed,
     pullRequest: task.full_name && Number.isSafeInteger(number) && number > 0
       ? { number, url: `https://github.com/${task.full_name}/pull/${number}` } : null
   };
@@ -75,6 +124,8 @@ export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHA
   if (notInReview(state.status) || (state.status === "APPROVED" && decision !== "CHANGES_REQUESTED")) {
     return ["TASK_NOT_IN_REVIEW"];
   }
+  // Rework while a merge may have happened would leave code in main on a task that can never finish.
+  if (decision === "CHANGES_REQUESTED" && state.mergeUnconfirmed) return ["MERGE_OUTCOME_UNKNOWN"];
   if (decision !== "APPROVED") return [];
   const reasons: string[] = [];
   if (!state.deployment) reasons.push("NO_STAGING_DEPLOYMENT");
@@ -106,8 +157,14 @@ export async function decideReview(client: PoolClient, command: ControlCommand, 
   const [blocker] = decisionBlockers(state, decision);
   if (blocker) throw new ControlError("CONFLICT", blocker);
 
+  let migrations = {};
+  if (decision === "APPROVED") {
+    const actual = await readTaskMigrations(client, taskId.data);
+    assertMigrationsConfirmed(parsed.data, actual);
+    migrations = { migrationIds: actual.ids, migrationsUndetermined: actual.undetermined };
+  }
   const evidence = { ...(deploymentId ? { stagingDeploymentId: deploymentId } : {}), ...(comment ? { comment } : {}),
-    source: "human_review" };
+    ...migrations, source: "human_review" };
   const approvalId = await createApproval(client, {
     projectId: command.projectId, taskId: taskId.data, actorUserId: context.actor.id, decision,
     revision: state.deployment?.revision, commitSha: state.commitSha ?? undefined,

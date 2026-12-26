@@ -27,6 +27,8 @@ const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.ex
 const installationId = Number.parseInt(randomBytes(5).toString("hex"), 16) + 1;
 let environmentId: string, orderId: string;
 let githubCalls: string[] = [];
+let prMerged = false, mergeTimeout = false, prTask = "";
+const promoted = "9".repeat(40);
 
 interface Fixture { task: string; deployment: string }
 
@@ -84,11 +86,13 @@ const command = (who: string, body: object) =>
   app.inject({ method: "POST", url: "/control/commands", headers: headers[who]!, payload: body });
 const decide = (f: Fixture, decision: string, who = "admin", extra: object = {}) => command(who, {
   action: "REVIEW_TASK", projectId: project, targetId: f.task,
-  payload: { decision, deploymentId: f.deployment, commitSha: head, ...extra }
+  payload: { decision, deploymentId: f.deployment, commitSha: head,
+    ...(decision === "APPROVED" ? { migrationIds: [] } : {}), ...extra }
 });
-const merge = (task: string, who = "admin") => command(who, {
-  action: "GITHUB_MERGE_PR", projectId: project, targetId: repository, payload: { taskId: task, number: 9, approvedSha: head }
-});
+const merge = (task: string, who = "admin", extra: object = {}, commandId?: string) => (prTask = task, command(who, {
+  action: "GITHUB_MERGE_PR", projectId: project, targetId: repository, ...(commandId ? { commandId } : {}),
+  payload: { taskId: task, number: 9, approvedSha: head, migrationIds: [], ...extra }
+}));
 const approvals = async (task: string) => (await pool.query("SELECT * FROM approvals WHERE task_id=$1 ORDER BY created_at", [task])).rows;
 const status = async (task: string) => (await pool.query("SELECT status FROM tasks WHERE id=$1", [task])).rows[0].status;
 
@@ -113,9 +117,26 @@ beforeAll(async () => {
       return Response.json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString(),
         repositories: [{ id: 42 }], permissions: body.permissions });
     }
+    if (target.endsWith("/protection")) {
+      return Response.json({ enforce_admins: { enabled: true }, allow_force_pushes: { enabled: false }, allow_deletions: { enabled: false },
+        required_status_checks: { strict: true, checks: [{ context: "validate", app_id: 1 }] },
+        required_pull_request_reviews: { required_approving_review_count: 0, require_code_owner_reviews: false,
+          require_last_push_approval: false, bypass_pull_request_allowances: { users: [], teams: [], apps: [] } } });
+    }
+    if (target.includes("/pulls/9/commits?")) return Response.json([{ sha: head }]);
+    if (target.includes("/reviews?")) return Response.json([]);
+    if (target.includes("/check-runs")) return Response.json({ total_count: 1, check_runs: [
+      { id: 1, name: "validate", app: { id: 1 }, head_sha: head, status: "completed", conclusion: "success" }] });
+    if (target.includes("/status?")) return Response.json({ state: "success", total_count: 0, statuses: [] });
+    if (target.includes("/actions/runs")) return Response.json({ total_count: 1, workflow_runs: [{ status: "completed", conclusion: "success" }] });
+    if (target.endsWith("/merge")) {
+      if (mergeTimeout) throw new Error("ambiguous");
+      return Response.json({ merged: true, sha: promoted });
+    }
     if (target.endsWith("/pulls/9")) {
-      return Response.json({ number: 9, state: "open", draft: false, html_url: "https://github.com/owner/review/pull/9",
-        user: { id: 500, login: "app" }, head: { sha: head, ref: "feat/x", repo: { id: 42 } }, base: { ref: "main", repo: { id: 42 } } });
+      return Response.json({ merged: prMerged, merge_commit_sha: prMerged ? promoted : null,
+        number: 9, state: prMerged ? "closed" : "open", draft: false, html_url: "https://github.com/owner/review/pull/9",
+        user: { id: 500, login: "app" }, head: { sha: head, ref: `feat/jev-${prTask}`, repo: { id: 42 } }, base: { ref: "main", repo: { id: 42 } } });
     }
     return Response.json({ merged: true, sha: deployed });
   } });
@@ -149,7 +170,7 @@ beforeAll(async () => {
     projectId: project, repositoryId: repository, kind: "staging", name: "staging", url: "https://demo.staging.test", metadata: {}
   });
 });
-beforeEach(() => { githubCalls = []; });
+beforeEach(() => { githubCalls = []; prMerged = false; mergeTimeout = false; });
 
 afterAll(async () => {
   await app.close();
@@ -266,7 +287,7 @@ describe("PLT-021 human review", () => {
     expect((await merge(f.task)).statusCode).toBe(403); // not approved
     expect((await decide(f, "APPROVED")).statusCode).toBe(200);
     const view = (await review(f.task)).json();
-    expect(view.actions.merge).toEqual({ allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"] });
+    expect(view.actions.merge).toEqual({ allowed: false, reasons: ["SIGNED_EVIDENCE_MISSING"], unconfirmedCommandId: null });
     githubCalls = [];
     expect((await merge(f.task)).statusCode).toBe(403);
     expect((await merge(f.task, "manager")).statusCode).toBe(403);
@@ -291,6 +312,122 @@ describe("PLT-021 human review", () => {
     expect((await decide(f, "APPROVED")).statusCode).toBe(200);
     const view = (await review(f.task)).json();
     expect(view.report).toMatchObject({ verdict: "PASS", commitSha: head, issuer: "qa-process" });
-    expect(view.actions.merge).toEqual({ allowed: true, reasons: [] });
+    expect(view.actions.merge).toEqual({ allowed: true, reasons: [], unconfirmedCommandId: null });
+  });
+});
+
+const MIGRATION = "packages/db/migrations/0099_demo.sql";
+const reason = (response: { json(): any }) => response.json().error.message as string;
+const addMigration = (task: string, path = MIGRATION) =>
+  ledger(task, "GITHUB_COMMIT_FILES", { commit: { sha: head }, files: [{ path, bytes: 1 }] });
+async function approved(extraLedger?: (task: string) => Promise<unknown>, confirmation: object = {}) {
+  const f = await inReview({ signed: true });
+  await extraLedger?.(f.task);
+  expect((await decide(f, "APPROVED", "admin", confirmation)).statusCode).toBe(200);
+  return f;
+}
+const productionState = async () => (await pool.query(
+  `SELECT (SELECT count(*) FROM jobs)::int AS jobs, (SELECT count(*) FROM deployments)::int AS deployments,
+          (SELECT count(*) FROM environments WHERE kind='production')::int AS production`)).rows[0];
+const forge = (task: string, promotion: object) => ledger(task, "GITHUB_MERGE_PR", { merged: true, sha: promoted, promotion });
+const done = (task: string) => runtime.query("SELECT jev_transition_task($1,'DONE','SYSTEM',NULL,'test','{}'::jsonb)", [task]);
+const promotionOf = (extra: object = {}) => ({ status: "PROMOTED_TO_MAIN", source_commit: head,
+  production_pr: "https://github.com/owner/review/pull/9", promoted_commit: promoted, promoted_migration_ids: [], ...extra });
+
+describe("PLT-013 promotion to main", () => {
+  it("merges an approved task into DONE with its promotion, confirmed migrations and nothing in production", async () => {
+    const f = await approved(addMigration, { migrationIds: [MIGRATION] });
+    expect((await approvals(f.task))[0].evidence).toMatchObject({ migrationIds: [MIGRATION], migrationsUndetermined: false });
+    const before = await productionState();
+    const response = await merge(f.task, "admin", { migrationIds: [MIGRATION] });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await status(f.task)).toBe("DONE");
+    const view = (await review(f.task)).json();
+    expect(view.promotion).toEqual(promotionOf({ promoted_migration_ids: [MIGRATION], migrations_undetermined: false }));
+    expect(view.actions.merge.reasons).toEqual(expect.arrayContaining(["TASK_NOT_APPROVED", "ALREADY_MERGED"]));
+    expect(await productionState()).toEqual(before);
+    expect(before.production).toBe(0);
+  });
+
+  it("the database refuses DONE to the restricted role without a matching promotion", async () => {
+    const f = await approved();
+    await expect(done(f.task)).rejects.toMatchObject({ code: "23514" });
+    await expect(runtime.query("UPDATE tasks SET status='DONE' WHERE id=$1", [f.task])).rejects.toMatchObject({ code: "42501" });
+    for (const forged of [promotionOf({ source_commit: "d".repeat(40) }), promotionOf({ status: "MERGED" }),
+      promotionOf({ promoted_commit: "d".repeat(40) }), promotionOf({ promoted_migration_ids: [MIGRATION] })]) {
+      const other = await approved();
+      await forge(other.task, forged);
+      await expect(done(other.task)).rejects.toMatchObject({ code: "23514" });
+    }
+    // Another task's promotion does not count; its own does.
+    const donor = await approved();
+    await forge(donor.task, promotionOf());
+    await expect(done(f.task)).rejects.toMatchObject({ code: "23514" });
+    await done(donor.task);
+    expect(await status(donor.task)).toBe("DONE");
+  });
+
+  it("rejects an approval that does not confirm exactly the migrations of the task", async () => {
+    const f = await inReview();
+    await addMigration(f.task);
+    await addMigration(f.task, "db/migrate/2_add.rb");
+    for (const [migrationIds, code] of [[undefined, "MIGRATIONS_NOT_CONFIRMED"], [[], "MIGRATIONS_MISMATCH"],
+      [[MIGRATION], "MIGRATIONS_MISMATCH"]] as const) {
+      const response = await decide(f, "APPROVED", "admin", { migrationIds });
+      expect([response.statusCode, reason(response)]).toEqual([409, code]);
+    }
+    expect(await approvals(f.task)).toEqual([]);
+    expect((await decide(f, "APPROVED", "admin", { migrationIds: [MIGRATION, "db/migrate/2_add.rb"] })).statusCode).toBe(200);
+  });
+
+  it("does not assume there are no migrations when a write recorded no path", async () => {
+    const f = await inReview();
+    await ledger(f.task, "GITHUB_WRITE_FILE", { commit: { sha: head } });
+    expect((await review(f.task)).json().migrations).toEqual({ ids: [], undetermined: true });
+    expect(reason(await decide(f, "APPROVED"))).toBe("MIGRATIONS_NOT_CONFIRMED");
+    expect((await decide(f, "APPROVED", "admin", { migrationsUndetermined: true })).statusCode).toBe(200);
+  });
+
+  it("refuses the merge when the list changed after approving, or the approval recorded none", async () => {
+    const changed = await approved();
+    await addMigration(changed.task);
+    expect((await review(changed.task)).json().actions.merge.reasons).toEqual(["MIGRATIONS_MISMATCH"]);
+    for (const migrationIds of [[], [MIGRATION]]) {
+      expect(reason(await merge(changed.task, "admin", { migrationIds }))).toBe("MIGRATIONS_MISMATCH");
+    }
+    const legacy = await inReview({ signed: true });
+    await pool.query("SELECT jev_create_approval($1,$2,$3,'APPROVED',$4,$5,$6,$7,$8::jsonb)", [project, legacy.task, users.admin[0],
+      deployed, head, "https://github.com/owner/review/pull/9", "https://demo.staging.test",
+      JSON.stringify({ stagingDeploymentId: legacy.deployment })]);
+    await transition(legacy.task, "APPROVED", { stagingDeploymentId: legacy.deployment });
+    expect((await review(legacy.task)).json().actions.merge.reasons).toEqual(["APPROVAL_WITHOUT_MIGRATIONS"]);
+    expect(reason(await merge(legacy.task))).toBe("APPROVAL_WITHOUT_MIGRATIONS");
+    expect(githubCalls.filter((call) => call.startsWith("PUT"))).toEqual([]);
+    expect([await status(changed.task), await status(legacy.task)]).toEqual(["APPROVED", "APPROVED"]);
+  });
+
+  it("a double click promotes once", async () => {
+    const f = await approved();
+    const both = await Promise.all([merge(f.task), merge(f.task)]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 403]);
+    expect(githubCalls.filter((call) => call.startsWith("PUT"))).toHaveLength(1);
+    expect(await status(f.task)).toBe("DONE");
+  });
+
+  it("blocks rework while a merge is unknown and finishes it by repeating the same command", async () => {
+    const f = await approved();
+    mergeTimeout = true;
+    const commandId = randomUUID();
+    expect((await merge(f.task, "admin", {}, commandId)).statusCode).toBe(503);
+    mergeTimeout = false;
+    const view = (await review(f.task)).json();
+    expect(view.actions.merge).toMatchObject({ allowed: false, unconfirmedCommandId: commandId });
+    expect(view.actions.requestChanges.reasons).toEqual(["MERGE_OUTCOME_UNKNOWN"]);
+    expect(reason(await decide(f, "CHANGES_REQUESTED", "admin", { comment: "x" }))).toBe("MERGE_OUTCOME_UNKNOWN");
+    prMerged = true;
+    githubCalls = [];
+    expect((await merge(f.task, "admin", {}, commandId)).statusCode).toBe(200);
+    expect(githubCalls.filter((call) => call.startsWith("PUT"))).toEqual([]);
+    expect(await status(f.task)).toBe("DONE");
   });
 });

@@ -28,6 +28,8 @@ let writeRateLimited = false;
 let reviewsEmpty = false, reviewState = "APPROVED";
 let checkStatus = "completed";
 let onWriteToken: (() => Promise<void>) | undefined;
+/** How the fake GitHub answers a merge, and what the pull request shows afterwards. */
+let mergeTimeout = false, prMerged = false;
 
 function service(database = pool, mergeEnabled = true, singleOperator = false, trustedKeys: unknown = verificationKeys): ControlService {
   const app = new GitHubAppClient({ appId: "123", privateKey: key }, { fetch: async (url, init) => {
@@ -80,8 +82,12 @@ function service(database = pool, mergeEnabled = true, singleOperator = false, t
     if (path.includes("/status?")) return Response.json({ state: "success", total_count: 0, statuses: [] });
     if (path.includes("/actions/runs")) return Response.json({ total_count: 1, workflow_runs: [{ status: "completed", conclusion: "success" }] });
     if (path.includes("/reviews?")) return Response.json(reviewsEmpty ? [] : [{ id: 1, commit_id: reviewSha, state: reviewState, user: { id: reviewerId, login: reviewerId === 800 ? "implementer" : "independent-reviewer" } }]);
-    if (path.endsWith("/merge")) return Response.json({ merged: true, sha: mergeSha });
-    if (path.endsWith("/pulls/9")) return Response.json({ number: 9, state: "open", draft: false, html_url: "https://github.com/owner/op-repo/pull/9",
+    if (path.endsWith("/merge")) {
+      if (mergeTimeout) throw new Error("ambiguous merge");
+      return Response.json({ merged: true, sha: mergeSha });
+    }
+    if (path.endsWith("/pulls/9")) return Response.json({ number: 9, state: prMerged ? "closed" : "open", draft: false,
+      merged: prMerged, merge_commit_sha: prMerged ? mergeSha : null, html_url: "https://github.com/owner/op-repo/pull/9",
       user: serverPolicy === "deleted-author" ? null : { id: 500, login: "jev-app[bot]" },
       head: { sha: prSha, ref: `feat/jev-${taskId}`, repo: serverPolicy === "deleted-fork" ? null : { id: 42 } }, base: { ref: "main", repo: { id: 42 } } });
     return Response.json({ id: 42, full_name: "owner/op-repo", default_branch: "main" });
@@ -95,6 +101,8 @@ function service(database = pool, mergeEnabled = true, singleOperator = false, t
 }
 
 function execute(action: ControlAction, payload: Record<string, unknown> = {}, commandId = randomUUID(), control = service()) {
+  // The fixtures publish with GITHUB_WRITE_FILE, which records no path: migrations are undeterminable.
+  if (action === "GITHUB_MERGE_PR") payload = { migrationIds: [], migrationsUndetermined: true, ...payload };
   return control.execute({ action, projectId, targetId: repositoryId, payload, commandId }, { actor, correlationId: "github-operations-test" });
 }
 async function transition(status: string) {
@@ -105,7 +113,8 @@ async function approve(verificationCase = "valid") {
   await verifyTask(verificationCase);
   for (const status of ["STAGING", "AWAITING_HUMAN"]) await transition(status);
   await createApproval(pool, { projectId, taskId, actorUserId: userId, decision: "APPROVED", revision: headSha,
-    commitSha: headSha, pullRequestUrl: "https://github.com/owner/op-repo/pull/9", evidence: { verificationSource: "test-fixture" } });
+    commitSha: headSha, pullRequestUrl: "https://github.com/owner/op-repo/pull/9",
+    evidence: { verificationSource: "test-fixture", migrationIds: [], migrationsUndetermined: true } });
   await transition("APPROVED");
 }
 /** Leaves the task VERIFIED with signed evidence (the state allowed for staging integration). */
@@ -137,6 +146,10 @@ async function verifyTask(verificationCase = "valid") {
   await pool.query("SELECT jev_transition_task($1,'VERIFIED','AGENT','independent-qa-process','technical verification',$2::jsonb)", [taskId, JSON.stringify(evidence)]);
 }
 
+const merges = () => calls.filter(call => call.url.endsWith("/merge"));
+const taskStatus = async () => (await pool.query("SELECT status FROM tasks WHERE id=$1", [taskId])).rows[0].status;
+const mergeRows = async () => (await pool.query("SELECT status,result FROM github_operations WHERE task_id=$1 AND action='GITHUB_MERGE_PR'", [taskId])).rows;
+
 beforeAll(async () => {
   await migrate(pool);
   await pool.query("INSERT INTO organizations(id,name) VALUES($1,'Operations Org'),($2,'Foreign Operations Org')", [organizationId, foreignOrganizationId]);
@@ -158,6 +171,7 @@ beforeEach(async () => {
   calls = []; reviewerId = 900; reviewSha = headSha; checkConclusion = "success"; checkApp = 15368; prSha = headSha; writeTimeout = false;
   serverPolicy = "valid"; unrecordedCommit = false;
   onWriteToken = undefined;
+  mergeTimeout = false; prMerged = false;
   writeRateLimited = false; mergesStatus = 201; taskBranchHead = headSha; stagingTip = baseSha;
   await pool.query("UPDATE repositories SET staging_branch='staging' WHERE id=$1", [repositoryId]);
   reviewsEmpty = false; reviewState = "APPROVED";
@@ -530,11 +544,87 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
     expect(calls.some((call) => call.url.endsWith("/merge"))).toBe(false);
   });
 
-  it("merges only the approved SHA after independent review and trusted checks; never marks the task DONE", async () => {
+  // PLT-013 changes the contract: the merge IS the promotion to main, so it now closes the task.
+  // PLT-010 left it APPROVED because nothing recorded a structured promotion yet.
+  it("merges only the approved SHA after independent review and trusted checks, and records the promotion as DONE", async () => {
     await approve();
     await expect(execute("GITHUB_MERGE_PR", { taskId, number: 9, approvedSha: headSha })).resolves.toMatchObject({ ok: true, data: { merged: true, sha: mergeSha } });
     expect(calls.find((call) => call.url.endsWith("/merge"))?.body).toEqual({ sha: headSha, merge_method: "squash" });
-    expect((await pool.query("SELECT status FROM tasks WHERE id=$1", [taskId])).rows[0].status).toBe("APPROVED");
+    expect(await taskStatus()).toBe("DONE");
+    expect((await mergeRows())[0].result.promotion).toEqual({ status: "PROMOTED_TO_MAIN", source_commit: headSha,
+      production_pr: "https://github.com/owner/op-repo/pull/9", promoted_commit: mergeSha,
+      promoted_migration_ids: [], migrations_undetermined: true });
+  });
+
+  it("returns the recorded result when the same merge command is repeated after DONE", async () => {
+    await approve(); const commandId = randomUUID(), payload = { taskId, number: 9, approvedSha: headSha };
+    const first = await execute("GITHUB_MERGE_PR", payload, commandId);
+    await expect(execute("GITHUB_MERGE_PR", payload, commandId)).resolves.toEqual(first);
+    await expect(execute("GITHUB_MERGE_PR", payload)).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });
+    expect(merges()).toHaveLength(1);
+  });
+
+  async function unknownMerge() {
+    await approve(); mergeTimeout = true;
+    const commandId = randomUUID(), payload = { taskId, number: 9, approvedSha: headSha };
+    await expect(execute("GITHUB_MERGE_PR", payload, commandId)).rejects.toMatchObject({ code: "GITHUB_UNAVAILABLE" });
+    expect([(await mergeRows())[0].status, await taskStatus()]).toEqual(["UNKNOWN", "APPROVED"]);
+    mergeTimeout = false;
+    return () => execute("GITHUB_MERGE_PR", payload, commandId);
+  }
+
+  it("reconciles an unknown merge that did happen into the same DONE, without merging again", async () => {
+    const repeat = await unknownMerge(); prMerged = true;
+    await expect(repeat()).resolves.toMatchObject({ data: { merged: true, sha: mergeSha } });
+    expect([(await mergeRows())[0].status, await taskStatus(), merges().length]).toEqual(["SUCCESS", "DONE", 1]);
+    expect((await mergeRows())[0].result.promotion).toMatchObject({ status: "PROMOTED_TO_MAIN", source_commit: headSha, promoted_commit: mergeSha });
+  });
+
+  it("reconciles the same merge when only the migration confirmation is written differently", async () => {
+    await approve(); mergeTimeout = true;
+    const commandId = randomUUID(), payload = { taskId, number: 9, approvedSha: headSha };
+    const send = (confirmation: object) => service().execute({ action: "GITHUB_MERGE_PR", projectId, targetId: repositoryId,
+      payload: { ...payload, ...confirmation }, commandId }, { actor, correlationId: "t" });
+    await expect(send({ migrationIds: [], migrationsUndetermined: true })).rejects.toMatchObject({ code: "GITHUB_UNAVAILABLE" });
+    mergeTimeout = false; prMerged = true;
+    await expect(send({})).rejects.toMatchObject({ message: "MIGRATIONS_NOT_CONFIRMED" });
+    await expect(send({ migrationsUndetermined: true, migrationIds: [] })).resolves.toMatchObject({ data: { merged: true } });
+    await expect(send({ number: 10 })).rejects.toMatchObject({ code: "GITHUB_CONFLICT" });
+    expect(merges()).toHaveLength(1);
+  });
+
+  it("does not adopt a merged pull request whose head is not the approved SHA", async () => {
+    const repeat = await unknownMerge(); prMerged = true; prSha = baseSha;
+    await expect(repeat()).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });
+    expect([(await mergeRows())[0].status, await taskStatus()]).toEqual(["UNKNOWN", "APPROVED"]);
+  });
+
+  it.each([["current", ""], ["earlier, without a migration list", "migrationIds"]])(
+    "keeps a recent unmerged operation unknown, and releases it after ten minutes (%s approval)", async (_name, dropped) => {
+    const repeat = await unknownMerge();
+    await expect(repeat()).rejects.toMatchObject({ message: "MERGE_NOT_CONFIRMED" });
+    expect((await mergeRows())[0].status).toBe("UNKNOWN");
+    // created_at is immutable for the ledger trigger, so the owner fixture steps around it.
+    const owner = await pool.connect();
+    try {
+      await owner.query("BEGIN; SET LOCAL session_replication_role = replica");
+      await owner.query("UPDATE github_operations SET created_at=NOW()-INTERVAL '11 minutes' WHERE task_id=$1 AND action='GITHUB_MERGE_PR'", [taskId]);
+      await owner.query("UPDATE approvals SET evidence=evidence-$2::text WHERE task_id=$1", [taskId, dropped]);
+      await owner.query("COMMIT");
+    } finally { owner.release(); }
+    await expect(repeat()).rejects.toMatchObject({ message: "MERGE_NOT_CONFIRMED" });
+    expect([(await mergeRows())[0].status, await taskStatus(), merges().length]).toEqual(["FAILED", "APPROVED", 1]);
+  });
+
+  it("refuses a merge without the migration confirmation and into a branch other than main", async () => {
+    await approve();
+    const payload = { taskId, number: 9, approvedSha: headSha };
+    await expect(service().execute({ action: "GITHUB_MERGE_PR", projectId, targetId: repositoryId, payload, commandId: randomUUID() },
+      { actor, correlationId: "t" })).rejects.toMatchObject({ code: "CONFLICT", message: "MIGRATIONS_NOT_CONFIRMED" });
+    await pool.query("UPDATE repositories SET default_branch='develop' WHERE id=$1", [repositoryId]);
+    try { await expect(execute("GITHUB_MERGE_PR", payload)).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" }); }
+    finally { await pool.query("UPDATE repositories SET default_branch='main' WHERE id=$1", [repositoryId]); }
+    expect([merges().length, await taskStatus()]).toEqual([0, "APPROVED"]);
   });
 
   it("single operator merges without a second account only after canonical approval and trusted checks", async () => {
@@ -543,7 +633,7 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
       .resolves.toMatchObject({ ok: true, data: { merged: true, sha: mergeSha } });
     expect(calls.find(call => call.url.endsWith("/merge"))?.body).toEqual({ sha: headSha, merge_method: "squash" });
     expect(calls.some(call => call.url.includes("CODEOWNERS") || call.url.includes("/collaborators/") || call.url.includes("/users/"))).toBe(false);
-    expect((await pool.query("SELECT status FROM tasks WHERE id=$1", [taskId])).rows[0].status).toBe("APPROVED");
+    expect(await taskStatus()).toBe("DONE");
   });
 
   it("single operator cannot merge a running task without canonical human approval", async () => {

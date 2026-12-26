@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
-  decisionBlockers, readReviewState, readStagingSendState, stagingBlockers,
+  decisionBlockers, readReviewState, readStagingSendState, readTaskChanges, readTaskMigrations, stagingBlockers,
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
 import { REWORKABLE_STATUSES, readReworkReasons } from "@jev/execution-plan";
@@ -46,31 +46,15 @@ export async function readVerificationReport(pool: Pool, taskId: string, commitS
   }
 }
 
-/** Changed files as the controlled writer recorded them; null when nothing did. */
-async function changedFiles(pool: Pool, taskId: string) {
-  // A commit names its predecessor, so reservation order is commit order: the last one wins per path.
-  const rows = (await pool.query(
-    `SELECT action, result->'files' AS files, result->'commit'->>'sha' AS sha FROM github_operations
-      WHERE task_id = $1 AND action IN ('GITHUB_WRITE_FILE','GITHUB_COMMIT_FILES') AND status = 'SUCCESS'
-      ORDER BY created_at, command_id`, [taskId])).rows;
-  if (rows.length === 0) return null;
-  const files = new Map<string, boolean>();
-  for (const row of rows) {
-    for (const file of (row.files ?? []) as Array<{ path: string; deleted?: boolean }>) files.set(file.path, file.deleted === true);
-  }
-  // WRITE_FILE records no path, so a list that had one is partial.
-  return { complete: rows.every((row) => row.action === "GITHUB_COMMIT_FILES"),
-    files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, deleted]) => ({ path, deleted })) };
-}
-
 async function mergeAction(pool: Pool, operations: GitHubOperations | undefined, actor: AuthenticatedUser,
   projectId: string, taskId: string, state: ReviewState) {
   const reasons: string[] = [];
   if (actor.role !== "ADMIN") reasons.push("ADMIN_REQUIRED");
   if (state.status !== "APPROVED") reasons.push("TASK_NOT_APPROVED");
-  const previous = (await pool.query(
-    `SELECT status FROM github_operations WHERE task_id = $1 AND action = 'GITHUB_MERGE_PR' AND status <> 'FAILED'`,
-    [taskId])).rows.map((row) => row.status);
+  const rows = (await pool.query(
+    `SELECT status, command_id, actor_id FROM github_operations
+      WHERE task_id = $1 AND action = 'GITHUB_MERGE_PR' AND status <> 'FAILED' ORDER BY created_at DESC`, [taskId])).rows;
+  const previous = rows.map((row) => row.status);
   if (previous.includes("SUCCESS")) reasons.push("ALREADY_MERGED");
   else if (previous.length) reasons.push("MERGE_OUTCOME_UNKNOWN");
   if (!operations) reasons.push("GITHUB_NOT_CONFIGURED");
@@ -81,7 +65,10 @@ async function mergeAction(pool: Pool, operations: GitHubOperations | undefined,
       repositoryId: state.repository.id, repositoryFullName: state.repository.fullName, taskId, userId: actor.id,
       pullRequestNumber: state.pullRequest.number, commitSha: state.commitSha }));
   }
-  return { allowed: reasons.length === 0, reasons };
+  // The ledger only lets the person who sent the merge repeat that command, which checks GitHub.
+  const mine = rows.find((row) => row.status !== "SUCCESS" && row.actor_id === actor.id);
+  return { allowed: reasons.length === 0, reasons, unconfirmedCommandId:
+    mine && actor.role === "ADMIN" && state.status === "APPROVED" ? mine.command_id as string : null };
 }
 
 /** Progress of the latest deployment job. Only messages the staging job wrote (already redacted) leave. */
@@ -177,6 +164,11 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
              FROM approvals a JOIN users u ON u.id = a.actor_user_id
             WHERE a.task_id = $1 ORDER BY a.created_at DESC, a.id LIMIT 20`, [task.id])).rows;
 
+        const promotion = (await pool.query(
+          `SELECT result->'promotion' AS promotion FROM github_operations
+            WHERE task_id = $1 AND action = 'GITHUB_MERGE_PR' AND status = 'SUCCESS' AND result ? 'promotion'`,
+          [task.id])).rows[0]?.promotion ?? null;
+
         return reply.send({
           task,
           repository: state.repository,
@@ -185,7 +177,9 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           commitSha: state.commitSha,
           stagingRun: stagingRun(send.job),
           pullRequest: state.pullRequest,
-          changes: await changedFiles(pool, task.id),
+          changes: await readTaskChanges(pool, task.id),
+          migrations: await readTaskMigrations(pool, task.id),
+          promotion,
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           agents,
