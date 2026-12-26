@@ -334,6 +334,25 @@ const done = (task: string) => runtime.query("SELECT jev_transition_task($1,'DON
 const promotionOf = (extra: object = {}) => ({ status: "PROMOTED_TO_MAIN", source_commit: head,
   production_pr: "https://github.com/owner/review/pull/9", promoted_commit: promoted, promoted_migration_ids: [], ...extra });
 
+describe("PLT-038 review of work on JEV itself", () => {
+  it("names the maximum risk and what is missing, and says nothing for other repositories", async () => {
+    const f = await inReview();
+    expect((await review(f.task)).json().selfDevelopment).toBeNull();
+    await pool.query("UPDATE repositories SET full_name='novo34/jev-platform' WHERE id=$1", [repository]);
+    try {
+      const body = (await review(f.task)).json();
+      expect(body.selfDevelopment).toEqual({ enabled: false, rollbackProven: false });
+      for (const action of [body.actions.merge, body.actions.sendToStaging, body.actions.nextStep]) {
+        expect(action.allowed).toBe(false);
+        expect(action.reasons).toContain("SELF_DEVELOPMENT_DISABLED");
+      }
+      expect(body.actions.merge.reasons).toContain("ROLLBACK_NOT_PROVEN");
+    } finally {
+      await pool.query("UPDATE repositories SET full_name='owner/review' WHERE id=$1", [repository]);
+    }
+  });
+});
+
 describe("PLT-028/029 visual tasks need their commit on staging", () => {
   /** The same fixture, born from a UI redesign order. */
   async function visual(options: Parameters<typeof inReview>[0] = {}) {

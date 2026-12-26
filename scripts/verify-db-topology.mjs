@@ -338,7 +338,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 109,
+  assert(expected.size === 111,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -668,7 +668,9 @@ async function validateCheckConstraintSurface(pool) {
     "counterfactual_reports:counterfactual_reports_verdict_check",
     "release_events:release_events_stage_check",
     "release_events:release_events_risk_check",
-    "release_events:release_events_details_check"
+    "release_events:release_events_details_check",
+    // PLT-038 migration 0056 (what was asked, before the own-repository policy raised it).
+    "tasks:tasks_requested_risk_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,

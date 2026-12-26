@@ -265,7 +265,8 @@ export function createDeveloperRunHandler(deps: DeveloperJobDeps): JobHandler {
           targets: [deps.target], maxOutputTokens: DEVELOPER_LIMITS.maxOutputTokens, timeoutMs: 300_000, maxRetries: 0
         });
 
-        const policy = { authorizedResources: run.handoff.authorized_resources ?? [], riskClass: run.risk };
+        const policy = { authorizedResources: run.handoff.authorized_resources ?? [], riskClass: run.risk,
+          selfRepository: run.selfRepository };
         let plan: EditPlan;
         try {
           plan = parseEditPlan(response.content, policy);

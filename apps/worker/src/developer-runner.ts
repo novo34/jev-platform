@@ -72,7 +72,7 @@ export async function loadDeveloperRunner(
     // Every attempt has its own workspace deadline; the default job limit would cut a healthy run.
     jobTimeoutMs: (1 + DEVELOPER_LIMITS.maxRetries) * DEFAULT_LIMITS.taskTimeoutMs + 15 * 60_000,
     handlers: {
-      [DEVELOPER_RUN_JOB_TYPE]: scope(createDeveloperRunHandler({ pool, plan: new ExecutionPlanService(pool), ...base }))
+      [DEVELOPER_RUN_JOB_TYPE]: scope(createDeveloperRunHandler({ pool, plan: new ExecutionPlanService(pool, { selfDevelopment: env.JEV_SELF_DEVELOPMENT === "1" }), ...base }))
     },
     onRecovery: () => closeOrphanedDeveloperRuns(pool)
   };

@@ -286,7 +286,8 @@ describe("canonical PostgreSQL persistence", () => {
       "0052_visual_assets.sql",
       "0053_skill_learning.sql",
       "0054_channel_adapters.sql",
-      "0055_replay_evaluation_canary.sql"
+      "0055_replay_evaluation_canary.sql",
+      "0056_self_development_safety.sql"
     ]);
   });
 });

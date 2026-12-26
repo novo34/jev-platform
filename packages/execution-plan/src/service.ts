@@ -67,6 +67,7 @@ export type ExecutionPlanServiceErrorCode =
   | "STALE_BLUEPRINT"
   | "ROLE_NOT_ALLOWED"
   | "RISK_NOT_ALLOWED"
+  | "SELF_DEVELOPMENT_DISABLED"
   | "CREDENTIAL_IN_HANDOFF"
   | "TASK_NOT_RUNNING"
   | "TASK_NOT_REWORKABLE"
@@ -102,6 +103,8 @@ export interface ExecutionPlanServiceOptions {
   harnessAdapters?: readonly HarnessAdapter[];
   contextBudgets?: Readonly<Record<string, number>>;
   ambiguityThreshold?: number;
+  /** PLT-038: agents may work on JEV's own repositories (`JEV_SELF_DEVELOPMENT=1`). Off by default. */
+  selfDevelopment?: boolean;
 }
 
 /** Everything a developer run needs, read from server records. */
@@ -131,7 +134,9 @@ export interface RunnableHandoff {
   repoFullName: string;
   branch: string;
   title: string;
-  risk: "R0" | "R1";
+  /** Above R1 only for JEV's own repositories with self development on (PLT-038). */
+  risk: RiskLevel;
+  selfRepository: boolean;
   maxActions: number | null;
   maxRetries: number | null;
   handoff: ExecutionStepHandoffDocument;
@@ -229,8 +234,11 @@ export class ExecutionPlanService {
   private readonly budgets: Readonly<Record<string, number>>;
   private readonly ambiguityThreshold: number;
 
+  private readonly selfDevelopment: boolean;
+
   constructor(private readonly pool: Pool, options: ExecutionPlanServiceOptions = {}) {
     this.intents = new IntentAcceptanceService(pool);
+    this.selfDevelopment = options.selfDevelopment === true;
     this.sources = [...productContextSources(pool, this.intents), ...(options.contextSources ?? [])];
     this.adapters = new Map((options.harnessAdapters ?? []).map((adapter) =>
       [validateHarnessContract(adapter.contract).harness, adapter]));
@@ -673,8 +681,9 @@ export class ExecutionPlanService {
   async loadRunnableHandoff(handoffId: string, statuses: readonly string[] = ["RUNNING"]): Promise<RunnableHandoff> {
     const row = !UUID_PATTERN.test(handoffId) ? undefined : (await this.pool.query(
       `SELECT h.document, h.blueprint_revision, t.id AS task_id, t.project_id, t.order_id, t.status, t.title,
-              t.risk, t.branch_name, t.max_actions, t.max_retries, t.repository_id, p.organization_id,
-              p.status AS project_status, o.work_type, r.full_name, c.document AS pack, c.rounds,
+              t.risk, t.requested_risk, t.branch_name, t.max_actions, t.max_retries, t.repository_id, p.organization_id,
+              p.status AS project_status, o.work_type, r.full_name, jev_is_self_repository(r.full_name) AS self_repository,
+              c.document AS pack, c.rounds,
               k.agent_role, k.status AS composition_status, k.document AS composition, k.created_by
          FROM execution_step_handoffs h
          JOIN tasks t ON t.id = h.task_id
@@ -691,6 +700,7 @@ export class ExecutionPlanService {
     if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
     if (!statuses.includes(row.status) || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
     if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
+    if (row.self_repository && !this.selfDevelopment) throw new ExecutionPlanServiceError("SELF_DEVELOPMENT_DISABLED");
     const task: TaskScope = {
       taskId: row.task_id, projectId: row.project_id, organizationId: row.organization_id,
       orderId: row.order_id, workType: row.work_type ?? "GENERAL", risk: row.risk
@@ -724,7 +734,8 @@ export class ExecutionPlanService {
       ? await this.intents.getLatestIntentBriefForOrder(task.organizationId, task.orderId)
       : null;
     const risk = await this.effectiveRisk(task, latest, brief?.document.risk_signals ?? []);
-    if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
+    const gated = row.self_repository ? await this.requestedRisk(task, row.requested_risk, latest) : risk;
+    if (gated !== "R0" && gated !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
 
     // This text goes to the model provider and into the pull request; context sources and output are screened apart.
     const step = row.document as ExecutionStepHandoffDocument;
@@ -736,7 +747,7 @@ export class ExecutionPlanService {
     return {
       organizationId: task.organizationId, projectId: task.projectId, taskId: task.taskId, orderId: task.orderId,
       repositoryId: row.repository_id, repoFullName: row.full_name, branch: row.branch_name ?? `feat/jev-${task.taskId}`,
-      title: row.title, risk, maxActions: row.max_actions, maxRetries: row.max_retries,
+      title: row.title, risk, selfRepository: row.self_repository, maxActions: row.max_actions, maxRetries: row.max_retries,
       handoff: row.document, contextPack: renderContext(row.pack, row.rounds?.at(-1)?.items ?? []),
       createdBy: row.created_by
     };
@@ -753,11 +764,32 @@ export class ExecutionPlanService {
     ]);
   }
 
+  /**
+   * PLT-038: on JEV's own repositories R4 is the repository's policy, so the R0/R1 limit judges the request:
+   * what was asked, the signals of every brief of the order and plan revisions. The compiled workflow is
+   * left out (it is always R4 there), hence every brief: an earlier signal still counts.
+   */
+  private async requestedRisk(
+    task: TaskScope, requested: RiskLevel | null, blueprint: ExecutionBlueprintDocument
+  ): Promise<RiskLevel> {
+    const briefs = (await this.pool.query(
+      "SELECT document -> 'risk_signals' AS signals FROM intent_briefs WHERE order_id = $1 AND organization_id = $2",
+      [task.orderId, task.organizationId]
+    )).rows as Array<{ signals: string[] | null }>;
+    return maxRisk([
+      requested ?? "R4",
+      ...briefs.flatMap((brief) => brief.signals ?? []).flatMap((signal) =>
+        Object.hasOwn(RISK_SIGNAL_MINIMUMS, signal) ? [RISK_SIGNAL_MINIMUMS[signal]!] : []),
+      ...(blueprint.revision > 1 ? [RISK_SIGNAL_MINIMUMS.plan_mutation!] : [])
+    ]);
+  }
+
   /** PLT-015: everything a verification judges against, from the records in force. */
   async loadVerifiableTask(projectId: string, taskId: string, statuses: readonly string[] = ["VERIFYING"]): Promise<VerifiableTask> {
     const row = !UUID_PATTERN.test(taskId) || !UUID_PATTERN.test(projectId) ? undefined : (await this.pool.query(
-      `SELECT t.id, t.project_id, t.order_id, t.status, t.title, t.risk, t.branch_name, t.repository_id,
-              p.organization_id, p.status AS project_status, o.work_type, r.full_name, r.default_branch
+      `SELECT t.id, t.project_id, t.order_id, t.status, t.title, t.risk, t.requested_risk, t.branch_name, t.repository_id,
+              p.organization_id, p.status AS project_status, o.work_type, r.full_name, r.default_branch,
+              jev_is_self_repository(r.full_name) AS self_repository
          FROM tasks t JOIN projects p ON p.id = t.project_id
          LEFT JOIN orders o ON o.id = t.order_id
          LEFT JOIN repositories r ON r.id = t.repository_id AND r.project_id = p.id
@@ -767,6 +799,7 @@ export class ExecutionPlanService {
     if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
     if (!statuses.includes(row.status) || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_VERIFYING");
     if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
+    if (row.self_repository && !this.selfDevelopment) throw new ExecutionPlanServiceError("SELF_DEVELOPMENT_DISABLED");
     const task: TaskScope = {
       taskId: row.id, projectId: row.project_id, organizationId: row.organization_id,
       orderId: row.order_id, workType: row.work_type ?? "GENERAL", risk: row.risk
@@ -782,7 +815,8 @@ export class ExecutionPlanService {
     if (!brief || !contract) throw new ExecutionPlanServiceError("INTENT_REQUIRED", "no clear intent with an acceptance contract");
 
     const risk = await this.effectiveRisk(task, blueprint, brief.document.risk_signals);
-    if (risk !== "R0" && risk !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
+    const gated = row.self_repository ? await this.requestedRisk(task, row.requested_risk, blueprint) : risk;
+    if (gated !== "R0" && gated !== "R1") throw new ExecutionPlanServiceError("RISK_NOT_ALLOWED");
 
     // The verifier reads and runs tests; a role that could write or publish is not independent.
     const role = (await this.pool.query(
