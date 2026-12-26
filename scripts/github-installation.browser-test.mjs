@@ -949,7 +949,7 @@ test("browser manages two projects apart, drops late answers and keeps working w
       project: { name: names[url.pathname.split("/")[3]], status: "ACTIVE" }, orders: [], tasks: [],
       verifications: { signedTasks: 0, runs: [] }, deployments: [] } });
     const id = url.pathname.split("/")[3] ?? url.searchParams.get("projectId");
-    if (url.pathname.endsWith("/work-orders")) {
+    if (url.pathname.endsWith("/intake")) {
       orders.push([id, route.request().postDataJSON()]);
       return route.fulfill({ status: 409, json: { error: "BUDGET_POLICY_REQUIRED", message: "no budget" } });
     }
@@ -1001,7 +1001,7 @@ test("browser manages two projects apart, drops late answers and keeps working w
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Crear orden" }).click();
     await page.getByRole("alert").filter({ hasText: "no tiene presupuesto" }).waitFor();
-    assert.deepEqual(orders, [[espacore, { objective: "Nueva orden" }]]);
+    assert.deepEqual(orders, [[espacore, { text: "Nueva orden" }]]);
     assert.equal(await narrow(), true);
 
     await page.getByRole("link", { name: "Abrir Calidad de este proyecto" }).click();
@@ -1014,6 +1014,85 @@ test("browser manages two projects apart, drops late answers and keeps working w
     mode = "gone";
     await page.goto(`${origin}/#proyecto/${nuvurent}`);
     await page.getByRole("alert").filter({ hasText: "No se encontró el proyecto." }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser creates an order with files and links by role and offers the download of an attachment, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", orderId = "22222222-2222-4222-8222-222222222222";
+  const imageId = "33333333-3333-4333-8333-333333333333";
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
+  const long = "captura-con-un-nombre-muy-largo-sin-espacios-para-una-pantalla-de-móvil.png";
+  const posts = [], errors = [];
+  let refuse = true;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => dialog.accept());
+  const none = { total: 0, offset: 0, byStatus: [], items: [] };
+  await context.route(origin + "/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname.endsWith("/overview")) return route.fulfill({ json: {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { id: projectId, name: "Espacore", status: "ACTIVE" },
+      canCreateOrder: true, canSetBudget: false, budget: null, tasks: none, github: null, agents: null,
+      orders: { total: 1, offset: 0, byStatus: [{ status: "PLANNED", count: 1 }], items: [{ id: orderId, objective: "Con adjuntos",
+        status: "PLANNED", priority: "NORMAL", attachments: 2, updatedAt: "2026-01-02T03:04:05.000Z" }] } } });
+    if (pathname.endsWith("/requirement-trace")) return route.fulfill({ json: { requirements: [], nodes: [], nextCursor: null,
+      counts: { total: 0, VERIFIED: 0, UNVERIFIED: 0, MISSING: 0, FAILED: 0 } } });
+    if (pathname === "/api/audit") return route.fulfill({ json: { events: [], nextCursor: null } });
+    if (pathname.endsWith("/intake")) {
+      posts.push(route.request().postDataJSON());
+      return refuse ? route.fulfill({ status: 400, json: { error: "INVALID_INTAKE", failures: ["style_reference_required"] } })
+        : route.fulfill({ status: 201, json: {} });
+    }
+    if (pathname.endsWith("/attachments")) return route.fulfill({ json: { intakeType: "UI_REFERENCE_REDESIGN",
+      targetArea: "home.hero", attachments: [
+        { id: imageId, kind: "SCREENSHOT", role: "CURRENT_BASE", source: "upload://x", filename: long, mimeType: "image/png", sizeBytes: png.length },
+        { id: "l", kind: "LINK", role: "STYLE_REFERENCE", source: "https://example.test/ref", filename: null, mimeType: null, sizeBytes: 0 }
+      ] } });
+    if (pathname.endsWith("/content")) return route.fulfill({ body: png, headers: { "Content-Type": "image/png",
+      "Content-Disposition": 'attachment; filename="c.png"' } });
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(`${origin}/#proyecto/${projectId}`);
+    await page.getByText("Crear orden").first().click();
+    await page.getByLabel("Objetivo").fill("Como la referencia");
+    await page.getByLabel("Tipo de pedido").selectOption("UI_REFERENCE_REDESIGN");
+    await page.getByLabel("Sección o componente a cambiar").fill("home.hero");
+    await page.getByLabel(/Añadir archivos/).setInputFiles({ name: long, mimeType: "image/png", buffer: png });
+    await page.getByRole("button", { name: "Añadir enlace" }).press("Enter");
+    await page.getByLabel("Dirección https").fill("https://example.test/ref");
+    const create = page.getByRole("button", { name: "Crear orden" });
+    await create.click();
+    assert.equal(posts.length, 0, "every attachment needs a role chosen by the person");
+    const roles = page.getByLabel("Para qué sirve");
+    await roles.nth(0).selectOption("CURRENT_BASE");
+    await roles.nth(1).selectOption("STYLE_REFERENCE");
+    await page.getByLabel("Tipo de imagen").selectOption("SCREENSHOT");
+    assert.equal(await narrow(), true);
+    await create.click();
+    await page.getByRole("alert").filter({ hasText: "referencia de estilo" }).waitFor();
+    assert.deepEqual(posts[0], { text: "Como la referencia", intakeType: "UI_REFERENCE_REDESIGN", targetArea: "home.hero",
+      attachments: [
+        { kind: "SCREENSHOT", role: "CURRENT_BASE", filename: long, contentBase64: png.toString("base64") },
+        { kind: "LINK", role: "STYLE_REFERENCE", url: "https://example.test/ref" }
+      ] });
+    refuse = false;
+    await create.click();
+    await page.getByRole("status").filter({ hasText: "Orden creada." }).waitFor();
+    assert.equal(await roles.count(), 0);
+
+    await page.getByText("Adjuntos (2)").press("Enter");
+    await page.getByRole("img", { name: `Vista previa de ${long}` }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "https://example.test/ref" }).getAttribute("rel"), "noreferrer noopener");
+    // The server's Content-Disposition is tested by the API suite; a routed response cannot drive a real download.
+    const link = page.getByRole("link", { name: `Descargar ${long}` });
+    assert.equal(await link.getAttribute("href"), `/api/projects/${projectId}/attachments/${imageId}/content`);
+    assert.equal(await link.getAttribute("download"), long);
+    assert.equal(await narrow(), true);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

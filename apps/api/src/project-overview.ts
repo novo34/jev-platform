@@ -75,7 +75,8 @@ export function registerProjectOverviewRoutes(app: FastifyInstance, pool: Pool):
         section("orders", paged(
           `SELECT o.status, count(*)::int AS count FROM orders o
             WHERE o.project_id = $1 AND ${REAL_ORDER} GROUP BY 1 ORDER BY 1`,
-          `SELECT o.id, o.objective, o.status, o.priority, o.updated_at AS "updatedAt" FROM orders o
+          `SELECT o.id, o.objective, o.status, o.priority, o.updated_at AS "updatedAt",
+                  (SELECT count(*)::int FROM intake_attachments a WHERE a.order_id = o.id) AS attachments FROM orders o
             WHERE o.project_id = $1 AND ${REAL_ORDER} ORDER BY o.updated_at DESC, o.id`, ordersOffset)),
         section("tasks", paged(
           `SELECT t.status, count(*)::int AS count FROM ${TASKS} WHERE ${OF_PROJECT} GROUP BY 1 ORDER BY 1`,

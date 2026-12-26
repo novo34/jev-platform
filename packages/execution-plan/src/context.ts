@@ -20,11 +20,16 @@ export function estimateTokens(text: string): number {
 
 /**
  * Project decision, adjustable (REQ-CTX-009): conservative token budgets for the
- * work types the product creates today (GENERAL default, SYSTEM_INTAKE).
+ * work types the product creates today: GENERAL (default), SYSTEM_INTAKE and the visual
+ * orders of PLT-025, whose images are not part of this text budget.
  */
 export const DEFAULT_CONTEXT_BUDGETS: Readonly<Record<string, number>> = Object.freeze({
   GENERAL: 12000,
-  SYSTEM_INTAKE: 4000
+  SYSTEM_INTAKE: 4000,
+  IMAGE_REPLACEMENT: 12000,
+  IMAGE_GENERATION: 12000,
+  IMAGE_EDIT: 12000,
+  UI_REFERENCE_REDESIGN: 12000
 });
 
 export function contextBudgetFor(

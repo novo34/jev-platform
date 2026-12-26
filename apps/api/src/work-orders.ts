@@ -63,7 +63,7 @@ const BUDGET_MESSAGES: Partial<Record<ModelGatewayError["code"], string>> = {
     "The project has recorded costs in a currency other than CHF, so its budget cannot be checked."
 };
 
-function resolveGenerator(pool: Pool, options: WorkOrderRoutesOptions): IntentBriefGenerator {
+export function resolveGenerator(pool: Pool, options: WorkOrderRoutesOptions): IntentBriefGenerator {
   return new IntentBriefGenerator(resolveIntentGateway(pool, options));
 }
 

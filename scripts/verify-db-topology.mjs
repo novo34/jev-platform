@@ -106,6 +106,7 @@ async function validateRunnerBoundary(pool) {
       OR has_table_privilege('jev_runner','public.provider_credentials','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.provider_credential_secrets','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.command_proposals','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.intake_attachments','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -323,7 +324,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 62,
+  assert(expected.size === 64,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -357,7 +358,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -502,6 +503,10 @@ async function validateCheckConstraintSurface(pool) {
   const expected = new Set([
     ...githubChecks.keys(),
     ...passwordRecoveryChecks.keys(),
+    // PLT-025 migration 0050 (intake attachments).
+    "intake_attachments:intake_attachments_kind_check",
+    "intake_attachments:intake_attachments_role_check",
+    "intake_attachments:intake_attachments_content_check",
     "repositories:repositories_role_check",
     "environments:environments_kind_check",
     "tasks:tasks_risk_check",
@@ -694,6 +699,12 @@ async function validateAuditPrivileges(pool) {
                     AND NOT a.attisdropped AND a.attname <> 'consumed_at'
                     AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'UPDATE')) AS can_rewrite`)).rows[0];
   assert(proposals.can_use && !proposals.can_rewrite, "command_proposals privileges drifted");
+  // PLT-025: attachments are added and read, never rewritten.
+  const attachments = (await pool.query(`
+    SELECT pg_catalog.has_table_privilege('public.intake_attachments', 'INSERT') AS can_append,
+           pg_catalog.has_table_privilege('public.intake_attachments', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+             OR pg_catalog.has_any_column_privilege('public.intake_attachments', 'UPDATE') AS can_rewrite`)).rows[0];
+  assert(attachments.can_append && !attachments.can_rewrite, "intake_attachments privileges drifted from append-only");
 }
 
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */

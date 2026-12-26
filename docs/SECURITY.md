@@ -15,6 +15,11 @@ App, clave de firma del verificador y las ramas de los repositorios.
 | Repositorio o modelo hostil | contenedor de trabajo | sin credenciales, sin red salvo `npm ci`, comandos fijos |
 | Runner comprometido | base de datos y GitHub | rol `jev_runner`, sin clave de la App; alcanza cualquier job de runner (SEC-008, SEC-009). [Detalle](MODEL_GATEWAY.md#runner-boundary-plt-033) |
 
+Adjuntos (PLT-025): contenido hostil por defecto. Tipo por firma de bytes, nombre saneado, descarga como
+adjunto con `nosniff` y CSP `sandbox`, y nada de ellos llega al modelo. El filtro de credenciales solo ve texto
+plano, nombres y enlaces: no revisa imágenes ni PDF, y no hay antivirus.
+[Detalle](CONTROL_PLANE.md#multimodal-intake-plt-025).
+
 ## Cobertura automática
 
 `apps/api/src/security.test.ts`, bajo el rol restringido, recorre las rutas que la API registra y

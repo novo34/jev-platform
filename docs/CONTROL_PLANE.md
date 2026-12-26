@@ -82,6 +82,28 @@ runs the stored proposal. CLIENT is refused; 30 requests per user and minute.
   as command id and the correlation of each request. Text with a credential shape is refused unstored.
 - Deploy: apply migration `0049` and `provision-runtime-role.sql` before the code.
 
+## Multimodal Intake (PLT-025)
+
+`POST /projects/:projectId/intake` turns text, images, screenshots, files and links into a work order. It needs
+`project:write`; 10 requests per user and minute. `submitIntake` (`apps/api/src/intake.ts`) is the one entry point,
+for the panel today and the channel adapters later; it authorizes and validates by itself.
+
+- Types, attachment kinds, roles and visual rules are those of Foundation (`intake/`, `orders/visual_policy.py`).
+  `work_type` holds the type, `orders.attachments` the id, kind and role of each attachment, and
+  `orders.constraints` the target area and repository. A visual order is answered with `manualStagingReview: true`;
+  PLT-025 does not enforce it anywhere else.
+- The order goes through the usual intent flow (paid call, project budget). The model gets the text, target and role
+  names: never file names, links or bytes. Unlike Foundation, a message without text is refused.
+- Limits: 5 MB per file, 6 attachments and 12 MB per message, 200 MB per project, 1 GB per organization. Only this
+  route accepts a large body (Fastify `bodyLimit` and its own nginx location).
+- Types by byte signature: PNG, JPEG, GIF, WebP, PDF and UTF-8 text without markup. Links: https only, no
+  credentials or private literal hosts. They are stored, never fetched or resolved, so a public name that points to a
+  private address is not detected: whoever fetches one later must check what it resolves to and every redirect.
+- Reads: `GET /projects/:projectId/orders/:orderId/attachments` and
+  `GET /projects/:projectId/attachments/:attachmentId/content` (always a download). CLIENT and whoever cannot read
+  the project get 404.
+- Deploy: apply migration `0050` and the runtime provisioning before the code.
+
 ## Audit invariant
 
 A denied command produces a BLOCKED audit event. A failed authorized command produces FAILED. A successful command produces SUCCESS.
