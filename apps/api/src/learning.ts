@@ -6,11 +6,12 @@ import { requireAuthenticatedUser } from "./auth.js";
 
 // PLT-045. Health is derived from task_runs and cost_events; only what they cannot say is stored
 // (migration 0053). Candidates are proposals: no route here writes anything but those three tables and
-// the audit. Their text is untrusted and reaches no prompt. The rules live in the database.
+// the audit. Their text is untrusted; only an approved replay (evaluation.ts) sends it to a model.
+// The rules live in the database.
 
 const PAGE = 100;
 
-class LearningError extends Error {
+export class LearningError extends Error {
   constructor(readonly status: number, readonly code: string) {
     super(code);
   }
@@ -55,19 +56,30 @@ const OBSERVED = `
          (array_agg('skill_observation:' || id ORDER BY created_at DESC))[1:20] AS evidence
     FROM skill_observations WHERE project_id = $1 GROUP BY skill_id`;
 
+/** Latest replay report of the proposals that name the skill in affected_contracts (PLT-046). */
+const BENCHMARKS = `
+  SELECT DISTINCT ON (a.skill) a.skill AS skill_id, r.verdict, r.evaluation_id,
+         EXISTS (SELECT 1 FROM release_events x WHERE x.candidate_id = i.candidate_id AND x.stage IN ('REJECTED', 'ROLLED_BACK')) AS dropped
+    FROM improvement_candidates i JOIN counterfactual_reports r ON r.candidate_id = i.candidate_id
+    CROSS JOIN LATERAL jsonb_array_elements_text(i.affected_contracts) a(skill)
+   WHERE i.project_id = $1 ORDER BY a.skill, r.created_at DESC`;
+
 /** Foundation skill-health-report, with null instead of an invented zero where nothing was measured. */
 async function skillHealth(db: Pool, projectId: string) {
-  const [roles, runs, observed] = await Promise.all([
+  const [roles, runs, observed, benchmarks] = await Promise.all([
     db.query("SELECT id FROM agent_roles ORDER BY id"),
     db.query(ROLE_HEALTH, [projectId]),
-    db.query(OBSERVED, [projectId])
+    db.query(OBSERVED, [projectId]),
+    db.query(BENCHMARKS, [projectId])
   ]);
   const derived = new Map(runs.rows.map((row) => [row.skill_id as string, row]));
   const seen = new Map(observed.rows.map((row) => [row.skill_id as string, row]));
+  const tested = new Map(benchmarks.rows.map((row) => [row.skill_id as string, row]));
   const isRole = new Set(roles.rows.map((row) => row.id as string));
   return [...new Set([...isRole, ...[...seen.keys()].sort()])].map((skill_id) => {
     const run = derived.get(skill_id);
     const note = seen.get(skill_id);
+    const bench = tested.get(skill_id);
     const role = isRole.has(skill_id);
     // For a skill that is not a role, the observations are the only source of its activations.
     const manual = !role && note?.activations ? note : undefined;
@@ -85,11 +97,11 @@ async function skillHealth(db: Pool, projectId: string) {
       average_latency_ms: run?.average_latency_ms ?? manual?.average_latency_ms ?? null,
       overlap_score: note?.overlap_score ?? null,
       freshness: latest ? (latest as Date).toISOString() : null,
-      // No benchmark exists yet (PLT-046), so no recommendation other than DEFER is supported.
-      benchmark_status: "NOT_RUN",
-      recommendation: "DEFER",
+      // Only a passed replay of a live proposal supports IMPROVE; nothing measured supports the rest.
+      benchmark_status: bench?.verdict ?? "NOT_RUN",
+      recommendation: bench?.verdict === "PASS" && !bench.dropped ? "IMPROVE" : "DEFER",
       merge_target: null,
-      evidence: [...(run?.evidence ?? []), ...(note?.evidence ?? [])]
+      evidence: [...(run?.evidence ?? []), ...(note?.evidence ?? []), ...(bench ? [`counterfactual_report:${bench.evaluation_id}`] : [])]
     };
   });
 }
@@ -99,14 +111,14 @@ const LEARNING = `candidate_id, version, kind, scope, statement, confidence::flo
 const IMPROVEMENT = `candidate_id, problem, evidence, improvement_type, proposed_change, expected_benefit, risk,
   affected_contracts, rollback_concept, evaluation_plan, status, created_at AS "createdAt"`;
 
-/** One write and its audit, or neither. */
-async function write<T>(pool: Pool, actor: AuthenticatedUser, projectId: string, action: string, targetType: string,
+/** One write and its audit, or neither. Without an action the database audits it itself. */
+export async function write<T>(pool: Pool, actor: AuthenticatedUser, projectId: string, action: string | null, targetType: string,
   run: (db: PoolClient) => Promise<{ id: string; body: T; evidence?: object }>): Promise<T> {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
     const { id, body, evidence } = await run(db);
-    await db.query(
+    if (action) await db.query(
       `INSERT INTO audit_events (organization_id, project_id, actor_type, actor_id, action, target_type, target_id, result, evidence)
        VALUES ($1, $2, 'USER', $3, $4, $5, $6, 'SUCCESS', $7::jsonb)`,
       [actor.organizationId, projectId, actor.id, action, targetType, id, JSON.stringify(evidence ?? {})]);
@@ -123,7 +135,7 @@ async function write<T>(pool: Pool, actor: AuthenticatedUser, projectId: string,
   }
 }
 
-function assertSafe(body: unknown): void {
+export function assertSafe(body: unknown): void {
   if (typeof body === "string") {
     if (!body.trim() || body.includes("\u0000")) throw new LearningError(400, "INVALID_INPUT");
     if (SECRET_PATTERN.test(body)) throw new LearningError(400, "CREDENTIAL_REJECTED");
@@ -132,27 +144,28 @@ function assertSafe(body: unknown): void {
   }
 }
 
-const uuid = { type: "string", format: "uuid" } as const;
-const object = (required: string[], properties: Record<string, object>) =>
+export const uuid = { type: "string", format: "uuid" } as const;
+export const object = (required: string[], properties: Record<string, object>) =>
   ({ type: "object", additionalProperties: false, required, properties }) as const;
-const text = (maxLength: number) => ({ type: "string", minLength: 1, maxLength }) as const;
-const list = (minItems: number, maxLength: number) =>
+export const text = (maxLength: number) => ({ type: "string", minLength: 1, maxLength }) as const;
+export const list = (minItems: number, maxLength: number) =>
   ({ type: "array", minItems, maxItems: 50, uniqueItems: true, items: text(maxLength) }) as const;
 const skill = { type: "string", maxLength: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$" } as const;
 const rate = { type: "number", minimum: 0, maximum: 1 } as const;
 
 interface Request {
-  Params: { projectId: string; candidateId: string };
+  Params: { projectId: string; candidateId: string; improvementId: string; evaluationId: string };
   Body: Record<string, any>;
 }
 type Run = (actor: AuthenticatedUser, request: FastifyRequest<Request>) => Promise<object>;
 
-export function registerLearningRoutes(app: FastifyInstance, pool: Pool): void {
-  function route(method: "GET" | "POST", url: string, body: object | undefined, run: Run): void {
+/** Session, project visibility, project:write and secret screening for every project route. */
+export function projectRoutes(app: FastifyInstance, pool: Pool) {
+  return function route(method: "GET" | "POST", url: string, body: object | undefined, run: Run): void {
     app.route<Request>({
       method, url: `/projects/:projectId${url}`,
       schema: {
-        params: { type: "object", required: ["projectId"], properties: { projectId: uuid, candidateId: uuid } },
+        params: { type: "object", required: ["projectId"], properties: { projectId: uuid, candidateId: uuid, improvementId: uuid, evaluationId: uuid } },
         ...(body ? { body } : {})
       },
       handler: async (request, reply) => {
@@ -180,7 +193,11 @@ export function registerLearningRoutes(app: FastifyInstance, pool: Pool): void {
         }
       }
     });
-  }
+  };
+}
+
+export function registerLearningRoutes(app: FastifyInstance, pool: Pool): void {
+  const route = projectRoutes(app, pool);
 
   route("GET", "/skill-health", undefined, async (_actor, { params }) => ({ skills: await skillHealth(pool, params.projectId) }));
 

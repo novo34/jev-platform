@@ -23,6 +23,7 @@ import { registerProjectOverviewRoutes } from "./project-overview.js";
 import { registerRequirementGraphRoutes } from "./requirement-graph.js";
 import { registerReviewRoutes } from "./review.js";
 import { registerLearningRoutes } from "./learning.js";
+import { registerEvaluationRoutes } from "./evaluation.js";
 import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import { registerRunCredentialRoutes } from "./run-credentials.js";
 import { DeveloperRunService, ExecutionPlanService, type ExecutionPlanServiceOptions } from "@jev/execution-plan";
@@ -147,6 +148,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerRequirementGraphRoutes(app, options.pool);
     registerArtifactRoutes(app, options.pool);
     registerLearningRoutes(app, options.pool);
+    registerEvaluationRoutes(app, options.pool);
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });

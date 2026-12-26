@@ -35,6 +35,11 @@ Revisión de artefactos (PLT-043): el contenido es un dato hostil. La API lo dev
 pinta como texto (sin Markdown ni HTML). Se limita el tamaño, se rechaza lo que parece una credencial al escribir y las
 tablas son de solo añadir para `jev_runtime`; `jev_runner` no recibe nada.
 
+Evaluación y canario (PLT-046/047): escenarios, instrucciones y respuestas son datos hostiles. La repetición no
+tiene herramientas ni repositorio; su único efecto es el texto guardado, que la base juzga con comprobaciones del
+corpus. El panel los pinta como texto. Las respuestas no se exponen por la API y no se filtran en busca de
+credenciales. [Detalle](CONTROL_PLANE.md#replay-evaluation-and-supervised-canary-plt-046-plt-047).
+
 ## Hallazgos y bloqueo
 
 El registro es [security/findings.json](security/findings.json). `scripts/check-security-findings.mjs`,

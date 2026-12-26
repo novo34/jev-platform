@@ -173,6 +173,15 @@ BEGIN
   END IF;
 END;
 $jev_channel_revoke$;
+-- PLT-046/047 (migration 0055): corpora, evaluations and release events are append-only.
+DO $jev_evaluation_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.release_events') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.replay_corpora, public.evaluation_runs, public.evaluation_spend_approvals, public.evaluation_results, public.counterfactual_reports, public.release_events
+      FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_evaluation_revoke$;
 -- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
 REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
@@ -371,6 +380,14 @@ BEGIN
   END IF;
 END;
 $jev_channel_grant$;
+DO $jev_evaluation_grant$
+BEGIN
+  IF pg_catalog.to_regclass('public.release_events') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.replay_corpora, public.evaluation_runs, public.evaluation_spend_approvals, public.evaluation_results, public.counterfactual_reports, public.release_events
+      TO jev_runtime;
+  END IF;
+END;
+$jev_evaluation_grant$;
 -- GitHub installation state contains only expiring hashes, scope and identifiers.
 GRANT INSERT, UPDATE, DELETE ON TABLE github_installation_requests TO jev_runtime;
 GRANT INSERT, UPDATE ON TABLE github_installations, github_repository_installations TO jev_runtime;

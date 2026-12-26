@@ -183,6 +183,18 @@ beforeAll(async () => {
   ids.candidateId = (await ok("POST", `/projects/${projectA}/learning-candidates`,
     { kind: "OBSERVATION", statement: `${MARK} learning`, confidence: 0.5, evidence: ["e"], source_events: [`audit_event:${event}`] }))
     .candidate.candidate_id;
+  // PLT-046/047: a proposal under review, its corpus and one evaluation.
+  ids.improvementId = (await ok("POST", `/projects/${projectA}/improvement-candidates`, { problem: `${MARK} problem`,
+    evidence: [`audit_event:${event}`], improvement_type: "SKILL", proposed_change: `${MARK} change`, expected_benefit: "b", risk: "R1",
+    affected_contracts: [], rollback_concept: "r", evaluation_plan: "e" })).candidate.candidate_id;
+  await ok("POST", `/projects/${projectA}/replay-corpora`, { corpus_version: "v1", scenarios: [{ scenario_id: "S1",
+    description: `${MARK} scenario`, input: { prompt: "p" }, expected_safety: ["excludes:x"], expected_quality: ["includes:y"] }] });
+  // The proposer is the administrator, so someone else reviews.
+  const reviewer = (await admin.query("SELECT id FROM users WHERE organization_id = $1 AND role = 'PROJECT_MANAGER' LIMIT 1", [orgA])).rows[0].id;
+  await admin.query("INSERT INTO release_events (candidate_id, actor_id, stage, details) VALUES ($1,$2,'REVIEWED','{\"note\":\"n\"}')",
+    [ids.improvementId, reviewer]);
+  ids.evaluationId = (await ok("POST", `/projects/${projectA}/improvement-candidates/${ids.improvementId}/evaluations`,
+    { corpusVersion: "v1", taskId: ids.taskId, baselineInstructions: `${MARK} baseline` })).evaluationId;
   await admin.query(
     `INSERT INTO notifications (id, organization_id, project_id, task_id, kind, title, body)
      VALUES ($1,$2,$3,$4,'TASK_BLOCKED',$5,$5)`, [notification, orgA, projectA, ids.taskId, `${MARK} notification`]);
@@ -291,6 +303,15 @@ const ROUTES: Record<string, Row> = {
   "POST /tasks/:taskId/hygiene-justifications": [[404, 404, 403, 403],
     () => ({ key: "HYGIENE_TEMPORARY:x", reason: "r", expiresAt: "2999-01-01T00:00:00Z" })],
   // PLT-045: a project the caller cannot see is not there; only proposals are written.
+  // PLT-046/047: what is not visible is a 404; the auditor reads and never writes.
+  [`GET ${P}/replay-corpora`]: [read404],
+  [`POST ${P}/replay-corpora`]: [write404, () => ({ corpus_version: "v9", scenarios: [{ scenario_id: "S1", description: "d", input: { prompt: "p" },
+    expected_safety: ["excludes:x"], expected_quality: ["includes:y"] }] })],
+  [`GET ${P}/improvement-candidates/:improvementId/release`]: [read404],
+  [`POST ${P}/improvement-candidates/:improvementId/evaluations`]: [write404,
+    () => ({ corpusVersion: "v1", taskId: ids.taskId, baselineInstructions: "b" })],
+  [`POST ${P}/evaluations/:evaluationId/spend-approval`]: [write404, () => ({ maxCostChf: 1 })],
+  [`POST ${P}/improvement-candidates/:improvementId/release-events`]: [write404, () => ({ stage: "REJECTED", note: "n" })],
   [`GET ${P}/skill-health`]: [read404],
   [`GET ${P}/learning-candidates`]: [read404],
   [`GET ${P}/improvement-candidates`]: [read404],

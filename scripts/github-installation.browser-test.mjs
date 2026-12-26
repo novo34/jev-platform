@@ -1213,11 +1213,28 @@ test("browser shows skill health without inventing zeros and candidates with con
       expected_benefit: "Menos fallos", risk: "R1", affected_contracts: [], rollback_concept: "Revertir", evaluation_plan: "Comparar"
     }] }
   };
+  const arm = { measured: 1, quality: 0.5, safety_passed: 1, cost_chf: 0.001, latency_ms: 10, corrections: 1, completed: 1 };
+  const release = {
+    declaredRisk: "R1", stage: "REVIEWED", latestReportId: "e1", events: [{ seq: 1, stage: "REVIEWED", automatic: false,
+      details: { note: "leída" }, createdAt: "2026-01-02T03:04:05.000Z" }],
+    evaluations: [{ id: "e1", phase: "BENCHMARK", corpusVersion: "v1", baselineInstructions: "<img src=x>", candidateInstructions: "nuevas",
+      maxCostChf: 1, jobStatus: "SUCCEEDED", sha256: "f".repeat(64), createdAt: "2026-01-02T03:04:05.000Z",
+      report: { verdict: "PASS", regressions: [], wins: ["S1:quality"], uncertainty: [],
+        aggregate_metrics: { baseline: arm, candidate: { ...arm, quality: 1, cost_chf: null }, worsened: ["S1:latency"], scenarios: 1, model: "openai:m" } } }],
+    corpora: [{ corpusVersion: "v1" }], tasks: [{ id: "t1", title: "Tarea" }], evaluate: { allowed: true, reason: null },
+    actions: [{ stage: "APPROVED_FOR_CANARY", allowed: true, reason: null }, { stage: "REJECTED", allowed: true, reason: null }]
+  };
+  const posted = [];
   await context.route(origin + "/api/**", async (route) => {
     const url = new URL(route.request().url());
-    if (route.request().method() !== "GET") writes.push(url.pathname);
+    if (route.request().method() !== "GET") {
+      writes.push(url.pathname);
+      posted.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { error: "NO_INDEPENDENT_APPROVER" } });
+    }
     if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
     if (url.pathname === "/api/costs") return route.fulfill({ json: { projects: [{ id: projectId, name: "Proyecto de prueba" }] } });
+    if (url.pathname.endsWith("/release")) return route.fulfill({ json: release });
     if (mode === "expired") return route.fulfill({ status: 401, json: { error: "UNAUTHENTICATED" } });
     if (mode === "broken") return route.fulfill({ status: 500, json: { error: "INTERNAL_ERROR" } });
     return route.fulfill({ json: answers[url.pathname.split("/").pop()] });
@@ -1240,6 +1257,20 @@ test("browser shows skill health without inventing zeros and candidates with con
     assert.equal(await page.locator("h3 b").count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.deepEqual(writes, []);
+
+    // PLT-046/047: comparison, state, allowed actions and the reason of a refusal.
+    await page.locator("summary", { hasText: "Evaluación y promoción" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("Estado: Revisada: pendiente de pruebas y aprobación").waitFor();
+    await page.getByRole("row", { name: "Coste 0.0010 CHF sin datos" }).waitFor();
+    await page.getByText("Empeora: S1:latency").waitFor();
+    await page.getByText("riesgo R4 (la propuesta declaraba R1)").waitFor();
+    await page.getByLabel("Acepto lo que empeora según el último informe").check();
+    await page.getByRole("button", { name: "Aprobar para canario" }).click();
+    await page.getByRole("alert").filter({ hasText: "no tiene otro administrador" }).waitFor();
+    assert.deepEqual(posted, [{ stage: "APPROVED_FOR_CANARY", reportId: "e1", acknowledgeWorsening: true }]);
+    assert.equal(await page.locator("p img").count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     mode = "broken";
     await page.reload();
     await page.getByRole("alert").filter({ hasText: "No se pudo cargar el aprendizaje." }).waitFor();

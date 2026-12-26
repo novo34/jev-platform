@@ -4,6 +4,7 @@ import { QueueService } from "@jev/queue";
 import { assertNoSigningKey } from "@jev/shared";
 import { assertOneRunner, buildWorkerHealthServer } from "./app.js";
 import { loadDeveloperRunner } from "./developer-runner.js";
+import { loadEvaluationRunner } from "./evaluation-runner.js";
 import { WorkerRuntime } from "./runtime.js";
 import { loadStagingDeployer } from "./staging-runner.js";
 import { loadVerifierRunner } from "./verifier-runner.js";
@@ -20,8 +21,9 @@ assertOneRunner(process.env);
 const developer = await loadDeveloperRunner(process.env, pool);
 const verifier = await loadVerifierRunner(process.env, pool);
 const staging = await loadStagingDeployer(process.env, pool);
+const evaluation = loadEvaluationRunner(process.env, pool);
 const app = buildWorkerHealthServer();
-const runtime = new WorkerRuntime(queue, { workerId, log: app.log, ...developer, ...verifier, ...staging });
+const runtime = new WorkerRuntime(queue, { workerId, log: app.log, ...developer, ...verifier, ...staging, ...evaluation });
 
 app.get("/ready", async (_request, reply) => {
   if (!runtime.isRunning) return reply.code(503).send({ status: "unavailable" });
