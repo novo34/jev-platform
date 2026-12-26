@@ -37,6 +37,7 @@ interface ReviewData {
   report: { source: "SIGNED_REPORT" | "VERIFIER_RUN"; verdict: string | null; commitSha: string | null; issuer: string | null; issuedAt: string | null;
     reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
+  selfDevelopment?: { enabled: boolean; rollbackProven: boolean } | null;
   canJustify: boolean;
   canWrite?: boolean;
   adaptive?: TaskAdaptive | null;
@@ -115,7 +116,9 @@ const REASON: Record<string, string> = {
   TASK_NOT_RUNNING: "La tarea no está en ejecución.",
   TASK_NOT_DISCARDABLE: "Solo se descarta una tarea con cambios solicitados, bloqueada o fallida.",
   NOTHING_TO_ROLL_BACK: "Staging no está roto por esta tarea: no hay nada que deshacer.",
-  NO_PREVIOUS_READY: "No hay ninguna versión anterior de este entorno que se desplegara correctamente."
+  NO_PREVIOUS_READY: "No hay ninguna versión anterior de este entorno que se desplegara correctamente.",
+  SELF_DEVELOPMENT_DISABLED: "Trabajar sobre el propio JEV está apagado en el servidor.",
+  ROLLBACK_NOT_PROVEN: "Antes de llevar JEV a main hay que probar una vuelta atrás en el staging de este repositorio."
 };
 const ROLLBACK_HINT = "Vuelve a desplegar en staging la última versión que funcionó. No toca ramas, main ni producción, " +
   "y la tarea sigue como está. Los datos se conservan y las migraciones de base de datos NO se deshacen: " +
@@ -353,6 +356,16 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
       {error && !pending ? <p className="error" role="alert">{error}</p> : null}
       {!data && !error ? <p role="status">Cargando revisión…</p> : null}
       {data ? <>
+        {data.selfDevelopment ? <Panel id="self" title="Trabajo sobre el propio JEV: riesgo máximo">
+          <p>Para llegar a main hacen falta todas estas condiciones:</p>
+          <ul>
+            <li>Permiso en el servidor: {data.selfDevelopment.enabled ? "activado" : "falta, está apagado"}.</li>
+            <li>Vuelta atrás probada en el staging de este repositorio: {data.selfDevelopment.rollbackProven ? "hecha" : "falta"}.</li>
+            <li>Verificación independiente firmada: {data.report?.source === "SIGNED_REPORT" ? "registrada (la fusión comprueba la firma)" : "falta"}.</li>
+            <li>Aprobación de una persona: {data.decisions.some((d) => d.decision === "APPROVED" && !d.stale) ? "hecha" : "falta"}.</li>
+          </ul>
+        </Panel> : null}
+
         <Panel id="work" title="Qué se pidió">
           {data.task.objective ? <p>{data.task.objective}</p> : null}
           <h3>Criterios de aceptación</h3>

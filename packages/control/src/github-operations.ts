@@ -40,7 +40,8 @@ const mergePolicySchema = z.union([
   z.object({ approvalMode: z.literal("single_operator"), requiredChecks }).strict()
 ]);
 export type GitHubMergePolicy = z.infer<typeof mergePolicySchema>;
-type Scope = GitHubRepositoryScope & { organizationId: string; repositoryKey: string; defaultBranch: string; stagingBranch: string | null };
+type Scope = GitHubRepositoryScope & { organizationId: string; repositoryKey: string; defaultBranch: string; stagingBranch: string | null;
+  selfRepository: boolean };
 
 /** PLT-028: the file name must say what the bytes are. */
 export function matchesImagePath(path: string, mime: string): boolean {
@@ -59,7 +60,9 @@ export class GitHubOperations {
   private readonly policy?: GitHubMergePolicy;
   private readonly verification: GitHubTechnicalVerification;
   constructor(private readonly pool: Pool, private readonly app: GitHubAppClient, policy?: GitHubMergePolicy,
-    verificationKeys: unknown = []) {
+    verificationKeys: unknown = [],
+    /** PLT-038: `JEV_SELF_DEVELOPMENT=1`. Without it nothing is written to JEV's own repositories. */
+    private readonly selfDevelopment = false) {
     this.verification = new GitHubTechnicalVerification(verificationKeys);
     if (policy !== undefined) {
       const result = mergePolicySchema.safeParse(policy);
@@ -71,7 +74,8 @@ export class GitHubOperations {
   private async scope(db: Pool | PoolClient, command: ControlCommand, context: ControlContext): Promise<Scope> {
     const repositoryKey = parse(z.uuid(), command.targetId);
     const result = await db.query(
-      `SELECT r.id,r.full_name,r.external_repository_id,r.default_branch,r.staging_branch,g.installation_id
+      `SELECT r.id,r.full_name,r.external_repository_id,r.default_branch,r.staging_branch,g.installation_id,
+          jev_is_self_repository(r.full_name) AS self_repository
         FROM repositories r JOIN projects p ON p.id=r.project_id
         JOIN github_repository_installations l ON l.repository_id=r.id
         JOIN github_installations g ON g.installation_id=l.installation_id AND g.organization_id=p.organization_id
@@ -82,7 +86,8 @@ export class GitHubOperations {
     if (!row) throw new GitHubError("GITHUB_FORBIDDEN");
     return { installationId: parse(number, Number(row.installation_id)),
       repositoryId: parse(number, Number(row.external_repository_id)), fullName: row.full_name,
-      organizationId: context.actor.organizationId, repositoryKey, defaultBranch: row.default_branch, stagingBranch: row.staging_branch };
+      organizationId: context.actor.organizationId, repositoryKey, defaultBranch: row.default_branch, stagingBranch: row.staging_branch,
+      selfRepository: row.self_repository };
   }
 
   /**
@@ -159,6 +164,7 @@ export class GitHubOperations {
         default: throw new GitHubError("GITHUB_INVALID_REQUEST");
       }
     }
+    if (scope.selfRepository && !this.selfDevelopment) throw new ControlError("CONFLICT", "SELF_DEVELOPMENT_DISABLED");
     const payload = command.action === "GITHUB_WRITE_FILE" ? parse(filePayload, command.payload) :
       command.action === "GITHUB_COMMIT_FILES" ? parse(commitPayload, command.payload) :
       command.action === "GITHUB_CREATE_PR" ? parse(prPayload, command.payload) :
@@ -326,6 +332,8 @@ export class GitHubOperations {
       // Migration 0047: another active task holds these files; repeating the command would not help.
       if ((error as { code?: string }).code === "JV001") throw new ControlError("CONFLICT", "RESOURCE_LOCKED");
       // Migration 0051: the merge was not sent.
+      // Migration 0056: the merge was not sent.
+      if ((error as { code?: string }).code === "JV003") throw new ControlError("CONFLICT", "ROLLBACK_NOT_PROVEN");
       if ((error as { code?: string }).code === "JV002") throw new ControlError("CONFLICT", "DOCUMENTATION_IMPACT_UNRESOLVED");
       throw error instanceof GitHubError || error instanceof ControlError ? error : new GitHubError("GITHUB_UNAVAILABLE");
     } finally { db.release(); }
@@ -374,12 +382,16 @@ export class GitHubOperations {
       `SELECT EXISTS (SELECT 1 FROM github_user_identities WHERE organization_id=$1 AND user_id=$2) AS identity,
               EXISTS (SELECT 1 FROM github_repository_installations WHERE repository_id=$3) AS connected,
               (SELECT default_branch FROM repositories WHERE id=$3) AS branch,
+              (SELECT jev_is_self_repository(full_name) FROM repositories WHERE id=$3) AS self,
+              jev_rollback_proven($3) AS rollback_proven,
               (SELECT evidence FROM approvals WHERE task_id=$4 AND decision='APPROVED' AND NOT stale
                 AND commit_sha=$5 AND pull_request_url=$6 LIMIT 1) AS approval`,
       [input.organizationId, input.userId, input.repositoryId, input.taskId, input.commitSha,
         `https://github.com/${input.repositoryFullName}/pull/${input.pullRequestNumber}`])).rows[0];
     if (!local.identity) reasons.push("GITHUB_IDENTITY_REQUIRED");
     if (!local.connected) reasons.push("REPOSITORY_NOT_CONNECTED");
+    if (local.self && !this.selfDevelopment) reasons.push("SELF_DEVELOPMENT_DISABLED");
+    if (local.self && !local.rollback_proven) reasons.push("ROLLBACK_NOT_PROVEN");
     if (local.branch !== PRODUCTION_BRANCH) reasons.push("PRODUCTION_BRANCH_NOT_MAIN");
     if (!local.approval) reasons.push("APPROVAL_MISSING");
     else {

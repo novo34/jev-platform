@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_EDIT_FILE_BYTES, MAX_EDITS, parseEditPlan, type EditPolicy } from "./edit-plan.js";
+import { checkPath, MAX_EDIT_FILE_BYTES, MAX_EDITS, parseEditPlan, type EditPlanError, type EditPolicy } from "./edit-plan.js";
 
 const policy: EditPolicy = { authorizedResources: ["src", "docs/a.md", ".github", "package.json", "node_modules"], riskClass: "R1" };
 const response = (...edits: unknown[]) => JSON.stringify({ version: 1, edits });
@@ -75,3 +75,32 @@ describe("parseEditPlan", () => {
     }
   });
 });
+
+describe("JEV's own repositories (PLT-038)", () => {
+  const verdict = (path: string, resources: string[], selfRepository = true) => {
+    try {
+      checkPath(path, resources, selfRepository);
+      return "accepted";
+    } catch (error) {
+      return (error as EditPlanError).code;
+    }
+  };
+  it.each([
+    ["packages/db/security/provision-runtime-role.sql", "packages", "packages/db/security"],
+    ["packages/db/migrations/0099_x.sql", "packages/db", "packages/db/migrations/0099_x.sql"],
+    ["apps/api/src/run-credentials.ts", "apps", "apps/api/src/run-credentials.ts"],
+    ["apps/worker/src/verifier-job.ts", "apps/worker/src", "apps/worker/src/verifier-job.ts"],
+    ["packages/control/src/github-operations.ts", "packages/control", "packages/control/src/github-operations.ts"]
+  ])("edits %s only when it is authorized by name", (path, parent, named) => {
+    expect(verdict(path, [parent])).toBe("protected_path");
+    expect(verdict(path, [parent, named])).toBe("accepted");
+    expect(verdict(path, [parent], false)).toBe("accepted");
+  });
+  it("leaves the rest under the usual rule, keeps workflows closed and accepts R4 only here", () => {
+    expect(verdict("apps/web/src/main.tsx", ["apps"])).toBe("accepted");
+    expect(verdict(".github/workflows/ci.yml", [".github/workflows/ci.yml"])).toBe("protected_path");
+    const edit = JSON.stringify({ version: 1, edits: [{ op: "create", path: "src/a.ts", content: "x" }] });
+    expect(parseEditPlan(edit, { authorizedResources: ["src"], riskClass: "R4", selfRepository: true }).edits).toHaveLength(1);
+  });
+});
+

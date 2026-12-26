@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApproval, createDatabasePool, migrate } from "@jev/db";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApproval, createDeployment, createDatabasePool, migrate } from "@jev/db";
 import { hashPassword, login, type AuthenticatedUser } from "@jev/auth";
 import type { Pool } from "pg";
 import { ControlService, GitHubAppClient, GitHubOperations, type ControlAction } from "./index.js";
@@ -10,8 +10,12 @@ const applicationName = "jev-gh-ops-" + randomUUID();
 const pool = createDatabasePool({ application_name: applicationName });
 const organizationId = randomUUID(), foreignOrganizationId = randomUUID();
 const projectId = randomUUID(), foreignProjectId = randomUUID();
-const repositoryId = randomUUID(), foreignRepositoryId = randomUUID(), userId = randomUUID();
+let repositoryId = randomUUID();
+const foreignRepositoryId = randomUUID(), userId = randomUUID();
 const installationId = Number.parseInt(randomUUID().replaceAll("-", "").slice(0, 12), 16) + 1;
+/** Registered name of the repository under test. */
+let repoName = "owner/op-repo";
+let selfDevelopment = false;
 const baseSha = "a".repeat(40), headSha = "b".repeat(40), mergeSha = "c".repeat(40);
 const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 // Test-only key simulates a separate verifier. Runtime receives public material only.
@@ -96,7 +100,7 @@ function service(database = pool, mergeEnabled = true, singleOperator = false, t
     approvalMode: "single_operator", requiredChecks: [{ name: "validate", appId: 15368 }]
   } : {
     trustedReviewerIds: [900, 800, 500], requiredChecks: [{ name: "validate", appId: 15368 }]
-  } : undefined, trustedKeys);
+  } : undefined, trustedKeys, selfDevelopment);
   return new ControlService(database, undefined, operations);
 }
 
@@ -113,7 +117,7 @@ async function approve(verificationCase = "valid") {
   await verifyTask(verificationCase);
   for (const status of ["STAGING", "AWAITING_HUMAN"]) await transition(status);
   await createApproval(pool, { projectId, taskId, actorUserId: userId, decision: "APPROVED", revision: headSha,
-    commitSha: headSha, pullRequestUrl: "https://github.com/owner/op-repo/pull/9",
+    commitSha: headSha, pullRequestUrl: `https://github.com/${repoName}/pull/9`,
     evidence: { verificationSource: "test-fixture", migrationIds: [], migrationsUndetermined: true } });
   await transition("APPROVED");
 }
@@ -126,7 +130,7 @@ async function verifyTask(verificationCase = "valid") {
   // The cycle is stamped by PostgreSQL and the report by Node, whose clock can lag by ~1 ms: sign only once it is past.
   while (Date.now() < cycle.created_at.getTime()) await new Promise(resolve => setTimeout(resolve, 1));
   const report: Record<string, unknown> = { version: 1, keyId: "qa-v1", issuer: "independent-qa-process",
-    organizationId, projectId, repositoryId, taskId, verificationCycleId: cycle.id, repositoryFullName: "owner/op-repo", pullRequestNumber: 9,
+    organizationId, projectId, repositoryId, taskId, verificationCycleId: cycle.id, repositoryFullName: repoName, pullRequestNumber: 9,
     commitSha: headSha, result: "PASS", reportSha256: "e".repeat(64),
     issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
   if (["organizationId", "projectId", "repositoryId", "taskId"].includes(verificationCase)) report[verificationCase] = randomUUID();
@@ -723,3 +727,73 @@ describe("GitHub operations (real PostgreSQL, simulated GitHub)", () => {
       }
     });
 });
+
+describe("JEV's own repository (PLT-038)", () => {
+  // Its own repository row: the staging environment of the last test cannot be added next to approved tasks.
+  const shared = repositoryId, own = randomUUID();
+  beforeAll(async () => {
+    await pool.query("INSERT INTO repositories(id,project_id,full_name,role,external_repository_id) VALUES($1,$2,'NOVO34/Jev-Platform','other','42')", [own, projectId]);
+    await pool.query("INSERT INTO github_repository_installations(repository_id,installation_id) VALUES($1,$2)", [own, installationId]);
+  });
+  beforeEach(async () => {
+    repoName = "NOVO34/Jev-Platform"; selfDevelopment = true; repositoryId = own;
+    await pool.query("UPDATE repositories SET staging_branch='staging' WHERE id=$1", [own]);
+    // A task's repository is immutable: a new one here.
+    const order = (await pool.query("INSERT INTO orders(project_id,objective) VALUES($1,'own task') RETURNING id", [projectId])).rows[0].id;
+    taskId = (await pool.query("SELECT jev_create_task($1,$2,$3,'Own Task','R1','[]'::jsonb) AS id", [projectId, order, own])).rows[0].id;
+    await transition("READY"); await transition("RUNNING");
+  });
+  afterEach(() => { repoName = "owner/op-repo"; selfDevelopment = false; repositoryId = shared; });
+  const merge = (control = service()) => execute("GITHUB_MERGE_PR", { taskId, number: 9, approvedSha: headSha }, randomUUID(), control);
+
+  it("writes nothing to GitHub while self development is off", async () => {
+    selfDevelopment = false;
+    for (const [action, payload] of [["GITHUB_CREATE_BRANCH", { taskId }],
+      ["GITHUB_WRITE_FILE", { taskId, path: "a.txt", content: "x", message: "m" }],
+      ["GITHUB_CREATE_PR", { taskId, title: "t", body: "b" }]] as const) {
+      await expect(execute(action, payload)).rejects.toMatchObject({ message: "SELF_DEVELOPMENT_DISABLED" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("never integrates into staging without the signed verification", async () => {
+    await verifyTask("missing");
+    await expect(execute("GITHUB_INTEGRATE_STAGING", { taskId, headSha })).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });
+    expect(calls.filter((call) => call.url.endsWith("/merges"))).toHaveLength(0);
+  });
+
+  it("refuses the merge until a staging rollback is proven, and then still requires the signature", async () => {
+    const environmentId = (await pool.query(`INSERT INTO environments(project_id,repository_id,kind,name)
+      VALUES($1,$2,'staging',$3) RETURNING id`, [projectId, repositoryId, randomUUID()])).rows[0].id;
+    const url = "https://self.staging.test";
+    await verifyTask();
+    await transition("STAGING");
+    const deploymentId = await createDeployment(pool, { projectId, repositoryId, environmentId, taskId,
+      revision: headSha, status: "READY", url });
+    await pool.query("SELECT jev_transition_task($1,'AWAITING_HUMAN','USER',$2,'github test',$3::jsonb)",
+      [taskId, userId, JSON.stringify({ stagingDeploymentId: deploymentId, revision: headSha, url })]);
+    await createApproval(pool, { projectId, taskId, actorUserId: userId, decision: "APPROVED", revision: headSha,
+      commitSha: headSha, pullRequestUrl: `https://github.com/${repoName}/pull/9`, stagingUrl: url,
+      evidence: { stagingDeploymentId: deploymentId, migrationIds: [], migrationsUndetermined: true } });
+    await transition("APPROVED");
+    const refused = () => expect(merge(service(pool, true, true))).rejects.toMatchObject({ message: "ROLLBACK_NOT_PROVEN" });
+    await refused();
+    const rollback = await createDeployment(pool, { projectId, repositoryId, environmentId, revision: baseSha,
+      status: "READY", metadata: { pipeline: "STAGING_ROLLBACK" } });
+    // A deployment alone is not the staging job's record.
+    await refused();
+    expect([merges(), await mergeRows(), await taskStatus()]).toEqual([[], [], "APPROVED"]);
+    await pool.query(`INSERT INTO audit_events(organization_id,project_id,actor_type,actor_id,action,target_type,target_id,result,evidence)
+      VALUES($1,$2,'USER',$3,'ROLLBACK_STAGING_RESULT','TARGET',$4,'SUCCESS',jsonb_build_object('deploymentId',$5::text))`,
+      [organizationId, projectId, userId, taskId, rollback]);
+    // No approval mode skips it: with no trusted verifier key, nothing merges.
+    for (const single of [false, true]) {
+      serverPolicy = single ? "single" : "valid";
+      await expect(merge(service(pool, true, single, []))).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN" });
+    }
+    expect(merges()).toHaveLength(0);
+    await expect(merge(service(pool, true, true))).resolves.toMatchObject({ ok: true });
+    expect(await taskStatus()).toBe("DONE");
+  });
+});
+

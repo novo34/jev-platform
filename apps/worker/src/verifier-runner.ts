@@ -27,7 +27,7 @@ export async function loadVerifierRunner(
   return {
     queue: VERIFIER_RUN_QUEUE,
     jobTimeoutMs: DEFAULT_LIMITS.taskTimeoutMs + 15 * 60_000,
-    handlers: { [VERIFIER_RUN_JOB_TYPE]: scope(createVerifierRunHandler({ pool, plan: new ExecutionPlanService(pool), ...base, preview, signer })) },
+    handlers: { [VERIFIER_RUN_JOB_TYPE]: scope(createVerifierRunHandler({ pool, plan: new ExecutionPlanService(pool, { selfDevelopment: env.JEV_SELF_DEVELOPMENT === "1" }), ...base, preview, signer })) },
     onRecovery: () => closeOrphanedVerifierRuns(pool)
   };
 }

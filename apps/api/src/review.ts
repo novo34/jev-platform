@@ -178,7 +178,8 @@ async function agentActions(pool: Pool, taskId: string, status: string, mayWrite
 }
 
 export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operations?: GitHubOperations,
-  stagingDeployer = false, developerRunner = false, verifierRunner = false): void {
+  stagingDeployer = false, developerRunner = false, verifierRunner = false,
+  selfDevelopment = false): void {
   // PLT-048: only a project administrator, one blocker of the latest analysis at a time, audited and expiring.
   app.post<{ Params: { taskId: string }; Body: { key: string; reason: string; expiresAt: string } }>(
     "/tasks/:taskId/hygiene-justifications",
@@ -250,9 +251,18 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
 
         const state = (await readReviewState(pool, task.projectId, task.id))!;
         const send = (await readStagingSendState(pool, actor.id, task.projectId, task.id))!;
-        const sendReasons = stagingBlockers(send, actor, await may("project:write"), stagingDeployer, operations !== undefined);
+        // PLT-038: work on JEV's own repositories.
+        const self = (await pool.query(
+          "SELECT jev_rollback_proven(id) AS proven FROM repositories WHERE id = $1 AND jev_is_self_repository(full_name)",
+          [state.repository?.id ?? null])).rows[0];
+        const off = self && !selfDevelopment ? ["SELF_DEVELOPMENT_DISABLED"] : [];
+        const sendReasons = [...off, ...stagingBlockers(send, actor, await may("project:write"), stagingDeployer, operations !== undefined)];
         const agents = await agentActions(pool, task.id, task.status, await may("project:write"),
           operations !== undefined, developerRunner, verifierRunner);
+        for (const action of [agents.rework, agents.nextStep, agents.verify]) {
+          action.reasons.unshift(...off);
+          action.allowed &&= !off.length;
+        }
         const canDecide = await may("project:admin");
         const action = (decision: "APPROVED" | "CHANGES_REQUESTED" | "REJECTED") => {
           const reasons = [...(canDecide ? [] : ["ROLE_NOT_ALLOWED"]), ...decisionBlockers(state, decision)];
@@ -276,6 +286,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
 
         return reply.send({
           task,
+          selfDevelopment: self ? { enabled: selfDevelopment, rollbackProven: self.proven as boolean } : null,
           repository: state.repository,
           staging: state.deployment && { ...state.deployment, stages: Array.isArray(stages)
             ? stages.map((s: { stage: string; status: string }) => ({ stage: s.stage, status: s.status })) : null },

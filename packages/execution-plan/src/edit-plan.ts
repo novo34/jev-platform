@@ -23,6 +23,8 @@ export interface EditPolicy {
   /** `authorized_resources` of the handoff. Empty authorizes nothing. */
   authorizedResources: readonly string[];
   riskClass: RiskLevel;
+  /** PLT-038: one of JEV's own repositories: always R4, and its gates need explicit authorization. */
+  selfRepository?: boolean;
 }
 
 export type EditPlanErrorCode =
@@ -50,6 +52,16 @@ const EXECUTION_CONFIG = new Set([
   "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs",
   "bun.lock", "bun.lockb", "bunfig.toml"
 ]);
+
+/** PLT-038: in JEV's own repositories these hold the gates; authorizing a parent directory is not enough. */
+const SELF_PROTECTED = [
+  ".github", "deploy", "scripts", "policies", "packages/db/migrations", "packages/db/security",
+  ...["signer", "signer-client", "signer-server", "verifier-job", "verifier-runner", "verification-checks"]
+    .map((name) => `apps/worker/src/${name}.ts`),
+  "apps/api/src/run-credentials.ts", "packages/control/src/github-verification.ts",
+  "packages/control/src/github-operations.ts", "packages/execution-plan/src/edit-plan.ts",
+  "packages/execution-plan/src/service.ts"
+];
 
 const fail = (code: EditPlanErrorCode, message: string): never => { throw new EditPlanError(code, message); };
 
@@ -89,7 +101,7 @@ const hasExactKeys = (value: unknown, keys: string[]): value is Record<string, u
   typeof value === "object" && value !== null && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
-export function checkPath(path: string, authorized: readonly string[]): void {
+export function checkPath(path: string, authorized: readonly string[], selfRepository = false): void {
   let canonical: string | null = null;
   try { canonical = normalizeResource(path); } catch { /* rejected below */ }
   if (
@@ -108,10 +120,15 @@ export function checkPath(path: string, authorized: readonly string[]): void {
   if (!authorized.some((resource) => resourceContains(resource, path))) {
     fail("outside_authorized_resources", "a path is outside the authorized resources of the handoff");
   }
+  const gate = selfRepository && SELF_PROTECTED.find((entry) => resourceContains(entry, path.toLowerCase()));
+  if (gate && !authorized.some((resource) =>
+    resourceContains(resource, path) && resourceContains(gate, resource.toLowerCase()))) {
+    fail("protected_path", "JEV's own gates are edited only when the handoff authorizes them by name");
+  }
 }
 
 export function validateEditPlan(value: unknown, policy: EditPolicy): EditPlan {
-  if (policy.riskClass !== "R0" && policy.riskClass !== "R1") fail("risk_not_allowed", "only R0 and R1 work can be edited");
+  if (!policy.selfRepository && policy.riskClass !== "R0" && policy.riskClass !== "R1") fail("risk_not_allowed", "only R0 and R1 work can be edited");
   let authorized: string[] = [];
   try {
     authorized = policy.authorizedResources.map(normalizeResource);
@@ -136,7 +153,7 @@ export function validateEditPlan(value: unknown, policy: EditPolicy): EditPlan {
       fail("invalid_shape", "an edit is create or replace (op, path, content) or delete (op, path)");
     }
     const edit = { ...(entry as FileEdit) };
-    checkPath(edit.path, authorized);
+    checkPath(edit.path, authorized, policy.selfRepository);
 
     const parts = edit.path.split("/");
     parts.forEach((_, i) => {

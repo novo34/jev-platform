@@ -37,6 +37,8 @@ interface BuildApiOptions {
   providerRegistry?: ProviderRegistry;
   githubInstallation?: GitHubInstallationFlow;
   githubOperations?: GitHubOperations;
+  /** PLT-038: `JEV_SELF_DEVELOPMENT=1`. */
+  selfDevelopment?: boolean;
   passwordRecovery?: PasswordRecoveryOptions;
   /** PLT-040 PR 6: injectable intent gateway/targets (tests); default builds the real gateway lazily from env. */
   workOrders?: WorkOrderRoutesOptions;
@@ -125,6 +127,7 @@ export function buildApi(options: BuildApiOptions = {}) {
   if (options.pool) {
     registerMetricsRoutes(app, options.pool);
     registerAuthRoutes(app, options.pool);
+    const executionPlan = { ...options.executionPlan, selfDevelopment: options.selfDevelopment };
     registerAuditRoutes(app, options.pool);
     registerPasswordRecovery(app, options.pool, options.passwordRecovery);
     const control = new ControlService(options.pool, options.githubInstallation, options.githubOperations,
@@ -138,7 +141,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     if (options.runnerSecret) {
       registerRunCredentialRoutes(app, options.pool, options.runnerSecret, options.providerEncryptionKey,
         control, options.githubOperations, options.developerRunner && options.agentChaining
-          ? new DeveloperRunService(options.pool, new ExecutionPlanService(options.pool, options.executionPlan)) : undefined);
+          ? new DeveloperRunService(options.pool, new ExecutionPlanService(options.pool, executionPlan)) : undefined, executionPlan);
     }
     registerBudgetRoutes(app, options.pool);
     registerNotificationRoutes(app, options.pool);
@@ -150,15 +153,15 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerLearningRoutes(app, options.pool);
     registerEvaluationRoutes(app, options.pool);
     registerReviewRoutes(app, options.pool, options.githubOperations, options.stagingDeployer,
-      options.developerRunner, options.verifierRunner);
+      options.developerRunner, options.verifierRunner, options.selfDevelopment);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerIntakeRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerVisualRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.visual },
-      options.githubOperations ? control : undefined);
+      options.githubOperations ? control : undefined, executionPlan);
     registerCommandRoutes(app, options.pool, control, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerChannelRoutes(app, options.pool, options.channels,
       { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
-    registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
+    registerExecutionPlanRoutes(app, options.pool, executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,
       options.githubOperations ? control : undefined);
   }

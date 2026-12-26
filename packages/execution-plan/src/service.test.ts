@@ -347,6 +347,42 @@ describe("ExecutionPlanService as the restricted role", () => {
   });
 });
 
+describe("JEV's own repositories (PLT-038) as the restricted role", () => {
+  const riskOf = async (id: string) => (await admin.query("SELECT risk FROM tasks WHERE id=$1", [id])).rows[0].risk;
+
+  it("knows them in any case and nothing else", async () => {
+    const own = async (name: string | null) =>
+      (await runtime.query("SELECT jev_is_self_repository($1) AS own", [name])).rows[0].own;
+    for (const name of ["novo34/jev-platform", "Novo34/JEV-Platform", "novo34/BASE-SKILLS_KLEVER"]) expect(await own(name)).toBe(true);
+    for (const name of ["novo34/jev-platform-2", "other/jev-platform", null]) expect(await own(name)).toBe(false);
+  });
+
+  it("forces R4 on insert and update, whoever writes, and compiles both gates at the lowest depth", async () => {
+    const { taskId, orderId } = await makeTask({ intent: { documentation_depth: "L0" } });
+    const repository = (await admin.query("SELECT id, full_name FROM repositories WHERE project_id=$1", [projectA])).rows[0];
+    const rename = (name: string) => admin.query("UPDATE repositories SET full_name=$2 WHERE id=$1", [repository.id, name]);
+    expect(await riskOf(taskId)).toBe("R0");
+    await rename("Novo34/Base-Skills_Klever");
+    try {
+      const inserted = (await runtime.query("SELECT jev_create_task($1,$2,$3,'own','R0','[]'::jsonb) AS id",
+        [projectA, orderId, repository.id])).rows[0].id;
+      expect(await riskOf(inserted)).toBe("R4");
+      await admin.query("UPDATE tasks SET risk='R0' WHERE id=$1", [inserted]);
+      expect(await riskOf(inserted)).toBe("R4");
+      expect((await admin.query("SELECT requested_risk FROM tasks WHERE id=$1", [inserted])).rows[0].requested_risk).toBe("R0");
+      // Rows written before the repository was known as JEV's own are raised when they change.
+      await admin.query("UPDATE tasks SET repository_id=repository_id WHERE id=$1", [taskId]);
+      expect(await riskOf(taskId)).toBe("R4");
+      await service.createBlueprint(dev, projectA, taskId, plan());
+      const workflow = await service.compileWorkflow(dev, projectA, taskId);
+      expect(workflow.risk).toBe("R4");
+      expect(workflow.gates).toEqual(expect.arrayContaining(["independent_verification", "human_approval"]));
+    } finally {
+      await rename(repository.full_name);
+    }
+  });
+});
+
 describe("capability composition (PLT-042) as the restricted role", () => {
   const auditor = user("AUDITOR");
   async function ready(

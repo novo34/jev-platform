@@ -264,6 +264,38 @@ through the same path: branch, pull request with the revert, verification, stagi
 approval (confirming its migrations) and merge. A migration already applied needs a
 new forward migration; reverting the file does not undo it.
 
+## Work on JEV's own repositories (PLT-038)
+
+JEV's own repositories are `novo34/jev-platform` and `novo34/base-skills_klever`, listed in one place:
+the SQL function `jev_is_self_repository` (migration `0056`, any case).
+
+- **Highest risk.** A trigger makes every task of them R4, whatever was asked and whoever writes, so the
+  workflow requires `independent_verification` and `human_approval`.
+- **Off by default.** Without `JEV_SELF_DEVELOPMENT=1` nothing is written to them through JEV (branch,
+  commit, pull request, staging integration, merge) and no developer or verifier run is queued or
+  executed (`SELF_DEVELOPMENT_DISABLED`). Set it on the API, and also on the developer runner, the
+  verifier runner and the signer: each refuses on its own.
+- **The request is still low risk.** With the flag, R4 is accepted only as the repository's policy. What
+  was asked (`tasks.requested_risk`), the risk signals of every brief of the order and plan revisions must
+  still be R0/R1 (`RISK_NOT_ALLOWED`): authorization, tenant isolation, schema or production work on JEV is
+  refused as anywhere else.
+- **Rollback proven first.** `GITHUB_MERGE_PR` is refused by the database (`ROLLBACK_NOT_PROVEN`) until
+  this repository has a staging rollback that finished `READY` and was recorded by the staging job
+  (deployment plus append-only audit event). Development and staging work before that. To produce it, a
+  staging deployment must fail after an earlier `READY` one, and an ADMIN runs "Rollback de staging" from
+  the review. The proof does not expire.
+- **Verification and approval** are the ordinary ones: the signed report and the person's approval are
+  required in every `approvalMode`.
+- **Gates by name.** The developer agent edits `deploy/`, `scripts/`, `policies/`, `packages/db/migrations`,
+  `packages/db/security` and the signer, verifier and gate sources only when the handoff authorizes that
+  path or one inside it; a parent directory is not enough. `.github/workflows` and `.github/actions` stay
+  closed to every commit.
+
+Limits: the repositories are recognized by name, so one renamed or transferred on GitHub and registered
+under its new name is not (add the name to the function). The proof trusts what the runtime role can
+record, like the rest of the operation ledger. A commit a person sends by command is not restricted by
+authorized resources.
+
 ## Exact GitHub App configuration
 
 Repository source for the staging domain: deploy/staging/README.md.
