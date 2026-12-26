@@ -718,3 +718,65 @@ test("browser filters costs at 375 px, shows the project report and downloads th
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser filters the quality matrix on the server, opens a requirement and reports errors, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const requests = [], errors = [];
+  let mode = "ok";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const absent = { status: "MISSING", nodeIds: [] };
+  const entry = (key, state) => ({
+    id: key, key, title: "Requisito-con-un-título-muy-largo-para-una-pantalla-de-móvil", state, verification: state,
+    missing: ["goal", "code", "release"], criterionCoverage: "MISSING",
+    links: {
+      goal: absent, prd: absent, spec: { status: "PRESENT", nodeIds: [] }, adr: absent, roadmap: absent,
+      task: { status: "PRESENT", nodeIds: ["t"] }, code: absent, test: { status: state, nodeIds: ["x"] },
+      evidence: { status: state, nodeIds: [] }, release: absent
+    }
+  });
+  const nodes = [{ id: "t", type: "TASK", label: "Tarea de prueba", state: "PRESENT" },
+    { id: "x", type: "TEST", label: "TEST cmd:test", state: "FAILED", taskId: "t" }];
+  const counts = { total: 2, VERIFIED: 1, UNVERIFIED: 0, MISSING: 0, FAILED: 1 };
+  await context.route(origin + "/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (url.pathname === "/api/costs") return route.fulfill({ json: { projects: [{ id: projectId, name: "Proyecto de prueba" }] } });
+    requests.push(url.pathname + url.search);
+    if (mode === "large") return route.fulfill({ status: 422, json: { error: "GRAPH_TOO_LARGE" } });
+    const state = url.searchParams.get("state");
+    const next = url.searchParams.get("after");
+    const requirements = state === "FAILED" ? [entry("R-2", "FAILED")] : state === "MISSING" ? []
+      : next ? [entry("R-2", "FAILED")] : [entry("R-1", "VERIFIED")];
+    return route.fulfill({ json: { requirements, nodes, counts, nextCursor: state === "ALL" && !next ? "R-1" : null } });
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(origin + "/#calidad");
+    await page.getByRole("button", { name: "R-1" }).waitFor();
+    await page.getByText("Criterios de aceptación: sin demostrar.").first().waitFor();
+    assert.equal(await narrow(), true);
+    await page.getByRole("button", { name: "Página siguiente" }).click();
+    await page.getByRole("button", { name: "R-2" }).waitFor();
+    await page.getByRole("button", { name: "Fallidos (1)" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Fallidos (1)", pressed: true }).waitFor();
+    await page.getByRole("button", { name: "R-2" }).press("Enter");
+    await page.getByText("Falta: Objetivo de negocio, Código, Entrega a producción.").waitFor();
+    await page.getByRole("listitem").filter({ hasText: "TEST cmd:test Fallido" }).first().waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "detail-title");
+    assert.equal(await narrow(), true);
+    // Changing the filter starts again from the first page.
+    assert.equal(requests.at(-1), "/api/projects/" + projectId + "/requirement-trace?state=FAILED&limit=25");
+    await page.getByRole("button", { name: "Ausentes (0)" }).click();
+    await page.getByText("Ningún requisito en este estado.").waitFor();
+    mode = "large";
+    await page.getByRole("button", { name: "Todos (2)" }).click();
+    await page.getByRole("alert").filter({ hasText: "máximo de 5000 elementos" }).waitFor();
+    mode = "ok";
+    await page.getByRole("button", { name: "Reintentar" }).click();
+    await page.getByRole("button", { name: "R-1" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

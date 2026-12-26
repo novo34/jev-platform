@@ -459,6 +459,38 @@ pre.reason {
   font-weight: 800;
 }
 
+/* A wide matrix scrolls inside its own region, never the page. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+.table-scroll:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.matrix {
+  min-width: 46rem;
+}
+
+.matrix th p {
+  max-width: 11rem;
+  overflow-wrap: anywhere;
+}
+
+.matrix td {
+  text-align: left;
+}
+
+.matrix thead th:not(:first-child) {
+  text-align: left;
+}
+
+button[aria-pressed="true"] {
+  outline: 3px solid #1d4ed8;
+  font-weight: 800;
+}
+
 .counts {
   padding-left: 1.25rem;
 }

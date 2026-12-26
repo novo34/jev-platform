@@ -144,7 +144,7 @@ describe("requirement graph", () => {
       goal: "PRESENT", prd: "PRESENT", spec: "PRESENT", adr: "PRESENT", roadmap: "PRESENT", task: "PRESENT",
       code: "PRESENT", test: "VERIFIED", evidence: "VERIFIED", release: "VERIFIED"
     });
-    expect(entry).toMatchObject({ missing: [], verification: "VERIFIED", criterionCoverage: "MISSING" });
+    expect(entry).toMatchObject({ state: "VERIFIED", missing: [], verification: "VERIFIED", criterionCoverage: "MISSING" });
 
     const graph = (await get(graphUrl())).json();
     expect(Object.keys(graph)).toEqual(["nodes", "edges"]);
@@ -282,6 +282,58 @@ describe("requirement graph", () => {
     const audit = await admin.query(
       "SELECT DISTINCT action FROM audit_events WHERE project_id = $1 AND action LIKE 'requirement_graph.%' ORDER BY action", [projectA]);
     expect(audit.rows.map((row) => row.action)).toEqual(["requirement_graph.edge_created", "requirement_graph.node_created"]);
+  });
+});
+
+describe("quality matrix filter", () => {
+  it("filters and counts the whole project across pages, for the same people as the trace", async () => {
+    const project = randomUUID();
+    await admin.query("INSERT INTO projects (id, organization_id, name) VALUES ($1,$2,'Q')", [project, orgA]);
+    const repository = randomUUID();
+    await admin.query("INSERT INTO repositories (id, project_id, full_name, role) VALUES ($1,$2,$3,'backend')",
+      [repository, project, `novo34/q-${repository}`]);
+    // Q-0..Q-5: odd ones have a task and a rejected verification (FAILED), even ones have nothing (MISSING).
+    for (let index = 0; index < 6; index++) {
+      const id = await requirement(`Q-${index}`, project);
+      if (index % 2 === 0) continue;
+      const taskId = (await admin.query("INSERT INTO tasks (project_id, repository_id, title) VALUES ($1,$2,'Arreglar') RETURNING id",
+        [project, repository])).rows[0].id;
+      await admin.query("INSERT INTO task_requirements (task_id, requirement_id) VALUES ($1,$2)", [taskId, id]);
+      await verification(taskId, sha(), "REJECTED", "FAIL");
+    }
+    const url = `/projects/${project}/requirement-trace`;
+    const keys = (body: { requirements: Array<{ key: string }> }) => body.requirements.map((entry) => entry.key);
+    const counts = { total: 6, VERIFIED: 0, UNVERIFIED: 0, MISSING: 3, FAILED: 3 };
+
+    const first = (await get(`${url}?state=FAILED&limit=2`)).json();
+    expect(keys(first)).toEqual(["Q-1", "Q-3"]);
+    expect(first).toMatchObject({ counts, nextCursor: "Q-3" });
+    expect(first.requirements[0]).toMatchObject({ state: "FAILED", criterionCoverage: "MISSING" });
+    expect(first.nodes.map((n: { type: string }) => n.type)).toEqual(expect.arrayContaining(["TASK", "TEST", "EVIDENCE"]));
+    const second = (await get(`${url}?state=FAILED&limit=2&after=Q-3`)).json();
+    expect(second).toMatchObject({ counts, nextCursor: null });
+    expect(keys(second)).toEqual(["Q-5"]);
+    // A cursor that no longer matches the filter still continues from its key.
+    expect(keys((await get(`${url}?state=MISSING&after=Q-1`)).json())).toEqual(["Q-2", "Q-4"]);
+    expect((await get(`${url}?state=VERIFIED`)).json()).toMatchObject({ requirements: [], nextCursor: null, counts });
+    expect(keys((await get(`${url}?state=ALL&limit=100`, "admin")).json())).toHaveLength(6);
+    expect((await get(url)).json().counts).toBeUndefined();
+
+    expect((await get(`${url}?state=PRESENT`)).statusCode).toBe(400);
+    for (const who of ["client", "other", "developer"]) {
+      expect((await get(`${url}?state=ALL`, who)).statusCode, who).toBe(403);
+    }
+    expect((await app.inject({ method: "GET", url: `${url}?state=ALL` })).statusCode).toBe(401);
+  });
+
+  it("refuses a project too large to evaluate instead of filtering part of it", async () => {
+    const project = randomUUID();
+    await admin.query("INSERT INTO projects (id, organization_id, name) VALUES ($1,$2,'Big')", [project, orgA]);
+    await admin.query(`INSERT INTO requirements (project_id, requirement_key, title, description)
+      SELECT $1, 'B-' || n, 'T', 'D' FROM generate_series(1, 5001) n`, [project]);
+    const response = await get(`/projects/${project}/requirement-trace?state=ALL`);
+    expect([response.statusCode, response.json().error]).toEqual([422, "GRAPH_TOO_LARGE"]);
+    expect((await get(`/projects/${project}/requirement-trace?limit=1`)).statusCode).toBe(200);
   });
 });
 
