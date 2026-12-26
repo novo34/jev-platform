@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject, type AuthenticatedUser } from "@jev/auth";
 import {
-  decisionBlockers, readReviewState, readStagingSendState, readTaskChanges, readTaskMigrations, stagingBlockers,
+  decisionBlockers, readReviewState, readRollbackState, readStagingSendState, readTaskChanges, readTaskMigrations,
+  rollbackBlockers, stagingBlockers,
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
 import { REWORKABLE_STATUSES, readReworkReasons } from "@jev/execution-plan";
@@ -79,6 +80,18 @@ function stagingRun(job: StagingSendState["job"]) {
   const detail = stages.find((stage) => stage.stage === failed)?.detail;
   const error = job.lastError && /^(invalid )?staging /.test(job.lastError) ? job.lastError : null;
   return { status: job.status, reason: failed ? `${failed}${detail ? `: ${detail}` : ""}` : error };
+}
+
+/** Return of staging to its last READY revision, when this task's deployment is what left it broken. */
+async function rollbackAction(pool: Pool, projectId: string, taskId: string, mayRollback: boolean, enabled: boolean) {
+  const state = await readRollbackState(pool, projectId, taskId);
+  if (!state) return null;
+  const reasons = rollbackBlockers(state, mayRollback, enabled);
+  return {
+    allowed: reasons.length === 0, reasons, fromRevision: state.from?.revision ?? null,
+    toRevision: state.to?.revision ?? null, migrationsApplied: state.migrationsApplied,
+    run: state.job && { ...stagingRun(state.job)!, outcome: typeof state.job.result?.outcome === "string" ? state.job.result.outcome : null }
+  };
 }
 
 /**
@@ -176,6 +189,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
             ? stages.map((s: { stage: string; status: string }) => ({ stage: s.stage, status: s.status })) : null },
           commitSha: state.commitSha,
           stagingRun: stagingRun(send.job),
+          rollback: await rollbackAction(pool, task.projectId, task.id, canDecide, stagingDeployer),
           pullRequest: state.pullRequest,
           changes: await readTaskChanges(pool, task.id),
           migrations: await readTaskMigrations(pool, task.id),

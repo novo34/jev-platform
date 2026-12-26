@@ -32,6 +32,11 @@ La base solo admite volver a `STAGING` si la última transición salió de `STAG
 verificación sigue necesitando un ciclo nuevo, y hoy ninguna pantalla lo lanza.
 La firma caduca a las 24 h: una tarea `VERIFIED` sin integrar cuya firma caducó tampoco se puede enviar.
 
+## Volver a la versión anterior
+
+Si el despliegue dejó el staging mal, un `project:admin` puede redesplegar la última revisión `READY` desde la
+revisión de la tarea. Las migraciones no se revierten. Detalle en [BACKUP_RECOVERY.md](BACKUP_RECOVERY.md#rollback-del-staging-de-un-proyecto).
+
 ## Activación
 
 API: `JEV_STAGING_DEPLOYER=1`, además de la GitHub App y `JEV_GITHUB_VERIFICATION_KEYS`.

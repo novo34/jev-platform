@@ -48,6 +48,31 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-034, copia, recuperación y rollback (rama `feat/plt-034-recuperacion`, sobre
+`main`), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, permisos ni dependencias
+  nuevas.
+- Hecho: `deploy/staging/db-backup.sh` (copia verificada con SHA-256 y restauración solo sobre base vacía, con
+  comprobación de migraciones, disparadores y permisos); comando `ROLLBACK_STAGING` y job `STAGING_ROLLBACK`, que
+  redespliega la última revisión `READY` sin tarea asociada y audita solicitud y resultado; botón en la revisión.
+  Contrato y límites en [docs/BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md).
+- Límites: las migraciones de base no se revierten; la rama de staging conserva el commit fallido; la programación
+  de copias no está automatizada.
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): db 46, api 165, control 188,
+  staging 121 (1 omitida), worker 183 (2 de Docker omitidas), navegador 15 (Chrome, API simulada), build, typecheck,
+  `check-secrets` y `git diff --check`.
+- No comprobado: PostgreSQL 16, el guion dentro del contenedor de staging, Dokploy real, despliegue, CI, Greptile ni
+  revisión independiente.
+- Reanudación: revisión independiente, PR con CI sobre su SHA y ensayo de copia y restauración en staging.
+
+### Sesión anterior
+
+PLT-044, grafo de requisitos y registro de decisiones (rama `feat/plt-044-requisitos`, sobre la
+PR #85), 2026-12-26.
+
+### Sesión anterior
+
 PLT-044, grafo de requisitos y registro de decisiones (rama `feat/plt-044-requisitos`, sobre `5e78216`),
 2026-12-26.
 

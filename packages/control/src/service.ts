@@ -5,7 +5,7 @@ import { decideReview } from "./review.js";
 import { GitHubError } from "./github-app.js";
 import type { GitHubInstallationFlow } from "./github-installation.js";
 import type { GitHubOperations } from "./github-operations.js";
-import { sendToStaging } from "./staging.js";
+import { requestRollback, sendToStaging } from "./staging.js";
 import {
   CONTROL_ACTIONS,
   GITHUB_ACTIONS,
@@ -27,6 +27,7 @@ const ACTION_POLICY: Record<ControlAction, ActionPolicy> = {
   REVIEW_TASK: { permission: "project:admin", mutating: true },
   // Integrating still requires project:admin and a current ADMIN (GITHUB_INTEGRATE_STAGING).
   SEND_TO_STAGING: { permission: "project:write", mutating: true },
+  ROLLBACK_STAGING: { permission: "project:admin", mutating: true },
   GITHUB_READ_REPOSITORY: { permission: "project:read", mutating: false },
   GITHUB_READ_PR: { permission: "project:read", mutating: false },
   GITHUB_READ_CHECKS: { permission: "project:read", mutating: false },
@@ -154,7 +155,9 @@ export class ControlService {
     try {
       await client.query("BEGIN");
       const data = await this.executeMutation(client, command, context);
-      await recordAudit(client, context, command, "SUCCESS");
+      // A rollback's audit says from which revision to which.
+      await recordAudit(client, context, command, "SUCCESS",
+        command.action === "ROLLBACK_STAGING" ? data as Record<string, unknown> : undefined);
       await client.query("COMMIT");
 
       return {
@@ -204,6 +207,8 @@ export class ControlService {
     context: ControlContext
   ): Promise<unknown> {
     switch (command.action) {
+      case "ROLLBACK_STAGING":
+        return requestRollback(client, command, context, this.stagingDeployer);
       case "REVIEW_TASK":
         return decideReview(client, command, context);
       case "START_GITHUB_INSTALLATION":

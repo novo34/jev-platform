@@ -16,6 +16,8 @@ interface ReviewData {
     newerRevision: string | null; stages: Array<{ stage: string; status: string }> | null } | null;
   commitSha: string | null;
   stagingRun: { status: string; reason: string | null } | null;
+  rollback?: (Action & { fromRevision: string | null; toRevision: string | null; migrationsApplied: boolean;
+    run: { status: string; reason: string | null; outcome: string | null } | null }) | null;
   pullRequest: { number: number; url: string } | null;
   changes: { complete: boolean; files: Array<{ path: string; deleted: boolean }> } | null;
   migrations: { ids: string[]; undetermined: boolean };
@@ -84,8 +86,13 @@ const REASON: Record<string, string> = {
   CAPABILITY_BLOCKED: "Tus permisos o los del agente no alcanzan para este paso.",
   RISK_NOT_ALLOWED: "El riesgo de la tarea ya no permite que la haga un agente.",
   REQUESTER_NOT_ALLOWED: "Tu sesión o tus permisos no permiten lanzar el agente.",
-  CREDENTIAL_IN_HANDOFF: "El paso contiene un texto con forma de credencial."
+  CREDENTIAL_IN_HANDOFF: "El paso contiene un texto con forma de credencial.",
+  NOTHING_TO_ROLL_BACK: "Staging no está roto por esta tarea: no hay nada que deshacer.",
+  NO_PREVIOUS_READY: "No hay ninguna versión anterior de este entorno que se desplegara correctamente."
 };
+const ROLLBACK_HINT = "Vuelve a desplegar en staging la última versión que funcionó. No toca ramas, main ni producción, " +
+  "y la tarea sigue como está. Los datos se conservan y las migraciones de base de datos NO se deshacen: " +
+  "comprueba que la versión anterior funciona con el esquema actual.";
 const SOURCE: Record<string, string> = { REVIEW: "Comentario de la revisión", VERIFIER: "Verificador",
   STAGING: "Envío a staging", RUN: "Último intento del agente" };
 const RUN_STATUS: Record<string, string> = { QUEUED: "En cola", RUNNING: "Trabajando", SUCCEEDED: "Terminado",
@@ -111,8 +118,9 @@ const whySend = (code: string) => code === "ADMIN_REQUIRED" ? "Solo un ADMIN pue
   : code === "ROLE_NOT_ALLOWED" ? "Tu rol no puede enviar tareas de este proyecto a staging." : why(code);
 const deploying = (data?: ReviewData) =>
   data?.task.status === "STAGING" && ["QUEUED", "RUNNING"].includes(data.stagingRun?.status ?? "");
-const busyRun = (run?: AgentRun | null) => ["QUEUED", "RUNNING"].includes(run?.status ?? "");
-const working = (data?: ReviewData) => deploying(data) || busyRun(data?.agents.rework.run) || busyRun(data?.agents.verify.run);
+const busyRun = (run?: { status: string } | null) => ["QUEUED", "RUNNING"].includes(run?.status ?? "");
+const working = (data?: ReviewData) => deploying(data) || busyRun(data?.agents.rework.run) || busyRun(data?.agents.verify.run)
+  || busyRun(data?.rollback?.run);
 /** What the person confirms when approving and when merging. */
 function Migrations({ migrations }: { migrations: ReviewData["migrations"] }) {
   return <>
@@ -142,7 +150,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | Launch>();
+  const [pending, setPending] = useState<Decision | "MERGE" | "STAGING" | "ROLLBACK" | Launch>();
   const [comment, setComment] = useState("");
   const [ticked, setTicked] = useState({ list: false, unknown: false });
   const [busy, setBusy] = useState(false);
@@ -195,12 +203,15 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
     event.preventDefault();
     if (!data || !pending) return;
     if (pending === "REWORK" || pending === "VERIFY") return launch(pending);
-    if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
+    if (pending !== "APPROVED" && pending !== "MERGE" && pending !== "STAGING" && pending !== "ROLLBACK" && !comment.trim()) return setError(why("COMMENT_REQUIRED"));
     setBusy(true); setError(""); setNotice("");
     const migrations = { migrationIds: data.migrations.ids, migrationsUndetermined: data.migrations.undetermined };
     // Repeating the unconfirmed command never merges again: the server only asks GitHub what happened.
     const unconfirmed = data.actions.merge.unconfirmedCommandId;
-    const command = pending === "STAGING"
+    const command = pending === "ROLLBACK"
+      ? { action: "ROLLBACK_STAGING", projectId: data.task.projectId, targetId: data.task.id,
+          payload: { revision: data.rollback!.toRevision } }
+      : pending === "STAGING"
       ? { action: "SEND_TO_STAGING", projectId: data.task.projectId, targetId: data.task.id,
           payload: { commitSha: data.actions.sendToStaging.commitSha } }
       : pending === "MERGE"
@@ -212,12 +223,14 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
             ...(comment.trim() ? { comment: comment.trim() } : {}), ...(pending === "APPROVED" ? migrations : {}) } };
     try {
       await api("/control/commands", { method: "POST", body: JSON.stringify(command) });
-      setNotice(pending === "STAGING" ? "Enviada a staging."
+      setNotice(pending === "ROLLBACK" ? "Rollback en cola." : pending === "STAGING" ? "Enviada a staging."
         : pending === "MERGE" ? "Pull request fusionada: la tarea queda terminada." : `Decisión registrada: ${DONE[pending]}.`);
       setComment("");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) return onExpired();
-      setError(pending === "STAGING"
+      setError(pending === "ROLLBACK"
+        ? `No se ha lanzado el rollback: ${caught instanceof ApiError ? why(caught.message) : "no hay conexión con el servidor."}`
+        : pending === "STAGING"
         ? `No se ha enviado: ${caught instanceof ApiError ? whySend(caught.message) : "no hay conexión con el servidor."}`
         : caught instanceof ApiError && caught.status === 409
         ? `No se ha aplicado: ${why(caught.message)} Se muestra la situación actual.`
@@ -234,6 +247,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
   const reasons = (id: string, action: Action) => action.allowed ? null
     : <ul id={id} className="muted small">{action.reasons.map((code) => <li key={code}>{why(code)}</li>)}</ul>;
   const staging = data?.staging;
+  const rollback = data?.rollback;
 
   return (
     <>
@@ -297,6 +311,28 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               : <p className="muted">No hay detalle de las comprobaciones.</p>}
           </> : <p className="muted">No hay ningún despliegue de staging para esta tarea.</p>}
         </Panel>
+
+        {rollback && (rollback.fromRevision || rollback.run) ? <Panel id="rollback" title="Rollback de staging">
+          <div role="status">
+            {rollback.run ? <p>{busyRun(rollback.run) ? "Volviendo a la versión anterior…"
+              : rollback.run.outcome === "READY" ? "El último rollback terminó: staging tiene la versión anterior."
+                : "El último rollback no terminó bien."}
+              {rollback.run.reason ? <> <code>{rollback.run.reason}</code></> : null}</p> : null}
+          </div>
+          {rollback.fromRevision && !busyRun(rollback.run) ? <>
+            <dl>
+              <dt>Versión que falló</dt><dd><code>{rollback.fromRevision}</code></dd>
+              <dt>Versión a la que se vuelve</dt><dd>{rollback.toRevision ? <code>{rollback.toRevision}</code> : "No hay"}</dd>
+            </dl>
+            {rollback.migrationsApplied ? <p className="error">
+              El despliegue que falló ejecutó migraciones de base de datos. No se deshacen.
+            </p> : null}
+            <button type="button" className="danger" disabled={busy || !rollback.allowed}
+              aria-describedby={rollback.allowed ? undefined : "why-rollback"}
+              onClick={() => { setError(""); setNotice(""); setPending("ROLLBACK"); }}>Volver a la versión anterior</button>
+            {rollback.allowed ? <p className="muted small">{ROLLBACK_HINT}</p> : reasons("why-rollback", rollback)}
+          </> : null}
+        </Panel> : null}
 
         {(["REWORK", "VERIFY"] as Launch[]).map((kind) => {
           const action = data.agents[kind === "REWORK" ? "rework" : "verify"];
@@ -414,10 +450,14 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
           {pending ? <form onSubmit={confirm}>
             <h2 id="confirm-title">
               {pending === "REWORK" || pending === "VERIFY" ? `${LAUNCH[pending].title}: ${data.task.title}`
+                : pending === "ROLLBACK" ? `Volver a la versión anterior: ${data.task.title}`
                 : pending === "MERGE" ? "Fusionar a producción" : pending === "STAGING" ? `Enviar a staging: ${data.task.title}`
                 : `${DECISION[pending]}: ${data.task.title}`}
             </h2>
-            {pending === "REWORK" || pending === "VERIFY" ? <p>{LAUNCH[pending].hint}</p> : <>
+            {pending === "ROLLBACK" ? <>
+              <p>{ROLLBACK_HINT}</p>
+              <p className="small">De <code>{rollback?.fromRevision}</code> a <code>{rollback?.toRevision}</code></p>
+            </> : pending === "REWORK" || pending === "VERIFY" ? <p>{LAUNCH[pending].hint}</p> : <>
               <p className="small">Commit <code>{(pending === "STAGING" ? data.actions.sendToStaging.commitSha : data.commitSha) ?? "no consta"}</code></p>
               {staging?.url ? <p className="small">Staging: {staging.url}</p> : null}
             </>}

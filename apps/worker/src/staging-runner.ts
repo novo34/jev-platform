@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
-import type { Pool } from "pg";
-import { STAGING_DEPLOY_JOB_TYPE, STAGING_DEPLOY_QUEUE } from "@jev/control";
+import type { Pool, PoolClient } from "pg";
+import {
+  STAGING_DEPLOY_JOB_TYPE, STAGING_DEPLOY_QUEUE, STAGING_ROLLBACK_JOB_TYPE, readRollbackState, recordAudit
+} from "@jev/control";
 import {
   DokployClient, PgDeploymentRegistry, StagingConfigError, createDokployAdapterFactory, loadIntegratedRevision,
   loadProjectStagingConfig, validateStagingRequest, type DokployAdapterOverrides, type StagingDeploymentSettings
 } from "@jev/staging";
 import { assertNoSigningKey } from "@jev/shared";
 import type { JobHandler, WorkerRuntimeOptions } from "./runtime.js";
-import { createStagingJobHandler, parseStagingPayload, type StagingJobPayload } from "./staging-job.js";
+import { createStagingJobHandler, parseStagingPayload, type StagingJobDeps, type StagingJobPayload } from "./staging-job.js";
 
 type Env = Record<string, string | undefined>;
 type RepositorySettings = Omit<StagingDeploymentSettings, "stagingBaseDomain" | "dokployEnvironmentId" | "secretValues">;
@@ -90,6 +92,44 @@ export async function settleOrphanedStagingTasks(pool: Pool): Promise<void> {
 }
 
 /**
+ * STAGING_ROLLBACK: the deployment pipeline over the last READY revision, recorded with no task. No task moves and
+ * no migration is reverted. Each result is audited with the person who asked and both revisions.
+ */
+function rollbackHandler(pool: Pool, deps: Omit<StagingJobDeps, "registry" | "integratedRevision">): JobHandler {
+  return async (job, context) => {
+    const { requestedBy, fromRevision, ...rest } = job.payload as Record<string, unknown>;
+    const ids = parseStagingPayload(rest);
+    const organizationId = (await pool.query("SELECT organization_id AS id FROM projects WHERE id=$1", [ids.projectId])).rows[0].id;
+    let audited = false;
+    const audit = async (client: Pool | PoolClient, result: "SUCCESS" | "BLOCKED" | "FAILED", details: Record<string, unknown>) => {
+      await recordAudit(client, { actor: { id: requestedBy as string, organizationId }, correlationId: job.correlationId ?? job.id },
+        { action: "ROLLBACK_STAGING_RESULT", commandId: job.id, projectId: ids.projectId, targetId: ids.taskId }, result,
+        { jobId: job.id, taskId: ids.taskId, fromRevision, toRevision: ids.revision, ...details });
+      audited = true;
+    };
+    const registry = new PgDeploymentRegistry(pool, {
+      taskless: { pipeline: STAGING_ROLLBACK_JOB_TYPE, rollbackOfTaskId: ids.taskId, fromRevision },
+      onFinish: (client, deploymentId, status) =>
+        audit(client, status === "READY" ? "SUCCESS" : status === "BLOCKED" ? "BLOCKED" : "FAILED", { deploymentId, status })
+    });
+    const integratedRevision = async () => (await readRollbackState(pool, ids.projectId, ids.taskId))?.to?.revision
+      // Its own deployment is already READY: a repeated job redeploys the same revision.
+      ?? (await pool.query(
+        `SELECT revision FROM deployments WHERE project_id=$1 AND repository_id=$2 AND status='READY'
+           ORDER BY insertion_seq DESC LIMIT 1`, [ids.projectId, ids.repositoryId])).rows[0]?.revision ?? null;
+    try {
+      return await createStagingJobHandler({ ...deps, registry, integratedRevision })({ ...job, payload: rest }, context);
+    } catch (error) {
+      // Nothing was deployed and no attempt is left: the failure is still on record.
+      if (!audited && job.attemptCount >= job.maxAttempts) {
+        await audit(pool, "FAILED", { reason: (error as { code?: string }).code ?? "rollback_failed" });
+      }
+      throw error;
+    }
+  };
+}
+
+/**
  * Activation of STAGING_DEPLOY. Off unless JEV_STAGING_DEPLOYER=1. Such a process serves only the staging
  * queue and is never a developer or verifier runner (those drive Docker).
  */
@@ -116,8 +156,7 @@ export async function loadStagingDeployer(
     containerHost: env.JEV_STAGING_DOKPLOY_CONTAINER_HOST?.trim() || undefined });
   const adapterFactory = createDokployAdapterFactory(client, overrides);
 
-  const deploy = createStagingJobHandler({
-    integratedRevision: (ids) => loadIntegratedRevision(pool, ids),
+  const deps: Omit<StagingJobDeps, "registry" | "integratedRevision"> = {
     async configProvider(ids) {
       const name = (await pool.query("SELECT full_name FROM repositories WHERE id=$1", [ids.repositoryId])).rows[0]?.full_name;
       const settings = repositories.get(String(name).toLowerCase());
@@ -136,8 +175,12 @@ export async function loadStagingDeployer(
       return config;
     },
     adapterFactory,
-    registry: new PgDeploymentRegistry(pool),
     redact: [apiKey!]
+  };
+  const deploy = createStagingJobHandler({
+    ...deps,
+    integratedRevision: (ids) => loadIntegratedRevision(pool, ids),
+    registry: new PgDeploymentRegistry(pool)
   });
 
   const handler: JobHandler = async (job, context) => {
@@ -158,7 +201,7 @@ export async function loadStagingDeployer(
   };
   return {
     queue: STAGING_DEPLOY_QUEUE,
-    handlers: { [STAGING_DEPLOY_JOB_TYPE]: handler },
+    handlers: { [STAGING_DEPLOY_JOB_TYPE]: handler, [STAGING_ROLLBACK_JOB_TYPE]: rollbackHandler(pool, deps) },
     onRecovery: () => settleOrphanedStagingTasks(pool)
   };
 }

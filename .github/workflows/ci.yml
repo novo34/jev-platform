@@ -62,6 +62,17 @@ jobs:
       - name: Install lockfile-pinned production verifier dependencies
         run: npm ci --ignore-scripts --prefix scripts
 
+      # The backup test needs client tools of the server's version, not the image's newer ones.
+      - name: Use PostgreSQL 16 client tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg16"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm -i --network host --user "$(id -u):$(id -g)" -v /tmp:/tmp -e PGPASSWORD postgres:16-alpine %s "$@"\n' "$tool" > "$RUNNER_TEMP/pg16/$tool"
+            chmod +x "$RUNNER_TEMP/pg16/$tool"
+          done
+          echo "JEV_PG_BIN=$RUNNER_TEMP/pg16" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/pg16/pg_dump" --version
+
       - name: Check
         run: npm run check
 
