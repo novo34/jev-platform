@@ -145,6 +145,13 @@ beforeAll(async () => {
        octet_length($6::bytea), encode(sha256($6::bytea), 'hex'), $6, $7)`,
     [ids.attachmentId, orgA, projectA, order.id, `${MARK}.txt`, Buffer.from(`${MARK} contents`), userIds.admin]);
 
+  ids.assetId = randomUUID();
+  await admin.query(
+    `INSERT INTO visual_assets (id, organization_id, project_id, task_id, order_id, request_id, provider, model,
+       instructions, mime_type, width, height, size_bytes, sha256, content, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,'openai','img',$7,'image/png',1,1,octet_length($8::bytea), encode(sha256($8::bytea), 'hex'), $8, $9)`,
+    [ids.assetId, orgA, projectA, ids.taskId, order.id, randomUUID(), MARK, Buffer.from(`${MARK} image`), userIds.admin]);
+
   const task = `/projects/${projectA}/tasks/${ids.taskId}`;
   ids.blueprintId = (await ok("POST", `${task}/blueprint`, { blueprint: blueprint })).blueprint.blueprint_id;
   await ok("POST", `${task}/workflows`);
@@ -227,7 +234,7 @@ const PUBLIC: Record<string, string> = {
 };
 /** Not a session route: the runners' shared secret. No user session opens it. */
 const INTERNAL = ["POST /internal/runs/:jobId/credential", "POST /internal/runs/:jobId/clone-token", "POST /internal/runs/:jobId/github",
-  "POST /internal/runs/:jobId/next-step"];
+  "POST /internal/runs/:jobId/next-step", "POST /internal/runs/:jobId/visual"];
 /** About the caller's own session only. */
 const OWN_SESSION = ["GET /auth/me", "POST /auth/logout"];
 /** Its authorization depends on the action: see CONTROL below. */
@@ -250,6 +257,11 @@ const ROUTES: Record<string, Row> = {
   [`GET ${P}/overview`]: [read404],
   // PLT-025: whoever cannot read the project, CLIENT included, is told nothing is there.
   [`POST ${P}/intake`]: [all403, () => ({ text: "o" })],
+  // PLT-028. Image generation and its review; off here (no image model).
+  [`POST ${P}/tasks/:taskId/visual-assets`]: [all403],
+  [`GET ${P}/visual-assets/:assetId/content`]: [[404, 404, 404, 200]],
+  [`POST ${P}/visual-assets/:assetId/decision`]: [all403, () => ({ decision: "REJECTED" })],
+  [`POST ${P}/visual-assets/:assetId/apply`]: [all403, () => ({ handoffId: ids.handoffId, path: "src/a/x.png" })],
   [`GET ${P}/orders/:orderId/attachments`]: [[404, 404, 404, 200]],
   [`GET ${P}/attachments/:attachmentId/content`]: [[404, 404, 404, 200]],
   [`GET ${P}/report`]: [read404],

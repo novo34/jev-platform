@@ -16,6 +16,7 @@ import { registerBudgetRoutes } from "./budget.js";
 import { registerNotificationRoutes } from "./notifications.js";
 import { registerDashboardRoutes } from "./dashboard.js";
 import { registerIntakeRoutes } from "./intake.js";
+import { registerVisualRoutes, type VisualRoutesOptions } from "./visual.js";
 import { registerCostRoutes } from "./costs.js";
 import { registerProjectOverviewRoutes } from "./project-overview.js";
 import { registerRequirementGraphRoutes } from "./requirement-graph.js";
@@ -38,6 +39,8 @@ interface BuildApiOptions {
   /** PLT-040 PR 6: injectable intent gateway/targets (tests); default builds the real gateway lazily from env. */
   workOrders?: WorkOrderRoutesOptions;
   executionPlan?: ExecutionPlanServiceOptions;
+  /** PLT-028: injectable image gateway/target (tests); default builds it from env. OFF without JEV_IMAGE_MODEL. */
+  visual?: VisualRoutesOptions;
   /** PLT-014: lets the API queue developer runs. Off by default. */
   developerRunner?: boolean;
   /** PLT-016: queue the next step of a plan after a successful run. Off by default: each step pays for a model call. */
@@ -145,6 +148,8 @@ export function buildApi(options: BuildApiOptions = {}) {
       options.developerRunner, options.verifierRunner);
     registerWorkOrderRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerIntakeRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
+    registerVisualRoutes(app, options.pool, { encryptionKey: options.providerEncryptionKey, ...options.visual },
+      options.githubOperations ? control : undefined);
     registerCommandRoutes(app, options.pool, control, { encryptionKey: options.providerEncryptionKey, ...options.workOrders });
     registerExecutionPlanRoutes(app, options.pool, options.executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,

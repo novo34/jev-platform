@@ -51,6 +51,7 @@ export async function loadModelRunner(env: Env, pool: Pool, docker: DockerCli, f
     control: credentials.control,
     cloneToken: credentials.cloneToken,
     chain: credentials.chain,
+    visual: credentials.visual,
     target: { provider, model },
     scope: credentials.scope
   };

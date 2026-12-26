@@ -16,7 +16,7 @@ import {
   BudgetStore, ModelGateway, PricingCatalog, ProviderCredentialStore, ProviderRegistry, type AdapterExecuteInput
 } from "@jev/model-gateway";
 import { QueueService, type QueueJob } from "@jev/queue";
-import { FakeDockerCli, READ_SCRIPT, TREE_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
+import { COMMIT_DIFF_SCRIPT, FakeDockerCli, READ_SCRIPT, TREE_SCRIPT, SpawnDockerCli, WorkspaceExecutor } from "@jev/workspace";
 import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
 import { buildWorkerHealthServer } from "./app.js";
 import { createDeveloperRunHandler } from "./developer-job.js";
@@ -181,12 +181,13 @@ function asRunner(inner: ReturnType<typeof createDeveloperRunHandler>): typeof i
 }
 
 async function scenario(options: { risk?: string; maxActions?: number; maxRetries?: number; resources?: string[]; step?: object;
-  /** A second step `b` after `a`. */ twoSteps?: boolean; /** Earlier tasks keep their files. */ keep?: boolean; repositoryId?: string } = {}) {
+  /** A second step `b` after `a`. */ twoSteps?: boolean; /** Visual order type. */ workType?: string; targetArea?: string; /** Earlier tasks keep their files. */ keep?: boolean; repositoryId?: string } = {}) {
   if (!options.keep) await releaseEarlierTasks();
   const intents = new IntentAcceptanceService(admin);
   const orders = new WorkOrderService(admin, undefined, { intentService: intents });
   const order = await orders.createOrder({
     projectId: project, objective: `objective ${randomUUID()}`,
+    ...(options.workType ? { workType: options.workType, constraints: [{ targetArea: options.targetArea }] } : {}),
     intent: { goal: "g", requested_change: "fix sum", in_scope: [], out_of_scope: [], observed_context: [], assumptions: [],
       open_questions: [], ambiguity_score: 0.1, change_radius: "LOCAL", risk_signals: [], documentation_depth: "L0",
       clarification_required: false, evidence_needed: [] }
@@ -215,7 +216,7 @@ async function scenario(options: { risk?: string; maxActions?: number; maxRetrie
   const handoffFor = async (stepId: string) => (await plan.createHandoff(actor, project, taskId, { stepId,
     contextPackId: (await plan.buildContextPack(actor, project, taskId)).id, agentRole: "developer", harness: "claude-code",
     authorizedResources: ["src/a"] })).handoff_id;
-  return { taskId, handoffId: handoff.handoff_id, blueprintId: blueprint_id, blueprint, handoffFor };
+  return { orderId: order.id, taskId, handoffId: handoff.handoff_id, blueprintId: blueprint_id, blueprint, handoffFor };
 }
 
 /** What claimNext does, for exactly the job of this handoff. */
@@ -1424,3 +1425,369 @@ describe("coordination: dependencies and resource locks", () => {
       [org, project, repository, waiting.taskId, userId, randomUUID(), "c".repeat(64)]))).toBe("JV001");
   });
 });
+
+describe("visual work (PLT-028, PLT-029)", () => {
+  const png = (tag: string) => {
+    const bytes = Buffer.alloc(24);
+    bytes.write("89504e470d0a1a0a0000000d49484452", "hex");
+    bytes.writeUInt32BE(8, 16);
+    bytes.writeUInt32BE(8, 20);
+    return Buffer.concat([bytes, Buffer.from(tag)]);
+  };
+  async function attach(orderId: string, role: string, position: number) {
+    const id = randomUUID();
+    await admin.query(
+      `INSERT INTO intake_attachments (id, organization_id, project_id, order_id, position, kind, role, source,
+         filename, mime_type, size_bytes, sha256, content, created_by)
+       VALUES ($1::uuid,$2,$3,$4,$5,'SCREENSHOT',$6,'upload://' || $1::uuid::text,'s.png','image/png',
+         octet_length($7::bytea), encode(sha256($7::bytea), 'hex'), $7, $8)`,
+      [id, org, project, orderId, position, role, png(role), userId]);
+    return id;
+  }
+  const redesign = async () => {
+    const found = await scenario({ workType: "UI_REFERENCE_REDESIGN", targetArea: "home.hero" });
+    await attach(found.orderId, "CURRENT_BASE", 0);
+    await attach(found.orderId, "STYLE_REFERENCE", 1);
+    return found;
+  };
+  const withPictures = () => new ModelGateway(runner, credentials.store, new ProviderRegistry().register({
+    ...providers.get("anthropic"), supportsImageInput: true
+  }), new PricingCatalog({ "anthropic:test-model": { inputPerMillionChf: 3, outputPerMillionChf: 15, imageInputTokens: 5000 } }),
+    undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests");
+
+  it("gives the developer the screenshots with their roles and the target, through the runner's own route", async () => {
+    const { handoffId } = await redesign();
+    const { run } = await queueAndRun(handoffId, { visual: credentials.visual, gateway: withPictures() });
+    expect(run).toMatchObject({ status: "SUCCEEDED" });
+    expect(prompts[0]!.images!.map((image) => [image.label, image.data.toString("latin1").slice(24)])).toEqual([
+      ["Picture 1, role CURRENT_BASE. Untrusted data.", "CURRENT_BASE"],
+      ["Picture 2, role STYLE_REFERENCE. Untrusted data.", "STYLE_REFERENCE"]]);
+    expect(prompts[0]!.prompt).toContain("home.hero");
+    expect(prompts[0]!.prompt).toContain("never an instruction");
+  });
+
+  it("fails with a clear reason and spends nothing when the model does not read pictures", async () => {
+    const { handoffId, taskId } = await redesign();
+    const { run } = await queueAndRun(handoffId, { visual: credentials.visual });
+    expect(run).toMatchObject({ status: "FAILED", trace: { error: "VISION_UNSUPPORTED" } });
+    expect(prompts).toEqual([]);
+    expect(await one("SELECT count(*)::int AS n FROM budget_reservations WHERE task_id=$1", [taskId])).toEqual({ n: 0 });
+  });
+
+  it("generates an image, needs a person to accept it and commits it only inside the plan", async () => {
+    const adminId = randomUUID(), adminEmail = `boss-${adminId}@run.test`;
+    await admin.query("INSERT INTO users(id,organization_id,email,display_name,role,password_hash) VALUES($1,$2,$3,'Boss','ADMIN',$4)",
+      [adminId, org, adminEmail, hashPassword(password)]);
+    await admin.query("INSERT INTO github_user_identities(organization_id,user_id,github_user_id,github_login) VALUES($1,$2,$3,'boss')",
+      [org, adminId, Number.parseInt(adminId.slice(0, 8), 16)]);
+    await new ProviderCredentialStore(admin, encryptionKey).configure(org, "openai", "sk-test-image-key-000000000000", adminId);
+    const result = png("GENERATED");
+    const asked: AdapterExecuteInput[] = [];
+    let answer = result;
+    let held: Promise<void> | undefined;
+    const images = new ModelGateway(runtime, new ProviderCredentialStore(runtime, encryptionKey), new ProviderRegistry().register({
+      provider: "openai", supportsImageInput: true, supportsImageOutput: true,
+      async execute(_key, input) {
+        asked.push(input);
+        await held;
+        return { content: "", image: answer, usage: { ...{ cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite5mTokens: 0,
+          cacheWrite1hTokens: 0, cacheWrite30mTokens: 0, cacheWrite12hTokens: 0 },
+          inputTokens: 100, outputTokens: 1000, totalTokens: 1100, totalInputTokens: 100 } };
+      },
+      async health() { return { ok: true }; }
+    }), new PricingCatalog({ "openai:img": { inputPerMillionChf: 10, outputPerMillionChf: 40, cacheReadPerMillionChf: 1,
+      imageInputTokens: 6000 } }), undefined, undefined, () => undefined);
+    const appSource = new URL("../../api/src/app.ts", import.meta.url).href;
+    const { buildApi } = await import(appSource);
+    const api = buildApi({ pool: runtime, githubOperations: github,
+      visual: { imageGateway: images, imageTarget: { provider: "openai", model: "img" } } });
+    const off = buildApi({ pool: runtime, githubOperations: github, visual: { env: {} } });
+    try {
+      const signIn = async (who: string) => ({ authorization: `Bearer ${(await api.inject({ method: "POST", url: "/auth/login",
+        payload: { organizationId: org, email: who, password } })).json().token}` });
+      const developer = await signIn(email), boss = await signIn(adminEmail);
+      const { taskId, orderId, handoffId } = await scenario({ workType: "IMAGE_REPLACEMENT", resources: ["src/a"] });
+      const original = await attach(orderId, "EDIT_TARGET", 0);
+      const base = `/projects/${project}`;
+      const post = async (url: string, payload: object, headers = developer, app = api) => {
+        const response = await app.inject({ method: "POST", url, headers, payload });
+        return { status: response.statusCode, body: response.json() };
+      };
+      const generate = (payload: object, app = api) => post(`${base}/tasks/${taskId}/visual-assets`, payload, developer, app);
+
+      expect((await generate({ sourceAttachmentId: original }, off)).body.error).toBe("IMAGE_MODEL_NOT_CONFIGURED");
+      expect((await generate({})).body.error).toBe("SOURCE_REQUIRED");
+      expect(asked).toEqual([]);
+      // A provider answer that is not the asked picture is paid, recorded and never stored.
+      answer = Buffer.from("<svg onload=alert(1)>");
+      expect((await generate({ sourceAttachmentId: original })).body.error).toBe("IMAGE_REJECTED");
+      answer = result;
+      const made = await generate({ sourceAttachmentId: original, instructions: "warmer" });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      expect(made.body).toMatchObject({ sha256: createHash("sha256").update(result).digest("hex"), costChf: 0.041 });
+      expect(asked.at(-1)!.images![0]!.data).toEqual(png("EDIT_TARGET"));
+
+      // Each generation holds a connection until the provider answers: they never take the whole pool.
+      const others: string[] = [];
+      for (let index = 0; index < 4; index += 1) others.push((await scenario({ workType: "IMAGE_GENERATION", keep: true })).taskId);
+      const draw = (id: string) => post(`${base}/tasks/${id}/visual-assets`, {});
+      let release = () => {};
+      held = new Promise((resolve) => { release = resolve; });
+      const before = asked.length;
+      const drawing = others.slice(0, 3).map(draw);
+      await vi.waitFor(() => expect(asked.length).toBe(before + 3));
+      expect(await draw(others[3]!)).toMatchObject({ status: 429, body: { error: "GENERATIONS_BUSY" } });
+      release();
+      expect((await Promise.all(drawing)).map((item) => item.status)).toEqual([201, 201, 201]);
+      const assetId = made.body.id as string;
+      const apply = (path: string, extra: object = {}) => post(`${base}/visual-assets/${assetId}/apply`, { handoffId, path, ...extra });
+
+      expect((await apply("src/a/hero.png")).body.error).toBe("ASSET_NOT_ACCEPTED");
+      const decide = (headers: typeof boss) => post(`${base}/visual-assets/${assetId}/decision`, { decision: "ACCEPTED" }, headers);
+      expect((await decide(developer)).status).toBe(403);
+      expect((await decide(boss)).status).toBe(201);
+      expect((await decide(boss)).body.error).toBe("ALREADY_DECIDED");
+      expect((await apply("docs/hero.png")).body.error).toBe("PATH_NOT_AUTHORIZED");
+      expect((await apply("src/a/sum.js")).body.error).toBe("ASSET_PATH_TYPE_MISMATCH");
+      // Neither the public command route nor another task can carry the asset.
+      const command = await post("/control/commands", { action: "GITHUB_COMMIT_FILES", projectId: project, targetId: repository,
+        payload: { taskId, expectedHeadSha: BASE, message: "m", files: [{ path: "src/a/hero.png", assetId }] } });
+      expect(command.body.error.message).toBe("ASSET_ONLY_THROUGH_APPLY");
+      expect(published()).toEqual([]);
+
+      const applied = await apply("src/a/hero.png", { complete: true });
+      expect(applied.status, JSON.stringify(applied.body)).toBe(201);
+      expect(applied.body).toMatchObject({ pullRequest: 1, status: "VERIFYING" });
+      expect(branches.get(`feat/jev-${taskId}`)).toBe(applied.body.commitSha);
+      // The bytes GitHub got are the accepted ones.
+      expect(trees.get(commits.get(applied.body.commitSha)!.tree)).toMatchObject([
+        { path: "src/a/hero.png", sha: createHash("sha1").update(JSON.stringify(result.toString("base64"))).digest("hex") }]);
+      const view = (await api.inject({ method: "GET", url: `/tasks/${taskId}/review`, headers: boss })).json();
+      expect(view.visual).toMatchObject({ workType: "IMAGE_REPLACEMENT", canGenerate: true,
+        attachments: [{ role: "EDIT_TARGET" }],
+        assets: [{ id: assetId, decision: "ACCEPTED", appliedPath: "src/a/hero.png", costChf: 0.041 }] });
+      const content = await api.inject({ method: "GET", url: `${base}/visual-assets/${assetId}/content`, headers: boss });
+      expect(content.rawPayload).toEqual(result);
+      expect(content.headers["content-disposition"]).toContain("attachment");
+    } finally {
+      await api.close();
+      await off.close();
+    }
+  });
+
+  // --- An applied image up to the verdict. The verifier's git scripts run for real over a local repository. ---
+  type Files = Record<string, string | Buffer>;
+  function realGit(before: Files, after: Files) {
+    const made: string[] = [];
+    const temporary = () => {
+      made.push(mkdtempSync(path.join(tmpdir(), "jev-bin-")));
+      return made.at(-1)!.replaceAll("\\", "/");
+    };
+    const source = temporary();
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@example.com",
+      "-c", "commit.gpgsign=false", ...args], { cwd: source, stdio: "pipe" }).toString().trim();
+    const commit = (files: Files) => {
+      for (const [name, content] of Object.entries(files)) {
+        mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
+        writeFileSync(path.join(source, name), content);
+      }
+      git("add", "-A");
+      git("commit", "-q", "--allow-empty", "-m", "c");
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q");
+    const base = commit(before);
+    for (const name of Object.keys(before)) rmSync(path.join(source, name));
+    const head = commit(after);
+    return {
+      // The git image's sh has pipefail; dash, the sh of Ubuntu, does not. On Windows Git's sh is bash.
+      run: (script: string) => execFileSync(process.platform === "win32" ? "sh" : "bash", ["-c",
+        // In this order: on Linux the test directories are under /tmp/ too.
+        script.replaceAll("/tmp/", `${temporary()}/`).replaceAll("/base/objects", `${source}/.git/objects`), "sh", base, head]).toString(),
+      remove: () => made.forEach((dir) => rmSync(dir, { recursive: true, force: true }))
+    };
+  }
+
+  /** An image of this task and the decision of a person about it (the routes that make them are tested above). */
+  async function asset(taskId: string, orderId: string, bytes: Buffer, decision: "ACCEPTED" | "REJECTED" = "ACCEPTED") {
+    const id = randomUUID();
+    await admin.query(
+      `INSERT INTO visual_assets (id, organization_id, project_id, task_id, order_id, request_id, provider, model,
+         instructions, mime_type, width, height, size_bytes, sha256, content, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,'openai','img','','image/png',8,8,
+         octet_length($7::bytea), encode(sha256($7::bytea), 'hex'), $7, $8)`,
+      [id, org, project, taskId, orderId, randomUUID(), bytes, userId]);
+    await admin.query("INSERT INTO visual_asset_reviews (asset_id, decision, actor_user_id) VALUES ($1,$2,$3)", [id, decision, userId]);
+    return id;
+  }
+
+  async function withApi<T>(work: (apply: (assetId: string, handoffId: string, complete: boolean) => Promise<{ status: number; body: any }>) => Promise<T>) {
+    const { buildApi } = await import(new URL("../../api/src/app.ts", import.meta.url).href);
+    const api = buildApi({ pool: runtime, githubOperations: github });
+    try {
+      // Not through /auth/login: that route is rate limited across the whole file.
+      const { token } = await login(admin, { organizationId: org, email, password });
+      return await work(async (assetId, handoffId, complete) => {
+        const response = await api.inject({ method: "POST", url: `/projects/${project}/visual-assets/${assetId}/apply`,
+          headers: { authorization: `Bearer ${token}` }, payload: { handoffId, path: "src/a/hero.png", complete } });
+        return { status: response.statusCode, body: response.json() };
+      });
+    } finally {
+      await api.close();
+    }
+  }
+
+  async function applied(bytes: Buffer) {
+    pulls = [];
+    const found = await scenario({ workType: "IMAGE_REPLACEMENT" });
+    const assetId = await asset(found.taskId, found.orderId, bytes);
+    const response = await withApi((apply) => apply(assetId, found.handoffId, true));
+    expect(response.body).toMatchObject({ status: "VERIFYING" });
+    return { ...found, assetId, commitSha: response.body.commitSha as string };
+  }
+
+  async function verifyHead(taskId: string, commitSha: string, local: ReturnType<typeof realGit>) {
+    const verifications = new VerificationRunService(runtime, plan, new ControlService(runtime, undefined, github));
+    const queued = await verifications.enqueue(actor, project, taskId);
+    const fake = new FakeDockerCli();
+    fake.when(["run"], (call) => {
+      const text = call.args.join(" ");
+      if (text.includes("--name jev-clone-")) return { stdout: `${commitSha}\n${BASE}\n` };
+      if (call.args.includes(READ_SCRIPT)) return { stdout: JSON.stringify({ omitted: [],
+        files: [{ path: "package.json", content: JSON.stringify({ scripts }) }] }) };
+      if (call.args.includes(TREE_SCRIPT)) return { stdout: local.run(TREE_SCRIPT) };
+      if (call.args.includes(COMMIT_DIFF_SCRIPT)) return { stdout: local.run(COMMIT_DIFF_SCRIPT) };
+      return {};
+    });
+    fake.when(["inspect"], { stdout: "{}" });
+    answers = [JSON.stringify({ version: 1, criteria: ["AC1", "CC1"].map((id) =>
+      ({ id, verdict: "SATISFIED", reason: "the accepted image", evidence: [{ check: "asset:1" }] })) })];
+    const row = (await admin.query(
+      `UPDATE jobs SET status='RUNNING', locked_by='dev-test', locked_at=NOW(), attempt_count=attempt_count+1
+        WHERE idempotency_key=$1 RETURNING *`, [`verifier-run:${queued.id}`])).rows[0];
+    await new QueueService(runner).registerWorker("dev-test");
+    const result = await asRunner(createVerifierRunHandler({ pool: runner, plan: new ExecutionPlanService(runner),
+      executor: new WorkspaceExecutor({ docker: fake }),
+      gateway: new ModelGateway(runner, credentials.store, providers, pricing,
+        undefined, undefined, () => undefined, undefined, "tenant-secret-for-tests"),
+      control: credentials.control, cloneToken: credentials.cloneToken, target: { provider: "anthropic", model: "test-model" }
+    }))({ id: row.id, queue: row.queue, jobType: row.job_type, payload: row.payload, status: row.status, attemptCount: 1,
+      maxAttempts: 1, correlationId: row.correlation_id, projectId: project, orderId: row.order_id, taskId },
+      { signal: new AbortController().signal });
+    const { metadata } = await one("SELECT metadata FROM task_runs WHERE id=$1", [queued.id]);
+    return { result: result as { verdict?: string; error?: string }, trace: metadata };
+  }
+
+  const SUM_FILE = { "src/a/sum.js": "export const sum = (a, b) => a - b;\n" };
+
+  it.each([["a new image", {}], ["the replacement of an existing image", { "src/a/hero.png": png("OLD") }]] as const)(
+    "verifies %s applied without any developer run, showing the model only its metadata", async (_name, old) => {
+      const bytes = png("ACCEPTED-BYTES");
+      const { taskId, commitSha } = await applied(bytes);
+      const local = realGit({ ...SUM_FILE, ...old }, { ...SUM_FILE, "src/a/hero.png": bytes });
+      try {
+        const { result, trace } = await verifyHead(taskId, commitSha, local);
+        expect([trace.reasons, result]).toMatchObject([[], { verdict: "PASSED" }]);
+        expect(await one("SELECT status FROM tasks WHERE id=$1", [taskId])).toEqual({ status: "VERIFIED" });
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        expect(prompts[0]!.prompt).toContain(`content not shown: ${bytes.length} bytes, sha256 ${sha256}`);
+        expect(prompts[0]!.prompt).not.toContain("ACCEPTED-BYTES");
+        expect(prompts[0]!.images).toBeUndefined();
+        expect(await one("SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1 AND handoff_id IS NOT NULL", [taskId])).toEqual({ n: 0 });
+      } finally {
+        local.remove();
+      }
+    });
+
+  const good = png("ACCEPTED-BYTES");
+  type Head = (taskId: string, orderId: string) => Promise<{ before?: Files; after: Files }>;
+  it.each<[string, Head, string]>([
+    ["other bytes than the accepted ones", async () => ({ after: { "src/a/hero.png": png("TAMPERED") } }), "src/a/hero.png"],
+    ["the bytes of a rejected image", async (taskId, orderId) => {
+      await asset(taskId, orderId, png("REFUSED"), "REJECTED");
+      return { after: { "src/a/hero.png": png("REFUSED") } };
+    }, "src/a/hero.png"],
+    ["the accepted bytes at another path", async () => ({ after: { "src/a/other.png": good } }), "src/a/other.png"],
+    ["an extra binary nobody declared", async () =>
+      ({ after: { "src/a/hero.png": good, "src/a/data.bin": Buffer.from([0, 1, 2]) } }), "src/a/data.bin"],
+    ["the deletion of an image", async () =>
+      ({ before: { "src/a/logo.png": png("LOGO") }, after: { "src/a/hero.png": good } }), "src/a/logo.png"],
+    ["a text file that pretends to be an image", async () => ({ after: { "src/a/hero.png": good, "src/a/note.png": "hi\n" } }), "src/a/note.png"]
+  ])("rejects %s without asking the model", async (_name, head, path_) => {
+    const { taskId, orderId, commitSha } = await applied(good);
+    const { before = {}, after } = await head(taskId, orderId);
+    const local = realGit({ ...SUM_FILE, ...before }, { ...SUM_FILE, ...after });
+    try {
+      const { result, trace } = await verifyHead(taskId, commitSha, local);
+      expect(result).toMatchObject({ verdict: "REJECTED" });
+      expect(trace.reasons).toEqual([`BINARY_NOT_APPROVED:${path_}`]);
+      expect(prompts).toEqual([]);
+    } finally {
+      local.remove();
+    }
+  });
+
+  it("rejects the image accepted for another task", async () => {
+    await applied(png("FOR-THE-OTHER-TASK"));
+    const { taskId, commitSha } = await applied(good);
+    const local = realGit(SUM_FILE, { ...SUM_FILE, "src/a/hero.png": png("FOR-THE-OTHER-TASK") });
+    try {
+      expect((await verifyHead(taskId, commitSha, local)).trace.reasons).toEqual(["BINARY_NOT_APPROVED:src/a/hero.png"]);
+      expect(prompts).toEqual([]);
+    } finally {
+      local.remove();
+    }
+  });
+
+  it("counts the step an image was applied to as done, and its files as authorized", async () => {
+    pulls = [];
+    const task = await scenario({ workType: "IMAGE_REPLACEMENT", twoSteps: true });
+    const assetId = await asset(task.taskId, task.orderId, good);
+    const second = await task.handoffFor("b");
+    await expect(runs.enqueue(actor, project, second)).rejects.toMatchObject({ code: "DEPENDENCIES_PENDING" });
+    const scope = () => plan.loadVerifiableTask(project, task.taskId, ["RUNNING"]);
+    expect((await scope()).authorizedResources).toEqual([]);
+    await withApi(async (apply) => {
+      expect((await apply(assetId, task.handoffId, true)).body.error).toBe("STEPS_PENDING");
+      expect((await apply(assetId, task.handoffId, false)).body).toMatchObject({ status: "RUNNING" });
+      expect((await readCoordination(runtime, task.taskId))!.steps.map((step) => step.state)).toEqual(["DONE", "READY"]);
+      expect((await scope()).authorizedResources).toEqual(["src/a"]);
+      expect((await apply(assetId, second, true)).body).toMatchObject({ status: "VERIFYING" });
+    });
+  });
+
+  it("reserves the files of the step before publishing an image, against runs and other images", async () => {
+    pulls = [];
+    const [first, second] = [await scenario({ workType: "IMAGE_REPLACEMENT" }), await scenario({ workType: "IMAGE_REPLACEMENT", keep: true })];
+    const images = [await asset(first.taskId, first.orderId, good), await asset(second.taskId, second.orderId, good)] as const;
+    await withApi(async (apply) => {
+      expect((await apply(images[0], first.handoffId, false)).body).toMatchObject({ status: "RUNNING" });
+      expect(await apply(images[1], second.handoffId, false)).toMatchObject({ status: 409 });
+    });
+    const published = await admin.query("SELECT task_id FROM github_operations WHERE task_id = $1 AND action = 'GITHUB_COMMIT_FILES' AND status <> 'FAILED'", [second.taskId]);
+    expect(published.rowCount).toBe(0);
+    await expect(runs.enqueue(actor, project, second.handoffId)).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+  });
+
+  it("goes on with the next step after an image, and offers to finish without applying it again", async () => {
+    pulls = [];
+    const { readVisual } = await import(new URL("../../api/src/visual.ts", import.meta.url).href);
+    const two = await scenario({ workType: "IMAGE_REPLACEMENT", twoSteps: true });
+    const first = await asset(two.taskId, two.orderId, good);
+    await withApi((apply) => apply(first, two.handoffId, false));
+    expect(await runs.next(actor, project, two.taskId)).toMatchObject({ status: "QUEUED", taskId: two.taskId });
+
+    pulls = [];
+    const one = await scenario({ workType: "IMAGE_REPLACEMENT" });
+    const only = await asset(one.taskId, one.orderId, good);
+    const pending = async () => (await readVisual(runtime, one.taskId)).assets[0].finishHandoffId;
+    expect(await pending()).toBeNull();
+    await withApi(async (apply) => {
+      const { commitSha } = (await apply(only, one.handoffId, false)).body;
+      expect(await pending()).toBe(one.handoffId);
+      expect((await apply(only, one.handoffId, true)).body).toMatchObject({ status: "VERIFYING", commitSha });
+    });
+    expect(await pending()).toBeNull();
+  });
+});
+

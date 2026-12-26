@@ -90,8 +90,8 @@ for the panel today and the channel adapters later; it authorizes and validates 
 
 - Types, attachment kinds, roles and visual rules are those of Foundation (`intake/`, `orders/visual_policy.py`).
   `work_type` holds the type, `orders.attachments` the id, kind and role of each attachment, and
-  `orders.constraints` the target area and repository. A visual order is answered with `manualStagingReview: true`;
-  PLT-025 does not enforce it anywhere else.
+  `orders.constraints` the target area and repository. A visual order is answered with `manualStagingReview: true`,
+  enforced since PLT-028/029 (below).
 - The order goes through the usual intent flow (paid call, project budget). The model gets the text, target and role
   names: never file names, links or bytes. Unlike Foundation, a message without text is refused.
 - Limits: 5 MB per file, 6 attachments and 12 MB per message, 200 MB per project, 1 GB per organization. Only this
@@ -134,6 +134,47 @@ Foundation's `artifact-review` and `documentation-impact` schemas.
 - Limits: content of 200000 characters; the newest 200 artifacts, impacts and tasks are listed; impacts are recorded by
   a person, not derived from the requirement graph; signed verification reports are not an evidence revision.
 - Deploy: apply migration `0051` and both provisioning scripts before the code.
+
+## Visual work (PLT-028, PLT-029)
+
+Rules of Foundation `orders/visual_policy.py`. Code: `apps/api/src/visual.ts`.
+
+**Manual staging review, enforced.** A task whose order is `IMAGE_REPLACEMENT`, `IMAGE_GENERATION`, `IMAGE_EDIT` or
+`UI_REFERENCE_REDESIGN` is approved and merged only while staging shows its last published commit: a READY deployment
+with URL, whose integrated head is that commit and that no other deployment replaced. Otherwise
+`VISUAL_STAGING_REQUIRED` (review decision, merge blockers and merge authorization). Rejecting or asking for changes
+needs nothing.
+
+**Image generation and edit** (OFF unless the API has `JEV_IMAGE_MODEL`; see
+[MODEL_GATEWAY.md](MODEL_GATEWAY.md#pictures-plt-028-plt-029)):
+
+1. `POST /projects/:projectId/tasks/:taskId/visual-assets` (`project:write`): `sourceAttachmentId` (required except
+   for `IMAGE_GENERATION`; PNG, JPEG or WebP of the same order), `instructions`, `size`, `format`. One at a time per
+   task, 10 per task. The answer is stored only if its bytes are the asked type, at most 5 MB and 4096 px; a paid
+   answer that is refused keeps its cost.
+2. The asset is append-only (`visual_assets`: source attachment, request, model, CHF cost, SHA-256).
+   `.../visual-assets/:assetId/decision` (`project:admin`) records one `ACCEPTED` or `REJECTED`, never changed.
+3. `.../visual-assets/:assetId/apply` (`project:write`): `{handoffId, path, complete?}`. Same gate as a developer
+   run (task RUNNING, current plan, granted capability, R0/R1, no open run), path inside the handoff's authorized
+   resources with the extension of its type. The API commits through `GITHUB_COMMIT_FILES` (`{path, assetId,
+   handoffId}`, accepted assets of that task only) and opens the pull request if there is none. `complete` sends the
+   task to `VERIFYING` when no other plan step is pending. `/control/commands` and the runner routes refuse `assetId`.
+   The ledger row (path, size, SHA-256, asset, handoff), which only the control plane writes, is the evidence of
+   the apply: **that step counts as done** for its dependents (also without `complete`) and its authorized resources
+   count in the verification, with no developer run.
+4. Verify, send to staging and review as any task. Binaries in the verification: see
+   [VERIFIER_RUNNER.md](VERIFIER_RUNNER.md#binary-files-plt-028). The review shows original, reference and result beside the
+   staging URL.
+
+Limits: applying needs the task RUNNING; after `CHANGES_REQUESTED` a developer rework run has to take it back
+first, and a task without any developer run has nothing to rework.
+
+**Redesign from screenshots** (`UI_REFERENCE_REDESIGN`): the developer run gets the order's pictures with their role
+and the target component through `POST /internal/runs/:jobId/visual` (`jev_runner` has no access to the table).
+Without target or `STYLE_REFERENCE`: `VISUAL_ORDER_INCOMPLETE`. With a model not declared to read pictures:
+`VISION_UNSUPPORTED`, before any spend. The system prompt states that pictures are untrusted data.
+
+Deploy: apply migration `0052` and both provisioning scripts before the code; API, workers, runners and web together.
 
 ## Audit invariant
 

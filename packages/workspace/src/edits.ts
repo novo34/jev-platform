@@ -148,23 +148,39 @@ export function parseDiffOutput(stdout: string): { changed: string[]; unignored:
 /**
  * PLT-015. `sh -c COMMIT_DIFF_SCRIPT sh <base> <head>` over the objects copied right after the clone:
  * no working tree, no config and no attribute of the repository takes part.
+ * PLT-028: binary files (and images by name) are never printed; they are listed with the SHA-256 and size
+ * of their head blob, so the verifier can match them against accepted assets.
  */
 export const COMMIT_DIFF_SCRIPT = [
   "set -euo pipefail",
   "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1",
   "git init -q --bare --template= /tmp/repo",
   "export GIT_DIR=/tmp/repo GIT_ALTERNATE_OBJECT_DIRECTORIES=/base/objects",
-  'g() { git --no-pager -c core.attributesFile=/dev/null -c core.quotePath=false "$@"; }',
+  "printf '*.[pP][nN][gG] binary\\n*.[jJ][pP][gG] binary\\n*.[jJ][pP][eE][gG] binary\\n*.[wW][eE][bB][pP] binary\\n' > /tmp/attributes",
+  'g() { git --no-pager -c core.attributesFile=/tmp/attributes -c core.quotePath=false "$@"; }',
   "printf 'BEGIN\\0'",
   'g diff-tree -r --raw -z --no-renames "$1" "$2"',
+  'g diff --no-renames --numstat -z "$1" "$2" > /tmp/numstat',
+  // A binary file has "-<TAB>-<TAB>" instead of its line counts.
+  `xargs -0 -r sh -c 'head=$1; shift; for record; do case $record in -*) path=\${record#-?-?}; ` +
+    `if oid=$(git rev-parse -q --verify "$head:$path"); then sum=$(git cat-file blob "$oid" | sha256sum); ` +
+    `printf "BINARY\\0%s\\0%s\\0%s\\0" "$path" "\${sum%% *}" "$(git cat-file -s "$oid")"; ` +
+    `else printf "BINARY\\0%s\\0-\\0%s\\0" "$path" 0; fi;; esac; done' sh "$2" < /tmp/numstat`,
   "printf 'PATCH\\0'",
-  'g diff --no-renames --no-ext-diff --no-textconv --text "$1" "$2"',
+  'g diff --no-renames --no-ext-diff --no-textconv "$1" "$2"',
   "printf '\\0END'"
 ].join("\n");
 
-export interface DiffEntry { path: string; status: string; oldMode: string; newMode: string }
+export interface DiffEntry {
+  path: string; status: string; oldMode: string; newMode: string;
+  /** Only for binary files; `sha256` is null when the head no longer has the file. */
+  binary?: { sha256: string | null; size: number };
+}
 
-/** `BEGIN NUL (:modes shas status NUL path NUL)* PATCH NUL patch NUL END`; null for anything else (e.g. truncated). */
+/**
+ * `BEGIN NUL (:modes shas status NUL path NUL)* (BINARY NUL path NUL sha256 NUL size NUL)* PATCH NUL patch NUL END`;
+ * null for anything else (e.g. truncated).
+ */
 export function parseCommitDiff(stdout: string): { entries: DiffEntry[]; patch: string } | null {
   if (!stdout.startsWith("BEGIN\0") || !stdout.endsWith("\0END")) return null;
   const fields = stdout.slice(6, -4).split("\0");
@@ -174,6 +190,12 @@ export function parseCommitDiff(stdout: string): { entries: DiffEntry[]; patch: 
     const match = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])/.exec(fields[i]!);
     if (!match || !fields[i + 1]) return null;
     entries.push({ path: fields[i + 1]!, status: match[3]!, oldMode: match[1]!, newMode: match[2]! });
+  }
+  for (; fields[i] === "BINARY"; i += 4) {
+    const entry = entries.find((item) => item.path === fields[i + 1]);
+    const [sha256, size] = [fields[i + 2] ?? "", fields[i + 3] ?? ""];
+    if (!entry || !/^([0-9a-f]{64}|-)$/.test(sha256) || !/^\d+$/.test(size)) return null;
+    entry.binary = { sha256: sha256 === "-" ? null : sha256, size: Number(size) };
   }
   return fields[i] === "PATCH" ? { entries, patch: fields.slice(i + 1).join("\0") } : null;
 }

@@ -1,6 +1,7 @@
 import React, { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api.js";
 import { Badge, when } from "./Dashboard.js";
+import { VisualReview, type VisualData } from "./Visual.js";
 
 // PLT-021. Human review of one task. The server says what exists and what is
 // allowed; a decision carries the deployment and SHA shown on this screen.
@@ -36,6 +37,8 @@ interface ReviewData {
     reasons: string[]; criteria: Array<{ id: string; criterion: string; verdict: string; reason: string }>;
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
   canJustify: boolean;
+  canWrite?: boolean;
+  visual?: VisualData | null;
   hygiene: { commitSha: string; status: string; blockers: string[]; hygieneOnly: boolean;
     health?: { cleanup_debt_score: number; baseline_cleanup_debt_score: number };
     report?: { classifications: Array<{ item: string; classification: string }> };
@@ -57,6 +60,7 @@ const REASON: Record<string, string> = {
   NO_STAGING_DEPLOYMENT: "La tarea no tiene un despliegue de staging.",
   STAGING_NOT_READY: "El despliegue de staging no está listo.",
   STAGING_URL_MISSING: "El despliegue no tiene una URL web válida.",
+  VISUAL_STAGING_REQUIRED: "Es un pedido visual: hace falta un despliegue de staging listo, con URL, del último commit de la tarea y sin otro despliegue posterior.",
   REVISION_NOT_INTEGRATED: "No consta qué commit de la tarea contiene la revisión desplegada.",
   NO_PULL_REQUEST: "La tarea no tiene una única pull request registrada.",
   ALREADY_MERGED: "La pull request ya se fusionó.",
@@ -407,6 +411,10 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               </ul>}
             </>}
           </Panel> : null}
+
+        {data.visual ? <VisualReview visual={data.visual} projectId={data.task.projectId} taskId={data.task.id}
+          stagingUrl={staging?.url ?? null} canDecide={data.canJustify} canWrite={data.canWrite === true}
+          onChanged={load} onExpired={onExpired} /> : null}
 
         <Panel id="staging" title="Staging">
           {staging ? <>

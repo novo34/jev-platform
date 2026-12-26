@@ -89,7 +89,9 @@ const publicTree = z.object({ truncated: z.boolean().optional(),
 const publicCommit = z.object({ message: z.string(), tree: z.object({ sha: gitSha }), parents: z.array(z.object({ sha: gitSha })) });
 const createdObject = z.object({ sha: gitSha });
 
-export type GitHubFileChange = { path: string; content: string } | { path: string; delete: true };
+/** `binary` never comes from a command: GitHubOperations fills it from an accepted visual asset (PLT-028). */
+export type GitHubFileChange = { path: string; content: string } | { path: string; delete: true } | { path: string; binary: Buffer };
+const MAX_BINARY_BYTES = 5 * 1024 * 1024;
 
 /** Names that a case- and normalization-insensitive checkout would treat as one. */
 const foldName = (name: string) => name.normalize("NFC").toLowerCase();
@@ -114,6 +116,9 @@ function assertFileChanges(files: readonly GitHubFileChange[]): void {
     if (leaves.has(folded)) throw new GitHubError("GITHUB_INVALID_REQUEST");
     leaves.add(folded);
     if ("content" in file) bytes += Buffer.byteLength(file.content);
+    if ("binary" in file && (!file.binary.length || file.binary.length > MAX_BINARY_BYTES)) {
+      throw new GitHubError("GITHUB_INVALID_REQUEST");
+    }
   }
   if (!files.length || files.length > 100 || bytes > 1_000_000 || [...leaves].some((leaf) => directories.has(leaf))) {
     throw new GitHubError("GITHUB_INVALID_REQUEST");
@@ -439,7 +444,8 @@ export class GitHubAppClient {
     const changes = [];
     for (const [index, file] of input.files.entries()) {
       const sha = "delete" in file ? null
-        : await post("/git/blobs", { content: Buffer.from(file.content).toString("base64"), encoding: "base64" });
+        : await post("/git/blobs", { content: ("binary" in file ? file.binary : Buffer.from(file.content)).toString("base64"),
+          encoding: "base64" });
       changes.push({ path: file.path, mode: modes[index] ?? "100644", type: "blob", sha });
     }
     const tree = await post("/git/trees", { base_tree: baseTree, tree: changes });

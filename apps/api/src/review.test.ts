@@ -334,6 +334,46 @@ const done = (task: string) => runtime.query("SELECT jev_transition_task($1,'DON
 const promotionOf = (extra: object = {}) => ({ status: "PROMOTED_TO_MAIN", source_commit: head,
   production_pr: "https://github.com/owner/review/pull/9", promoted_commit: promoted, promoted_migration_ids: [], ...extra });
 
+describe("PLT-028/029 visual tasks need their commit on staging", () => {
+  /** The same fixture, born from a UI redesign order. */
+  async function visual(options: Parameters<typeof inReview>[0] = {}) {
+    const general = orderId;
+    orderId = (await pool.query(
+      "INSERT INTO orders (project_id, objective, work_type) VALUES ($1,'hero','UI_REFERENCE_REDESIGN') RETURNING id", [project]
+    )).rows[0].id;
+    try { return await inReview(options); } finally { orderId = general; }
+  }
+  const later = (task: string) => ledger(task, "GITHUB_COMMIT_FILES",
+    { commit: { sha: "d".repeat(40) }, files: [{ path: "public/hero.png", bytes: 1 }] }, new Date(Date.now() + 60_000));
+
+  it("refuses approval when staging does not show the last commit or was deployed over", async () => {
+    const stale = await visual();
+    await later(stale.task);
+    const view = (await review(stale.task)).json();
+    expect(view.visual).toMatchObject({ workType: "UI_REFERENCE_REDESIGN", canGenerate: false, assets: [] });
+    expect(view.actions.approve.reasons).toEqual(["VISUAL_STAGING_REQUIRED"]);
+    expect((await decide(stale, "APPROVED")).json().error.message).toBe("VISUAL_STAGING_REQUIRED");
+    // Sending it back or rejecting it does not need a comparison.
+    expect((await decide(stale, "REJECTED", "admin", { comment: "no" })).statusCode).toBe(200);
+
+    const replaced = await visual();
+    await deploy((await inReview()).task, "f".repeat(40));
+    expect((await decide(replaced, "APPROVED")).json().error.message).toBe("VISUAL_STAGING_REQUIRED");
+    expect(await approvals(replaced.task)).toEqual([]);
+  });
+
+  it("approves what staging shows, and blocks the merge once that stops being true", async () => {
+    const f = await visual();
+    expect((await decide(f, "APPROVED")).statusCode).toBe(200);
+    expect((await review(f.task)).json().actions.merge.reasons).not.toContain("VISUAL_STAGING_REQUIRED");
+    await deploy((await inReview()).task, "f".repeat(40));
+    expect((await review(f.task)).json().actions.merge.reasons).toContain("VISUAL_STAGING_REQUIRED");
+    const refused = await merge(f.task);
+    expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+    expect(await status(f.task)).toBe("APPROVED");
+  });
+});
+
 describe("PLT-013 promotion to main", () => {
   it("merges an approved task into DONE with its promotion, confirmed migrations and nothing in production", async () => {
     const f = await approved(addMigration, { migrationIds: [MIGRATION] });

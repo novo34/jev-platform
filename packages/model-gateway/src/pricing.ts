@@ -47,6 +47,11 @@ function validRate(value: unknown): value is PriceRate {
         (rate.maxPromptTokens as number) > MAX_TIER_PROMPT_TOKENS)) {
     return false;
   }
+  if (rate.imageInputTokens !== undefined &&
+      (!Number.isSafeInteger(rate.imageInputTokens) || (rate.imageInputTokens as number) < 1_000 ||
+        (rate.imageInputTokens as number) > 100_000)) {
+    return false;
+  }
   return true;
 }
 
@@ -136,6 +141,11 @@ export class PricingCatalog {
       }
     }
     return missing;
+  }
+
+  /** Most input tokens of one picture; undefined when the model is not declared to read pictures. */
+  imageInputTokens(provider: string, model: string): number | undefined {
+    return this.rateFor(provider, model)?.imageInputTokens;
   }
 
   has(provider: ModelProvider | string, model: string): boolean {

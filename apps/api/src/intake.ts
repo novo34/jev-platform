@@ -211,8 +211,32 @@ export async function submitIntake(
   return { order, manualStagingReview: type !== "GENERAL" };
 }
 
-const uuid = { type: "string", format: "uuid" } as const;
-const params = (...names: string[]) => ({
+/** A reader of the project; CLIENT, like in the project screen, is not one. Everything else is "not there". */
+export async function projectReader(pool: Pool, request: Parameters<typeof requireAuthenticatedUser>[1], projectId: string) {
+  const actor = await requireAuthenticatedUser(pool, request);
+  if (actor.role === "CLIENT") throw new IntakeError(404, "NOT_FOUND");
+  await authorizeProject(pool, actor, projectId, "project:read").catch((error: unknown) => {
+    throw error instanceof AuthError ? new IntakeError(404, "NOT_FOUND") : error;
+  });
+  return actor;
+}
+
+/** Stored bytes leave as a download; an <img> may still show a raster image, which is all the panel previews. */
+export function sendStored(reply: FastifyReply, mime: string, filename: string, content: Buffer) {
+  const ascii = filename.replace(/[^\w.\- ]/g, "_");
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return reply
+    .header("Content-Type", mime === "text/plain" ? "text/plain; charset=utf-8" : mime)
+    .header("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`)
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+    .header("Cross-Origin-Resource-Policy", "same-origin")
+    .send(content);
+}
+
+export const uuid = { type: "string", format: "uuid" } as const;
+export const params = (...names: string[]) => ({
   type: "object", required: names, properties: Object.fromEntries(names.map((name) => [name, uuid]))
 });
 const body = {
@@ -241,7 +265,7 @@ function decode(base64: string | undefined): Buffer | undefined {
   return bytes;
 }
 
-function answer(reply: FastifyReply, error: unknown) {
+export function answer(reply: FastifyReply, error: unknown) {
   if (error instanceof IntakeError) return reply.code(error.status).send({ error: error.code, failures: error.failures });
   if (!(error instanceof AuthError)) reply.log.error(error);
   return fail(reply, error);
@@ -287,16 +311,6 @@ export function registerIntakeRoutes(app: FastifyInstance, pool: Pool, options: 
     }
   );
 
-  /** A reader of the project; CLIENT, like in the project screen, is not one. Everything else is "not there". */
-  async function reader(request: Parameters<typeof requireAuthenticatedUser>[1], projectId: string) {
-    const actor = await requireAuthenticatedUser(pool, request);
-    if (actor.role === "CLIENT") throw new IntakeError(404, "NOT_FOUND");
-    await authorizeProject(pool, actor, projectId, "project:read").catch((error: unknown) => {
-      throw error instanceof AuthError ? new IntakeError(404, "NOT_FOUND") : error;
-    });
-    return actor;
-  }
-
   app.get<{ Params: { projectId: string; orderId: string } }>(
     "/projects/:projectId/orders/:orderId/attachments",
     { schema: { params: params("projectId", "orderId") } },
@@ -304,7 +318,7 @@ export function registerIntakeRoutes(app: FastifyInstance, pool: Pool, options: 
       reply.header("Cache-Control", "no-store");
       try {
         const { projectId, orderId } = request.params;
-        const actor = await reader(request, projectId);
+        const actor = await projectReader(pool, request, projectId);
         const order = (await pool.query(
           `SELECT o.work_type, o.constraints FROM orders o JOIN projects p ON p.id = o.project_id
             WHERE o.id = $1 AND o.project_id = $2 AND p.organization_id = $3`,
@@ -331,23 +345,13 @@ export function registerIntakeRoutes(app: FastifyInstance, pool: Pool, options: 
       reply.header("Cache-Control", "no-store");
       try {
         const { projectId, attachmentId } = request.params;
-        const actor = await reader(request, projectId);
+        const actor = await projectReader(pool, request, projectId);
         const found = (await pool.query(
           `SELECT filename, mime_type, content FROM intake_attachments
             WHERE id = $1 AND project_id = $2 AND organization_id = $3 AND content IS NOT NULL`,
           [attachmentId, projectId, actor.organizationId])).rows[0];
         if (!found) throw new IntakeError(404, "NOT_FOUND");
-        const ascii = found.filename.replace(/[^\w.\- ]/g, "_");
-        const encoded = encodeURIComponent(found.filename).replace(/['()*]/g,
-          (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-        // Always a download; an <img> may still show a raster image, which is all the panel previews.
-        return reply
-          .header("Content-Type", found.mime_type === "text/plain" ? "text/plain; charset=utf-8" : found.mime_type)
-          .header("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`)
-          .header("X-Content-Type-Options", "nosniff")
-          .header("Content-Security-Policy", "default-src 'none'; sandbox")
-          .header("Cross-Origin-Resource-Policy", "same-origin")
-          .send(found.content);
+        return sendStored(reply, found.mime_type, found.filename, found.content);
       } catch (error) {
         return answer(reply, error);
       }

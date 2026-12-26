@@ -56,8 +56,14 @@ export function assertMigrationsConfirmed(confirmed: { migrationIds?: string[]; 
   }
 }
 
+/** Foundation orders/visual_policy.py: these always need a person looking at staging. */
+export const VISUAL_WORK_TYPES: readonly string[] = ["IMAGE_REPLACEMENT", "IMAGE_GENERATION", "IMAGE_EDIT", "UI_REFERENCE_REDESIGN"];
+
 export interface ReviewState {
   status: string;
+  workType: string;
+  /** Last commit the controlled writer published for the task. */
+  publishedSha: string | null;
   repository: { id: string; fullName: string } | null;
   deployment: { id: string; status: string; url: string | null; revision: string; createdAt: Date;
     environment: string; newerRevision: string | null } | null;
@@ -80,8 +86,11 @@ export async function documentationBlocked(db: Queryable, taskId: string): Promi
 
 export async function readReviewState(db: Queryable, projectId: string, taskId: string): Promise<ReviewState | null> {
   const task = (await db.query(
-    `SELECT t.status, r.id AS repository_id, r.full_name
-       FROM tasks t LEFT JOIN repositories r ON r.id = t.repository_id
+    `SELECT t.status, r.id AS repository_id, r.full_name, o.work_type,
+            (SELECT g.result->'commit'->>'sha' FROM github_operations g WHERE g.task_id = t.id
+               AND g.action IN ('GITHUB_COMMIT_FILES','GITHUB_WRITE_FILE') AND g.status = 'SUCCESS'
+             ORDER BY g.created_at DESC, g.command_id DESC LIMIT 1) AS published_sha
+       FROM tasks t LEFT JOIN repositories r ON r.id = t.repository_id LEFT JOIN orders o ON o.id = t.order_id
       WHERE t.id = $1 AND t.project_id = $2`, [taskId, projectId])).rows[0];
   if (!task) return null;
 
@@ -120,6 +129,8 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
 
   return {
     status: task.status,
+    workType: task.work_type ?? "GENERAL",
+    publishedSha: task.published_sha ?? null,
     repository: task.repository_id ? { id: task.repository_id, fullName: task.full_name } : null,
     deployment: d ? { id: d.id, status: d.status, url: /^https?:\/\//i.test(d.url ?? "") ? d.url : null,
       revision: d.revision, createdAt: d.created_at, environment: d.name, newerRevision: d.newer_revision } : null,
@@ -129,6 +140,19 @@ export async function readReviewState(db: Queryable, projectId: string, taskId: 
     pullRequest: task.full_name && Number.isSafeInteger(number) && number > 0
       ? { number, url: `https://github.com/${task.full_name}/pull/${number}` } : null
   };
+}
+
+/**
+ * PLT-028/029: why a visual task cannot be approved or merged yet. Nobody can compare what staging does not
+ * show: it needs a READY deployment with URL of exactly the task's last commit, not replaced afterwards.
+ */
+export function visualStagingBlockers(state: ReviewState): string[] {
+  if (!VISUAL_WORK_TYPES.includes(state.workType)) return [];
+  const d = state.deployment;
+  if (!d) return ["VISUAL_STAGING_REQUIRED"];
+  const current = d.status === "READY" && d.url && !d.newerRevision && state.commitSha
+    && state.commitSha === state.publishedSha;
+  return current ? [] : ["VISUAL_STAGING_REQUIRED"];
 }
 
 const notInReview = (status: string) => status !== "AWAITING_HUMAN" && status !== "APPROVED";
@@ -150,7 +174,7 @@ export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHA
   }
   if (!state.pullRequest) reasons.push("NO_PULL_REQUEST");
   if (state.documentationBlocked) reasons.push("DOCUMENTATION_IMPACT_UNRESOLVED");
-  return reasons;
+  return [...reasons, ...visualStagingBlockers(state)];
 }
 
 /** Active states with no direct way to REJECTED: an idle task there can hold what another one waits for, and vice versa. */

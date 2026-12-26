@@ -519,3 +519,9 @@ blockquote {
 blockquote {
   margin: 0;
 }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 0.75rem; }
+.compare figure { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.compare img { display: block; max-width: 100%; height: auto; }
+.visual-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.budget-form label.check { display: flex; align-items: center; gap: 0.5rem; }
+.budget-form label.check input { width: auto; }

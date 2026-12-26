@@ -5,7 +5,9 @@ import type { DiffEntry } from "@jev/workspace";
 // is untrusted data.
 
 export type EvidenceType =
-  | "CI" | "BUILD" | "TEST" | "LINT" | "DIFF" | "STAGING_DEPLOYMENT" | "API" | "BROWSER" | "E2E" | "DATABASE" | "HYGIENE" | "OTHER";
+  | "CI" | "BUILD" | "TEST" | "LINT" | "DIFF" | "STAGING_DEPLOYMENT" | "API" | "BROWSER" | "E2E" | "DATABASE" | "HYGIENE"
+  /** PLT-028: a binary of the diff is the image a person accepted. No required evidence asks for it. */
+  | "ASSET" | "OTHER";
 
 export interface Evidence {
   /** Cited by the model. */
@@ -23,6 +25,8 @@ export interface FileDiff {
   /** Line number -> [text, changed], for the new and the old side of the hunks. */
   added: Map<number, [string, boolean]>;
   removed: Map<number, [string, boolean]>;
+  /** Shown instead of lines: metadata of an approved binary. */
+  note?: string;
 }
 
 /** Null when the patch cannot be read one section per changed file (binary, type change, truncated). */
@@ -52,8 +56,23 @@ export function renderDiff(files: FileDiff[]): string {
   return files.map((file) => {
     const removed = [...file.removed].filter(([, [, changed]]) => changed).map(([n, [text]]) => `-${n}: ${text}`);
     const added = [...file.added].map(([n, [text, changed]]) => `${changed ? "+" : " "}${n}: ${text}`);
-    return [`=== ${file.status} ${file.path}`, ...removed, ...added].join("\n");
+    return [`=== ${file.status} ${file.path}`, ...(file.note ? [file.note] : []), ...removed, ...added].join("\n");
   }).join("\n");
+}
+
+/** An image a controlled apply published for this task, as the server's GitHub ledger recorded it. */
+export interface AppliedAsset { path: string; sha256: string; bytes: number }
+
+/** PLT-028: a binary change passes only as the exact bytes of an accepted image at its own path. */
+export function matchBinaries(entries: DiffEntry[], assets: readonly AppliedAsset[]) {
+  const approved: DiffEntry[] = [], rejected: string[] = [];
+  for (const entry of entries.filter((item) => item.binary)) {
+    const { sha256, size } = entry.binary!;
+    if ((entry.status === "A" || entry.status === "M") && entry.newMode.startsWith("100") &&
+      assets.some((asset) => asset.path === entry.path && asset.sha256 === sha256 && asset.bytes === size)) approved.push(entry);
+    else rejected.push(`BINARY_NOT_APPROVED:${entry.path}`);
+  }
+  return { approved, rejected: rejected.slice(0, 50) };
 }
 
 const TEST_FILE = /(^|\/)(__tests__|tests?|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$/i;

@@ -156,6 +156,14 @@ BEGIN
   END IF;
 END;
 $jev_learning_revoke$;
+-- PLT-028 generated images and their one review: append-only (INSERT below).
+DO $jev_visual_revoke$
+BEGIN
+  IF pg_catalog.to_regclass('public.visual_assets') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.visual_assets, public.visual_asset_reviews FROM PUBLIC, jev_runtime;
+  END IF;
+END;
+$jev_visual_revoke$;
 -- PLT-030: audit history. Clear stale rights; only INSERT is granted again (below).
 REVOKE ALL ON TABLE audit_events FROM PUBLIC, jev_runtime;
 -- PLT-014: developer runs. Clear stale rights, then INSERT and a few columns only (below).
@@ -321,6 +329,9 @@ DO $jev_intake_grant$
 BEGIN
   IF pg_catalog.to_regclass('public.intake_attachments') IS NOT NULL THEN
     GRANT INSERT ON TABLE public.intake_attachments TO jev_runtime;
+  END IF;
+  IF pg_catalog.to_regclass('public.visual_assets') IS NOT NULL THEN
+    GRANT INSERT ON TABLE public.visual_assets, public.visual_asset_reviews TO jev_runtime;
   END IF;
 END;
 $jev_intake_grant$;

@@ -21,6 +21,7 @@ import {
   type ProviderAdapter
 } from "./types.js";
 import type { CostEstimate } from "./pricing.js";
+import { IMAGE_OUTPUT_TOKEN_BOUND } from "./images.js";
 
 export interface GatewayAlert {
   code: "COST_NOT_ESTIMABLE" | "COST_ABOVE_BUDGET_BOUND" | "PROMPT_UNSTABLE_CONTENT";
@@ -322,8 +323,10 @@ export class ModelGateway {
       : undefined;
     const timeoutMs = request.timeoutMs ?? 120_000;
     const maxRetries = request.maxRetries ?? 1;
-    const maxOutputTokens = request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-    const inputBound = inputTokenUpperBound(promptText, built);
+    const maxOutputTokens = request.imageOutput ? IMAGE_OUTPUT_TOKEN_BOUND
+      : request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+    const pictures = request.images?.length ?? 0;
+    const textBound = inputTokenUpperBound(promptText, built);
     // A per-provider retry limit alone does not cap fallback spending.
     let remainingProviderAttempts = 8;
     let previousProvider: ModelProvider | undefined;
@@ -331,6 +334,20 @@ export class ModelGateway {
 
     for (const target of request.targets) {
       if (remainingProviderAttempts === 0) break;
+      // PLT-028/029: pictures only reach a model declared to read them, priced per picture.
+      const perPicture = this.pricing.imageInputTokens(target.provider, target.model);
+      const adapterFor = this.providers.has(target.provider) ? this.providers.get(target.provider) : undefined;
+      const refused = request.imageOutput && !adapterFor?.supportsImageOutput ? "IMAGE_OUTPUT_UNSUPPORTED" as const
+        : pictures && (!adapterFor?.supportsImageInput || perPicture === undefined) ? "VISION_UNSUPPORTED" as const
+        : undefined;
+      if (refused) {
+        await this.recordFailure(request, target.provider, target.model, "BLOCKED", 0, 0, previousProvider, refused);
+        lastError = new ModelGatewayError(refused,
+          `${target.provider}/${target.model} is not configured for ${refused === "VISION_UNSUPPORTED" ? "image input" : "image output"}`);
+        previousProvider = target.provider;
+        continue;
+      }
+      const inputBound = textBound + pictures * (perPicture ?? 0);
       // Every applicable rate (input, output, and cache read for providers that
       // cache automatically) must exist BEFORE any call; never defaulted.
       const cacheDecision = this.cachePolicy.decide(target.provider);
@@ -383,7 +400,7 @@ export class ModelGateway {
       }
 
       if (this.pricing.exceedsTier(
-        target.provider, target.model, estimatePromptTokens(promptText)
+        target.provider, target.model, estimatePromptTokens(promptText) + pictures * (perPicture ?? 0)
       )) {
         await this.recordFailure(
           request,
@@ -534,6 +551,8 @@ export class ModelGateway {
             ...(built ? { built } : {}),
             maxOutputTokens,
             timeoutMs,
+            ...(pictures ? { images: request.images } : {}),
+            ...(request.imageOutput ? { imageOutput: request.imageOutput } : {}),
             ...(explicitCache ? { cache: { ...cacheOptions, enabled: cacheActive } } : {})
           });
           break;
@@ -694,7 +713,9 @@ export class ModelGateway {
       };
     }
 
-    if (lastError instanceof ModelGatewayError && lastError.code === "PRICING_REQUIRED") throw lastError;
+    // Reasons a person can act on keep their own code.
+    if (lastError instanceof ModelGatewayError &&
+        ["PRICING_REQUIRED", "VISION_UNSUPPORTED", "IMAGE_OUTPUT_UNSUPPORTED"].includes(lastError.code)) throw lastError;
     throw new ModelGatewayError(
       "ALL_PROVIDERS_FAILED",
       lastError instanceof Error ? lastError.message : "all providers failed"

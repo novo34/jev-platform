@@ -23,11 +23,21 @@ export function stepStates(blueprint: ExecutionBlueprintDocument, done: Readonly
   });
 }
 
-/** Steps with a developer run that ended well for exactly this blueprint revision. */
+/**
+ * SQL over `execution_step_handoffs h`: a person applied an accepted image for this handoff (PLT-028).
+ * The ledger is written by the control plane only, so it is evidence without a developer run.
+ */
+export const APPLIED_OPERATION = `SELECT o.created_at FROM github_operations o
+  WHERE o.task_id = h.task_id AND o.action = 'GITHUB_COMMIT_FILES' AND o.status = 'SUCCESS'
+    AND o.handoff_id = h.id`;
+export const APPLIED_HANDOFF = `EXISTS (${APPLIED_OPERATION})`;
+
+/** Steps done for exactly this blueprint revision: a developer run that ended well, or an applied image. */
 export async function succeededSteps(db: Db, taskId: string, blueprint: ExecutionBlueprintDocument): Promise<Set<string>> {
   const rows = (await db.query(
-    `SELECT DISTINCT h.step_id FROM task_runs r JOIN execution_step_handoffs h ON h.id = r.handoff_id
-      WHERE r.task_id = $1 AND r.status = 'SUCCEEDED' AND h.blueprint_id = $2 AND h.blueprint_revision = $3`,
+    `SELECT DISTINCT h.step_id FROM execution_step_handoffs h
+      WHERE h.task_id = $1 AND h.blueprint_id = $2 AND h.blueprint_revision = $3 AND (${APPLIED_HANDOFF}
+        OR EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = h.id AND r.task_id = h.task_id AND r.status = 'SUCCEEDED'))`,
     [taskId, blueprint.blueprint_id, blueprint.revision])).rows;
   return new Set(rows.map((row) => row.step_id as string));
 }
