@@ -160,6 +160,26 @@ Every provider attempt (first call, retry, cache failover and fallback) is guard
 
 **Limits of the guarantee.** It covers calls made through the Model Gateway. The bound depends on the configured pricing being correct and on the provider honouring the output cap. The development harnesses (`accept:gateway`, `accept:cache`) also need a policy for their project.
 
+## Pictures (PLT-028, PLT-029)
+
+Both use the normal call path: ownership, CHF price, budget reservation, one `model_provider_calls` row and one cost
+event.
+
+- **Input** (`images` in the request): only OpenAI and Anthropic adapters, and only when the model's price entry has
+  `imageInputTokens`. That field is the operator's statement that the model reads pictures and the MOST input tokens
+  one picture can cost (1000 to 100000). Absent: `VISION_UNSUPPORTED` with nothing reserved. The reservation is text
+  bytes plus `imageInputTokens` per picture. Take the figure from the provider's image token rules for the largest
+  picture accepted here (up to 5 MB); when in doubt use 50000, which is above the published tile and patch formulas
+  known when this was written, and check it against the first real `usage`.
+- **Output** (`imageOutput`): OpenAI only, `/images/generations` and `/images/edits`, one image, `quality: medium`,
+  no retries, no fallback. The reservation uses 10000 output tokens (`IMAGE_OUTPUT_TOKEN_BOUND`). Price the model at
+  its dearest input rate (image input) and its image output rate; OpenAI entries also need
+  `cacheReadPerMillionChf`. A cost above the reservation raises `COST_ABOVE_BUDGET_BOUND`.
+- Activation: `JEV_IMAGE_MODEL=openai:<model>` on the API, its entry in `JEV_MODEL_PRICING_JSON`, the OpenAI
+  credential and the project budget. There is no default model.
+- **Not verified against the real API**: request and response shapes come from the official `openai-python` SDK and
+  OpenAPI description; no call was made and the token bounds were not measured.
+
 ## Live verification
 
 CI uses deterministic fake adapters and real PostgreSQL. Final PLT-009 acceptance still requires live DeepSeek and OpenAI/Codex calls after credentials are configured through the secure credential path. (Actualizado 2026-11-17: completada, ver evidencia en el estado de la aceptación más abajo.)

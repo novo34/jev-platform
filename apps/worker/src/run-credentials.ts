@@ -86,6 +86,15 @@ export async function loadRunCredentials(
     control,
     /** PLT-016: no choice travels with the request; the API computes the step or does nothing. */
     chain: () => post("next-step", {}),
+    /** PLT-029: the screenshots of this run's UI redesign; the runner never reads them from the database. */
+    async visual() {
+      const body = await post("visual", {});
+      return {
+        workType: String(body.workType), targetArea: typeof body.targetArea === "string" ? body.targetArea : null,
+        images: (body.images as Array<{ role: string; mimeType: string; data: string }>).map((image) =>
+          ({ role: image.role, mimeType: image.mimeType, data: Buffer.from(image.data, "base64") }))
+      };
+    },
     async cloneToken(_projectId: string, repoFullName: string): Promise<{ token: string }> {
       const body = await post("clone-token", {});
       if (body.repoFullName !== repoFullName || typeof body.token !== "string") {

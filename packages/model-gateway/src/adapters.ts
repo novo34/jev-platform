@@ -5,11 +5,14 @@ import {
   type AdapterCacheOptions,
   type CacheSupport,
   type CacheTtl,
+  type GatewayImage,
+  type ImageOutput,
   type ModelProvider,
   type ProviderAdapter,
   type ProviderHealth
 } from "./types.js";
 import type { BuiltPrompt } from "./prompt-builder.js";
+import { IMAGE_MAX_BYTES } from "./images.js";
 import { DEFAULT_PROJECT_TTL, DEFAULT_TASK_TTL } from "./cache-policy.js";
 import { mapAnthropicUsage, mapDeepSeekUsage, mapOpenAIUsage } from "./usage.js";
 
@@ -57,7 +60,8 @@ async function fetchJsonWithTimeout(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  timeoutMs: number
+  timeoutMs: number,
+  maxBytes?: number
 ): Promise<{ response: Response; body: any }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -67,7 +71,7 @@ async function fetchJsonWithTimeout(
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
     receivedStatus = response.status;
     receivedRetryAfterMs = parseRetryAfterMs(response.headers.get("Retry-After"));
-    const body = await response.json().catch((error: unknown) => {
+    const body = await (maxBytes ? boundedJson(response, maxBytes) : response.json()).catch((error: unknown) => {
       if (controller.signal.aborted) throw error;
       return null;
     });
@@ -106,6 +110,22 @@ async function fetchJsonWithTimeout(
     clearTimeout(timeout);
   }
 }
+
+// A picture response is large and hostile: never buffered past the limit.
+async function boundedJson(response: Response, maxBytes: number): Promise<unknown> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > maxBytes) throw new Error("provider response too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+/** Base64 of a picture within IMAGE_MAX_BYTES, plus the JSON around it. */
+const IMAGE_RESPONSE_BYTES = Math.ceil(IMAGE_MAX_BYTES / 3) * 4 + 64 * 1024;
+const dataUrl = (image: GatewayImage) => `data:${image.mimeType};base64,${image.data.toString("base64")}`;
 
 function textFromOpenAIResponse(body: any): string {
   if (typeof body?.output_text === "string" && body.output_text) {
@@ -182,8 +202,39 @@ export class OpenAIAdapter extends BaseHttpAdapter {
     mode: "automatic", ttls: [], minPrefixTokens: () => undefined, billsWrite: true
   };
 
+  readonly supportsImageInput = true;
+  readonly supportsImageOutput = true;
+
   constructor(fetchImpl: FetchLike = fetch, baseUrl = "https://api.openai.com/v1") {
     super(fetchImpl, baseUrl);
+  }
+
+  /**
+   * Images API: JSON to /images/generations, multipart to /images/edits. Format taken from the official
+   * SDK (openai-python) and OpenAPI description; never exercised against the real API.
+   */
+  private async picture(apiKey: string, input: AdapterExecuteInput): Promise<AdapterResult> {
+    const { size, format } = input.imageOutput!;
+    const fields = { model: input.model, prompt: input.prompt, n: 1, size, quality: "medium", output_format: format };
+    const source = input.images?.[0];
+    let init: RequestInit;
+    if (source) {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
+      form.append("image", new Blob([new Uint8Array(source.data)], { type: source.mimeType }),
+        `source.${source.mimeType.split("/")[1]}`);
+      init = { method: "POST", headers: this.authHeaders(apiKey), body: form };
+    } else {
+      init = { method: "POST", headers: { ...this.authHeaders(apiKey), "Content-Type": "application/json" },
+        body: JSON.stringify(fields) };
+    }
+    const { body } = await fetchJsonWithTimeout(this.fetchImpl,
+      `${this.baseUrl}/images/${source ? "edits" : "generations"}`, init, input.timeoutMs, IMAGE_RESPONSE_BYTES);
+    const encoded = body?.data?.[0]?.b64_json;
+    if (!body?.usage || typeof encoded !== "string" || !encoded) {
+      throw new ModelGatewayError("PROVIDER_RESPONSE_INVALID", "OpenAI response did not contain an image and its usage");
+    }
+    return { content: "", image: Buffer.from(encoded, "base64"), usage: mapOpenAIUsage(body.usage) };
   }
 
   async execute(
@@ -194,8 +245,11 @@ export class OpenAIAdapter extends BaseHttpAdapter {
       maxOutputTokens?: number;
       timeoutMs: number;
       cache?: AdapterCacheOptions;
+      images?: GatewayImage[];
+      imageOutput?: ImageOutput;
     }
   ): Promise<AdapterResult> {
+    if (input.imageOutput) return this.picture(apiKey, input);
     assertOutputTokenCap(input.maxOutputTokens);
     const { body } = await fetchJsonWithTimeout(
       this.fetchImpl,
@@ -208,7 +262,11 @@ export class OpenAIAdapter extends BaseHttpAdapter {
         },
         body: JSON.stringify({
           model: input.model,
-          input: input.prompt,
+          input: input.images?.length
+            ? [{ role: "user", content: [{ type: "input_text", text: input.prompt },
+              ...input.images.flatMap((image) => [{ type: "input_text", text: image.label },
+                { type: "input_image", image_url: dataUrl(image) }])] }]
+            : input.prompt,
           // Stateless code/task prompts must not be retained by the provider.
           store: false,
           ...(input.maxOutputTokens ? { max_output_tokens: input.maxOutputTokens } : {})
@@ -400,6 +458,8 @@ export class AnthropicAdapter extends BaseHttpAdapter {
     mode: "explicit", ttls: ["5m", "1h"], minPrefixTokens: anthropicMinPrefixTokens, billsWrite: true
   };
 
+  readonly supportsImageInput = true;
+
   constructor(fetchImpl: FetchLike = fetch, baseUrl = "https://api.anthropic.com/v1") {
     super(fetchImpl, baseUrl);
   }
@@ -419,6 +479,12 @@ export class AnthropicAdapter extends BaseHttpAdapter {
     const plan: AnthropicRequestPlan | undefined = input.built
       ? planAnthropicRequest(input.built, input.cache)
       : undefined;
+    // Pictures go after the last text block, outside every cache breakpoint.
+    const pictures = (input.images ?? []).flatMap((image) => [{ type: "text" as const, text: image.label },
+      { type: "image" as const, source: { type: "base64" as const, media_type: image.mimeType,
+        data: image.data.toString("base64") } }]);
+    const messages = !pictures.length ? plan?.messages ?? [{ role: "user", content: input.prompt }]
+      : [{ role: "user", content: [...plan?.messages[0]!.content ?? [{ type: "text", text: input.prompt }], ...pictures] }];
     const { body } = await fetchJsonWithTimeout(
       this.fetchImpl,
       `${this.baseUrl}/messages`,
@@ -428,9 +494,8 @@ export class AnthropicAdapter extends BaseHttpAdapter {
         body: JSON.stringify({
           model: input.model,
           max_tokens: input.maxOutputTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS,
-          ...(plan
-            ? { system: plan.system, messages: plan.messages }
-            : { messages: [{ role: "user", content: input.prompt }] })
+          ...(plan ? { system: plan.system } : {}),
+          messages
         })
       },
       input.timeoutMs

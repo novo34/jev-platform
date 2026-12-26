@@ -12,8 +12,8 @@ import { analyzeHygiene, notEvaluated } from "./hygiene.js";
 import type { JobHandler } from "./runtime.js";
 import { SignerError, type SignedVerification, type VerificationSigner } from "./signer-client.js";
 import {
-  diffViolations, hasSecret, judge, parsePatch, renderDiff, requiredTypes,
-  type Evidence, type EvidenceType, type FileDiff, type Judged
+  diffViolations, hasSecret, judge, matchBinaries, parsePatch, renderDiff, requiredTypes,
+  type AppliedAsset, type Evidence, type EvidenceType, type FileDiff, type Judged
 } from "./verification-checks.js";
 
 // PLT-015: one pull request head -> fresh workspace, own diff and checks, CI of that SHA, then one
@@ -71,7 +71,7 @@ function promptFor(runId: string, task: VerifiableTask, evidence: Evidence[], fi
     { kind: "task_context", id: "b-evidence", version: "1",
       // What a preview checked is operator configuration; without it the model cannot tell what a PASS proves.
       content: data("evidence", JSON.stringify(evidence.map(({ id, type, result, origin, reference }) =>
-        ({ id, type, result, ...(origin === "preview" ? { checked: reference } : {}) })))) },
+        ({ id, type, result, ...(origin === "preview" || type === "ASSET" ? { checked: reference } : {}) })))) },
     { kind: "task_context", id: "c-diff", version: "1", content: data("diff", renderDiff(files)) },
     { kind: "input", id: "request", version: "1", content: "Return the JSON verdict for every criterion now." }
   ];
@@ -161,6 +161,25 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
       return result.blockers;
     };
 
+    /** PLT-028: only the GitHub ledger is read; the runner cannot see the assets, and no bytes are needed. */
+    const binaries = async (task: VerifiableTask, entries: DiffEntry[], files: FileDiff[] | null) => {
+      if (!entries.some((entry) => entry.binary)) return [];
+      const assets = (await pool.query(
+        `SELECT f ->> 'path' AS path, f ->> 'sha256' AS sha256, (f ->> 'bytes')::int AS bytes
+           FROM github_operations o CROSS JOIN LATERAL jsonb_array_elements(o.result -> 'files') f
+          WHERE o.task_id = $1 AND o.project_id = $2 AND o.action = 'GITHUB_COMMIT_FILES' AND o.status = 'SUCCESS'
+            AND f ? 'assetId'`, [task.taskId, task.projectId]
+      )).rows as AppliedAsset[];
+      const { approved, rejected } = matchBinaries(entries, assets);
+      approved.forEach((entry, i) => {
+        const about = `${entry.binary!.size} bytes, sha256 ${entry.binary!.sha256}`;
+        record(`asset:${i + 1}`, "ASSET", "github", "PASS", `${entry.path}: ${about}, the image a person accepted`);
+        const file = files?.find((item) => item.path === entry.path);
+        if (file) file.note = `(binary image accepted by a person, content not shown: ${about}; check asset:${i + 1})`;
+      });
+      return rejected;
+    };
+
     /** The diff from trusted git and the repository's own checks, in a new workspace at the head. */
     const inspect = async (task: VerifiableTask, ciPassed: boolean): Promise<Inspection> => {
       const preview = deps.preview?.repositories.get(task.repoFullName);
@@ -179,6 +198,7 @@ export function createVerifierRunHandler(deps: VerifierJobDeps): JobHandler {
             record("diff", "DIFF", "workspace", files ? "PASS" : "FAIL", `git diff ${diff.mergeBaseSha}..${head}`);
             if (!files) reasons.push("DIFF_NOT_READABLE");
             reasons.push(...diffViolations(diff.entries, files ?? [], task.authorizedResources));
+            reasons.push(...await binaries(task, diff.entries, files));
             if (files) reasons.push(...await hygiene(workspace, task, diff.entries, files));
           }
         } catch (error) {

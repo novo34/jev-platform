@@ -1247,3 +1247,88 @@ test("browser shows skill health without inventing zeros and candidates with con
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+test("browser compares a visual task with staging, pays for an image only on confirm, accepts and applies it, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const taskId = "77777777-7777-4777-8777-777777777777", projectId = "11111111-1111-4111-8111-111111111111";
+  const original = "88888888-8888-4888-8888-888888888888", assetId = "99999999-9999-4999-8999-999999999999";
+  const handoffId = "66666666-6666-4666-8666-666666666666";
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const errors = [], posts = [];
+  let asset = null, refused = true;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const open = { allowed: true, reasons: [] }, blocked = { allowed: false, reasons: ["VISUAL_STAGING_REQUIRED"] };
+  const view = () => ({
+    task: { id: taskId, projectId, projectName: "Proyecto", title: "Tarea visual", status: "RUNNING", risk: "R1",
+      criteria: [], objective: null },
+    repository: { id: "22222222-2222-4222-8222-222222222222", fullName: "demo/repo" },
+    staging: { id: "55555555-5555-4555-8555-555555555555", status: "READY", url: "https://staging.example.test",
+      revision: "c".repeat(40), createdAt: "2026-01-02T03:04:05.000Z", environment: "staging", newerRevision: null, stages: null },
+    commitSha: "b".repeat(40), pullRequest: null, changes: null, report: null, decisions: [], agents,
+    migrations: { ids: [], undetermined: false }, canJustify: true, canWrite: true,
+    visual: { workType: "IMAGE_REPLACEMENT", targetArea: "home.hero", canGenerate: true,
+      attachments: [
+        { id: original, kind: "IMAGE", role: "EDIT_TARGET", source: "upload://x", filename: "hero.png", mimeType: "image/png" },
+        { id: taskId, kind: "SCREENSHOT", role: "STYLE_REFERENCE", source: "upload://y", filename: "ref.png", mimeType: "image/png" }
+      ],
+      assets: asset ? [asset] : [], handoffs: [{ id: handoffId, stepId: "a", authorizedResources: ["public"] }] },
+    actions: { approve: blocked, requestChanges: open, reject: open, merge: { allowed: false, reasons: ["TASK_NOT_APPROVED"] } }
+  });
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (pathname === "/api/dashboard") return route.fulfill({ json: { ...emptyDashboard, approvals: { total: 1, items: [{
+      id: taskId, projectId, projectName: "Proyecto", title: "Tarea visual", status: "RUNNING", risk: "R1",
+      updatedAt: "2026-01-02T03:04:05.000Z" }] } } });
+    if (pathname === "/api/notifications") return route.fulfill({ json: { notifications: [], nextCursor: null } });
+    if (pathname === `/api/tasks/${taskId}/review`) return route.fulfill({ json: view() });
+    if (pathname.endsWith("/content")) return route.fulfill({ contentType: "image/png", body: png });
+    if (request.method() === "POST") {
+      posts.push([pathname, request.postDataJSON()]);
+      if (pathname.endsWith("/visual-assets")) {
+        if (refused) { refused = false; return route.fulfill({ status: 503, json: { error: "IMAGE_MODEL_NOT_CONFIGURED" } }); }
+        asset = { id: assetId, sourceAttachmentId: original, provider: "openai", model: "img", instructions: "", costChf: 0.041,
+          mimeType: "image/png", width: 1, height: 1, createdAt: "2026-01-02T03:04:05.000Z", decision: null, appliedPath: null, finishHandoffId: null };
+      } else if (pathname.endsWith("/decision")) asset = { ...asset, decision: "ACCEPTED" };
+      else asset = { ...asset, appliedPath: "public/hero.png", finishHandoffId: request.postDataJSON().complete ? null : handoffId };
+      return route.fulfill({ status: 201, json: {} });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Revisar Tarea visual" }).click();
+    const panel = page.getByRole("region", { name: "Revisión visual" });
+    await panel.getByRole("img", { name: "Original a editar o sustituir: hero.png" }).waitFor();
+    await panel.getByRole("img", { name: "Referencia de estilo: ref.png" }).waitFor();
+    assert.equal(await panel.getByRole("link", { name: /Abrir staging para comparar/ }).getAttribute("href"),
+      "https://staging.example.test");
+    await panel.getByText("home.hero").waitFor();
+    await page.getByText("Es un pedido visual: hace falta un despliegue").waitFor();
+
+    const generate = panel.getByRole("button", { name: "Generar imagen" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await generate.click();
+    assert.equal(posts.length, 0);
+    page.on("dialog", (dialog) => dialog.accept());
+    await generate.click();
+    await panel.getByRole("alert").filter({ hasText: "está apagada" }).waitFor();
+    await generate.click();
+    await panel.getByRole("img", { name: "Imagen generada 1" }).waitFor();
+    assert.deepEqual(posts[1][1], { sourceAttachmentId: original, instructions: "", size: "1024x1024", format: "png" });
+    await panel.getByRole("button", { name: "Aceptar Resultado 1" }).click();
+    await panel.getByLabel("Ruta del archivo en el repositorio").fill("public/hero.png");
+    await panel.getByRole("button", { name: "Aplicar a la rama Resultado 1" }).press("Enter");
+    await panel.getByText("public/hero.png", { exact: true }).waitFor();
+    assert.deepEqual(posts.at(-1), [`/api/projects/${projectId}/visual-assets/${assetId}/apply`,
+      { handoffId, path: "public/hero.png", complete: false }]);
+    // Applied without finishing: finishing is still one click away and applies nothing new.
+    const finish = panel.getByRole("button", { name: "enviar a verificación Resultado 1" });
+    await finish.press("Enter");
+    await finish.waitFor({ state: "detached" });
+    assert.deepEqual(posts.at(-1)[1], { handoffId, path: "public/hero.png", complete: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

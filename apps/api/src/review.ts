@@ -9,6 +9,7 @@ import {
 import { REWORKABLE_STATUSES, lastPublishedCommit, readCoordination, readReworkReasons } from "@jev/execution-plan";
 import { documentationState } from "./artifacts.js";
 import { requireAuthenticatedUser } from "./auth.js";
+import { readVisual } from "./visual.js";
 
 // PLT-021. Read model of the human review of one task. Decisions and the merge go
 // through /control/commands; this only reports what exists and what is allowed.
@@ -289,6 +290,8 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           decisions,
           hygiene: await readHygiene(pool, task.id),
           canJustify: canDecide,
+          canWrite: await may("project:write"),
+          visual: await readVisual(pool, task.id),
           agents,
           coordination: await readCoordination(pool, task.id),
           actions: {

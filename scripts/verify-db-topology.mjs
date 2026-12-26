@@ -110,6 +110,8 @@ async function validateRunnerBoundary(pool) {
       OR has_table_privilege('jev_runner','public.skill_observations','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.learning_candidates','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.improvement_candidates','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.visual_assets','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.visual_asset_reviews','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -327,7 +329,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 85,
+  assert(expected.size === 89,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -361,7 +363,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment", "jev_immutable_artifact_record", "jev_guard_documentation_impact", "jev_immutable_learning_record"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment", "jev_immutable_artifact_record", "jev_guard_documentation_impact", "jev_immutable_learning_record", "jev_immutable_visual_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -510,6 +512,11 @@ async function validateCheckConstraintSurface(pool) {
     "intake_attachments:intake_attachments_kind_check",
     "intake_attachments:intake_attachments_role_check",
     "intake_attachments:intake_attachments_content_check",
+    // PLT-028 migration 0052 (generated images).
+    "visual_assets:visual_assets_content_check",
+    "visual_assets:visual_assets_mime_check",
+    "visual_assets:visual_assets_size_check",
+    "visual_asset_reviews:visual_asset_reviews_decision_check",
     "repositories:repositories_role_check",
     "environments:environments_kind_check",
     "tasks:tasks_risk_check",

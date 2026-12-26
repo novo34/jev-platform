@@ -27,6 +27,22 @@ export interface ModelGatewayRequest {
   maxOutputTokens?: number;
   timeoutMs?: number;
   maxRetries?: number;
+  // PLT-029: pictures the model reads. Only a model priced with `imageInputTokens` accepts them.
+  images?: GatewayImage[];
+  // PLT-028: asks for one generated (or, with `images`, edited) picture instead of text.
+  imageOutput?: ImageOutput;
+}
+
+export interface GatewayImage {
+  /** Trusted text written by JEV that says what the picture is for; the picture itself is untrusted data. */
+  label: string;
+  mimeType: string;
+  data: Buffer;
+}
+
+export interface ImageOutput {
+  size: "1024x1024" | "1536x1024" | "1024x1536";
+  format: "png" | "jpeg" | "webp";
 }
 
 // Common usage model (PLT-052 design, point 2). `inputTokens` is always the
@@ -65,6 +81,8 @@ export interface AdapterResult {
   // undefined = the adapter does not report it.
   cacheMarks?: number;
   finishReason?: string;
+  /** Bytes exactly as the provider returned them: not yet validated. */
+  image?: Buffer;
   rawMetadata?: Record<string, unknown>;
 }
 
@@ -104,9 +122,13 @@ export interface AdapterExecuteInput {
   maxOutputTokens?: number;
   timeoutMs: number;
   cache?: AdapterCacheOptions;
+  images?: GatewayImage[];
+  imageOutput?: ImageOutput;
 }
 
 export interface ProviderAdapter {
+  readonly supportsImageInput?: boolean;
+  readonly supportsImageOutput?: boolean;
   readonly provider: ModelProvider;
   readonly cacheSupport?: CacheSupport;
   // Write TTLs the adapter would use for this prompt with marks on (pre-call pricing).
@@ -142,6 +164,9 @@ export interface PriceRate {
   cacheWriteBilledAs?: "input";
   // Pricing tier ceiling (e.g. Haiku 5.5 rate for prompts <= 100000 tokens).
   maxPromptTokens?: number;
+  // Declares that the model reads pictures, and the MOST input tokens one picture can cost (from the
+  // provider's documentation). Absent: no picture is ever sent to this model.
+  imageInputTokens?: number;
 }
 
 export interface ProviderCredentialMetadata {
@@ -163,6 +188,8 @@ export class ModelGatewayError extends Error {
       | "PROVIDER_RESPONSE_INVALID"
       | "PRICING_REQUIRED"
       | "PROMPT_TOO_LARGE_FOR_TIER"
+      | "VISION_UNSUPPORTED"
+      | "IMAGE_OUTPUT_UNSUPPORTED"
       | "CACHE_CONFIG_INVALID"
       | "NOT_ESTIMABLE"
       | "BUDGET_POLICY_REQUIRED"

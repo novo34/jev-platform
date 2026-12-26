@@ -23,14 +23,23 @@ after the clone, before any repository code runs.
 ## Rejections without a model call (it cannot lift them)
 
 CI failed, pending, absent or incomplete; `npm ci`, `build`, `test` or `lint` red, or no `test` script;
-a failed preview check; empty, binary, unreadable or over-limit diff; a credential-shaped text in the diff (never sent); paths
-outside the `authorized_resources` of the handoffs that ran; `.git`, workflows, actions, package
+a failed preview check; empty, unreadable or over-limit diff; a binary that is not an accepted image (below); a credential-shaped text in the diff (never sent); paths
+outside the `authorized_resources` of the handoffs that ran or served to apply an accepted image; `.git`, workflows, actions, package
 manifests and lockfiles; symlinks and submodules; deleted, disabled or removed tests; required
 evidence that is absent.
 
 Then the model answers `SATISFIED`, `NOT_SATISFIED` or `UNVERIFIABLE` per criterion. It passes only if
 all are `SATISFIED` and every citation exists: diff lines that include a change, or a passed check
 (a build or a health answer never proves a criterion). Omitted criteria, invented citations and any other format reject.
+
+## Binary files (PLT-028)
+
+Git prints no binary content: each binary of the diff (by content, or a PNG, JPEG or WebP by name) is listed with the
+SHA-256 and size of its head blob. It passes only if added or modified as a regular file and the GitHub ledger of this
+task records a controlled apply of an accepted asset with that path, hash and size. Anything else is
+`BINARY_NOT_APPROVED:<path>`, including deletions and the old side of a rename. The model sees only path, size and hash,
+plus one `ASSET` evidence record per approved file that a criterion may cite; no required evidence is satisfied by it.
+The other files of the diff are checked as always.
 
 ## Repository hygiene (PLT-048)
 

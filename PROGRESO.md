@@ -48,6 +48,34 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-028 y PLT-029, trabajo visual (rama `feat/plt-028-visual`, sobre PLT-045), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0052`.
+- Hecho: generación y edición de imágenes en el Model Gateway (APAGADA sin `JEV_IMAGE_MODEL`), activos inmutables con
+  revisión humana, aplicación a la rama por el commit controlado; capturas con rol al desarrollador solo con modelo
+  declarado con visión; aprobación y fusión de pedidos visuales solo con staging del último commit; panel de
+  comparación.
+  Contrato en [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#visual-work-plt-028-plt-029).
+- Corrección tras revisión (dos P1): el verificador admite un binario solo si sus bytes (SHA-256 y tamaño) y su ruta
+  son los de una aplicación controlada de un activo aceptado de esa tarea, según el ledger de GitHub; el modelo recibe
+  solo metadatos. El handoff usado al aplicar queda en el ledger: su paso cuenta como hecho y sus recursos como
+  autorizados, sin ejecución de desarrollo. Sus archivos se reservan al reservar el commit, como en una ejecución.
+  Probado con git real local y modelo falso.
+- Validaciones locales (PostgreSQL 18 desechable) tras la corrección: build, typecheck, workspace 117 (18 omitidas),
+  db 46, control 190, work-orders 157 (1 omitida), execution-plan 160 (4 omitidas), worker 245 (2 omitidas), api 221,
+  navegador 23, `check-secrets`, `check-security-findings` y `verify-db-topology` PASS (53 migraciones).
+  `COMMIT_DIFF_SCRIPT` se ejecutó además una vez en la imagen de git fijada (sin red). model-gateway (246) es anterior
+  al rebase.
+- No comprobado: API real de imágenes y visión (formato tomado del SDK oficial; cotas de tokens sin medir), GitHub
+  real con un blob binario, la ejecución completa del verificador con Docker sobre un diff con
+  imagen, nginx, staging, PostgreSQL 16, lector de
+  pantalla, CI, Greptile ni revisión independiente. El criterio «revisado en staging» queda por demostrar.
+- Límites: aplicar exige la tarea En ejecución. Borrar o renombrar una imagen se rechaza.
+- Siguiente acción: revisión independiente y PR con CI sobre su SHA; aplicar `0052` y los dos provisionados antes que
+  el código. La prueba con proveedor real necesita autorización de gasto, precios CHF y presupuesto.
+
+### Sesión anterior
+
 PLT-045, Skill health and evidence-based learning runtime (rama `feat/plt-045-aprendizaje`, sobre PLT-043), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias ni modelos; migración `0053`. Nada de PLT-046 ni PLT-047.

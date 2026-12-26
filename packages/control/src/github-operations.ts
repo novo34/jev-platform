@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { authorizeProject, lockActorAuthorization, type AuthenticatedUser, type ProjectPermission } from "@jev/auth";
 import { z } from "zod";
-import { GitHubAppClient, GitHubError, assertGitHubRepositoryName, assertTaskBranch, type GitHubRepositoryScope } from "./github-app.js";
+import { GitHubAppClient, GitHubError, assertGitHubRepositoryName, assertTaskBranch,
+  type GitHubFileChange, type GitHubRepositoryScope } from "./github-app.js";
 import { ControlError, type ControlCommand, type ControlContext } from "./types.js";
-import { documentationBlocked, assertMigrationsConfirmed, readTaskMigrations } from "./review.js";
+import { documentationBlocked, VISUAL_WORK_TYPES, assertMigrationsConfirmed,
+  readReviewState, readTaskMigrations, visualStagingBlockers } from "./review.js";
 import { recordAudit } from "./audit.js";
 import { GitHubTechnicalVerification } from "./github-verification.js";
 
@@ -17,7 +19,9 @@ const filePayload = taskPayload.extend({ path: z.string().min(1).max(1024), cont
 const commitPayload = taskPayload.extend({ expectedHeadSha: sha, message: z.string().min(1).max(4096),
   files: z.array(z.union([
     z.object({ path: z.string().min(1).max(1024), content: z.string().max(1_000_000) }).strict(),
-    z.object({ path: z.string().min(1).max(1024), delete: z.literal(true) }).strict()
+    z.object({ path: z.string().min(1).max(1024), delete: z.literal(true) }).strict(),
+    // Only the apply route sends this form (public and runner routes refuse assetId); handoffId is the step it served.
+    z.object({ path: z.string().min(1).max(1024), assetId: z.uuid(), handoffId: z.uuid() }).strict()
   ])).min(1).max(100) }).strict();
 const prPayload = taskPayload.extend({ title: z.string().min(1).max(256), body: z.string().max(65_536) }).strict();
 const mergePayload = taskPayload.extend({ number, approvedSha: sha,
@@ -37,6 +41,12 @@ const mergePolicySchema = z.union([
 ]);
 export type GitHubMergePolicy = z.infer<typeof mergePolicySchema>;
 type Scope = GitHubRepositoryScope & { organizationId: string; repositoryKey: string; defaultBranch: string; stagingBranch: string | null };
+
+/** PLT-028: the file name must say what the bytes are. */
+export function matchesImagePath(path: string, mime: string): boolean {
+  const pattern: Record<string, RegExp> = { "image/png": /\.png$/i, "image/jpeg": /\.jpe?g$/i, "image/webp": /\.webp$/i };
+  return pattern[mime]?.test(path) === true;
+}
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -161,6 +171,10 @@ export class GitHubOperations {
     // The migration confirmation is checked on every attempt; it does not identify the merge.
     const { migrationIds: _ids, migrationsUndetermined: _undetermined, ...identity } = payload as z.infer<typeof mergePayload>;
     const fingerprint = createHash("sha256").update(JSON.stringify({ action: command.action, repository: scope.repositoryKey, payload: identity })).digest("hex");
+    // An image serves one step; its handoff is reserved with the operation (migration 0052).
+    const handoffs = new Set(command.action === "GITHUB_COMMIT_FILES"
+      ? (payload as z.infer<typeof commitPayload>).files.flatMap((file) => "handoffId" in file ? [file.handoffId.toLowerCase()] : []) : []);
+    if (handoffs.size > 1) throw new GitHubError("GITHUB_INVALID_REQUEST");
     const db = await this.pool.connect();
     let sent = false;
     let ownedReservation = false;
@@ -168,10 +182,10 @@ export class GitHubOperations {
     try {
       await db.query("BEGIN");
       const reserved = await db.query(
-        `INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING') ON CONFLICT(organization_id,command_id) DO NOTHING RETURNING command_id`,
+        `INSERT INTO github_operations(organization_id,project_id,repository_id,task_id,actor_id,command_id,action,request_hash,status,handoff_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PENDING',$9) ON CONFLICT(organization_id,command_id) DO NOTHING RETURNING command_id`,
         [context.actor.organizationId, command.projectId, scope.repositoryKey, payload.taskId,
-          context.actor.id, command.commandId, command.action, fingerprint]
+          context.actor.id, command.commandId, command.action, fingerprint, [...handoffs][0] ?? null]
       );
       if (reserved.rowCount !== 1) {
         const old = (await db.query(
@@ -231,10 +245,15 @@ export class GitHubOperations {
           const input = parse(commitPayload, payload);
           const operationId = createHash("sha256")
             .update(JSON.stringify([context.actor.organizationId, command.commandId, fingerprint])).digest("hex");
-          const commit = await this.app.commitFiles(scope, { ...input, branch, operationId, publish: !reconcile }, beforeSend);
-          // Paths, sizes and SHAs only: this is what reaches the ledger and the audit trail.
-          result = { commit, branch, expectedHeadSha: input.expectedHeadSha, files: input.files.map((file) =>
-            "delete" in file ? { path: file.path, deleted: true } : { path: file.path, bytes: Buffer.byteLength(file.content) }) };
+          const files = await this.changes(db, command.projectId, input.taskId, input.files);
+          const commit = await this.app.commitFiles(scope, { ...input, files, branch, operationId, publish: !reconcile }, beforeSend);
+          // Paths, sizes and SHAs only: this is what reaches the ledger and the audit trail. For an image it is
+          // also the evidence the verifier and the plan rely on: which bytes, for which step.
+          result = { commit, branch, expectedHeadSha: input.expectedHeadSha, files: files.map((file, index) =>
+            "delete" in file ? { path: file.path, deleted: true }
+              : "binary" in file ? { path: file.path, bytes: file.binary.length, assetId: (input.files[index] as { assetId: string }).assetId,
+                sha256: createHash("sha256").update(file.binary).digest("hex"), handoffId: (input.files[index] as { handoffId: string }).handoffId.toLowerCase() }
+                : { path: file.path, bytes: Buffer.byteLength(file.content) }) };
           break;
         }
         case "GITHUB_CREATE_PR": {
@@ -312,6 +331,22 @@ export class GitHubOperations {
     } finally { db.release(); }
   }
 
+  /** PLT-028: an asset reference becomes bytes only for an accepted asset of this task, under its own extension. */
+  private async changes(db: PoolClient, projectId: string, taskId: string,
+    files: z.infer<typeof commitPayload>["files"]): Promise<GitHubFileChange[]> {
+    return Promise.all(files.map(async (file) => {
+      if (!("assetId" in file)) return file;
+      const asset = (await db.query(
+        `SELECT a.content, a.mime_type FROM visual_assets a
+           JOIN visual_asset_reviews r ON r.asset_id = a.id AND r.decision = 'ACCEPTED'
+           JOIN execution_step_handoffs h ON h.id = $4 AND h.task_id = a.task_id
+          WHERE a.id = $1 AND a.task_id = $2 AND a.project_id = $3`, [file.assetId, taskId, projectId, file.handoffId])).rows[0];
+      if (!asset) throw new ControlError("CONFLICT", "ASSET_NOT_ACCEPTED");
+      if (!matchesImagePath(file.path, asset.mime_type)) throw new ControlError("CONFLICT", "ASSET_PATH_TYPE_MISMATCH");
+      return { path: file.path, binary: asset.content as Buffer };
+    }));
+  }
+
   private async activeActor(db: PoolClient, context: ControlContext, projectId: string, permission: ProjectPermission): Promise<AuthenticatedUser> {
     const result = await db.query(
       `SELECT u.* FROM users u JOIN auth_sessions s ON s.user_id=u.id
@@ -354,6 +389,8 @@ export class GitHubOperations {
         reasons.push(error.message);
       }
     }
+    const state = await readReviewState(this.pool, input.projectId, input.taskId);
+    if (state) reasons.push(...visualStagingBlockers(state));
     try {
       await this.verificationAssertion(this.pool,
         { organizationId: input.organizationId, repositoryKey: input.repositoryId, fullName: input.repositoryFullName },
@@ -466,6 +503,11 @@ export class GitHubOperations {
     // Again under the project lock: an impact may have been recorded after the reservation.
     if (await documentationBlocked(db, input.taskId)) throw new ControlError("CONFLICT", "DOCUMENTATION_IMPACT_UNRESOLVED");
     const migrations = await this.confirmedApproval(db, command, context, scope, input);
+    // PLT-028/029: the person who approved compared this commit on staging, and it is still what staging shows.
+    const state = await readReviewState(db, command.projectId, input.taskId);
+    if (!state || visualStagingBlockers(state).length || (VISUAL_WORK_TYPES.includes(state.workType) && state.commitSha !== input.approvedSha)) {
+      throw new ControlError("CONFLICT", "VISUAL_STAGING_REQUIRED");
+    }
     const assertVerification = await this.verificationAssertion(db, scope, command.projectId, input.taskId, input.number, input.approvedSha);
     const observations = await this.app.checks(scope, input.approvedSha);
     const checks = z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(z.object({

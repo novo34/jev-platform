@@ -129,6 +129,12 @@ export function registerControlRoutes(
           payload: request.body.payload
         };
 
+        // PLT-028: an image asset reaches a branch only through its apply route, which checks the plan.
+        const files = command.payload?.files;
+        if (Array.isArray(files) && files.some((file) => file && typeof file === "object" && "assetId" in file)) {
+          throw new ControlError("INVALID_COMMAND", "ASSET_ONLY_THROUGH_APPLY");
+        }
+
         const result = await control.execute(command, {
           actor,
           correlationId:

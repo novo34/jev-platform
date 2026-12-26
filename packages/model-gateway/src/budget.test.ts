@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabasePool, migrate } from "@jev/db";
 import {
   BudgetStore, DEFAULT_MAX_OUTPUT_TOKENS, ModelGateway, ModelGatewayError, PricingCatalog,
-  ProviderCredentialStore, ProviderRegistry, inputTokenUpperBound, plainUsage,
+  ProviderCredentialStore, ProviderRegistry, IMAGE_OUTPUT_TOKEN_BOUND, inputTokenUpperBound, plainUsage,
   type AdapterExecuteInput, type AdapterResult, type BudgetLimits, type GatewayAlert,
   type ModelGatewayRequest
 } from "./index.js";
@@ -311,5 +311,45 @@ describe("PLT-017 budget guard", () => {
     ]) {
       await expect(pool.query(sql, [p.id])).rejects.toMatchObject({ code: "23514" });
     }
+  });
+});
+
+describe("PLT-028/029 pictures", () => {
+  const images = [{ label: "STYLE_REFERENCE", mimeType: "image/png", data: Buffer.from("x") }];
+  const catalog = new PricingCatalog({ "openai:*": {
+    inputPerMillionChf: 1_000_000, outputPerMillionChf: 1_000_000, cacheReadPerMillionChf: 0, imageInputTokens: 1000 } });
+  const withPictures = (execute: (input: AdapterExecuteInput) => Promise<AdapterResult>, prices = catalog, reads = true) => {
+    const calls: AdapterExecuteInput[] = [];
+    const gateway = new ModelGateway(pool, credentials, new ProviderRegistry().register({
+      provider: "openai", supportsImageInput: reads, supportsImageOutput: reads,
+      async execute(_key, input) { calls.push(input); return execute(input); },
+      async health() { return { ok: true }; }
+    }), prices, 100, 30_000, () => undefined);
+    return { gateway, calls };
+  };
+
+  it("refuses before spending when the model is not declared to read pictures", async () => {
+    const p = await project({ monthlyLimitChf: 1_000_000 });
+    for (const { gateway, calls } of [withPictures(ok(), pricing), withPictures(ok(), catalog, false)]) {
+      await expect(gateway.execute(request(p, { images }))).rejects.toMatchObject({ code: "VISION_UNSUPPORTED" });
+      expect(calls).toHaveLength(0);
+    }
+    await expect(withPictures(ok(), catalog, false).gateway.execute(
+      request(p, { imageOutput: { size: "1024x1024", format: "png" } }))).rejects.toMatchObject({ code: "IMAGE_OUTPUT_UNSUPPORTED" });
+    expect(await month(p)).toMatchObject({ spentChf: 0, reservedChf: 0 });
+  });
+
+  it("reserves the declared bound of every picture and the image output bound", async () => {
+    // Text bound + one picture + output cap (CHF 1 per token).
+    const limit = BOUND + 1000;
+    const tight = await project({ monthlyLimitChf: limit - 1 });
+    await expect(withPictures(ok()).gateway.execute(request(tight, { images }))).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    const enough = await project({ monthlyLimitChf: limit });
+    const { gateway, calls } = withPictures(ok());
+    await gateway.execute(request(enough, { images }));
+    expect(calls[0]!.images).toEqual(images);
+    const image = await project({ monthlyLimitChf: INPUT_BOUND + IMAGE_OUTPUT_TOKEN_BOUND - 1 });
+    await expect(withPictures(ok()).gateway.execute(request(image, { imageOutput: { size: "1024x1024", format: "png" } })))
+      .rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
   });
 });

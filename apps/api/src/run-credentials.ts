@@ -130,6 +130,36 @@ export function registerRunCredentialRoutes(
       }
     });
 
+  // PLT-029: the screenshots of a UI redesign, with their roles, for the developer run of that task only.
+  app.post<{ Params: { jobId: string }; Body: { workerId?: unknown } }>("/internal/runs/:jobId/visual", route,
+    async (request, reply) => {
+      const workerId = request.body?.workerId;
+      let jobId: string | undefined;
+      try {
+        const run = await openRun(request.params.jobId, workerId);
+        jobId = run.jobId;
+        if (!run.row) return refuse(request, reply, jobId, run.reason!);
+        if (run.row.job_type !== DEVELOPER_RUN_JOB_TYPE) return refuse(request, reply, jobId, "ACTION_NOT_ALLOWED");
+        const order = (await pool.query(
+          `SELECT o.id, o.work_type, o.constraints FROM tasks t JOIN orders o ON o.id = t.order_id WHERE t.id = $1`,
+          [run.row.task_id])).rows[0];
+        if (order?.work_type !== "UI_REFERENCE_REDESIGN") return { workType: order?.work_type ?? "GENERAL", images: [] };
+        const images = (await pool.query(
+          `SELECT role, mime_type, content FROM intake_attachments
+            WHERE order_id = $1 AND project_id = $2 AND mime_type LIKE 'image/%' ORDER BY position`,
+          [order.id, run.row.project_id])).rows;
+        await delivered(run.row, workerId, "VISUAL_ATTACHMENTS_DELIVERED", "REPOSITORY", run.row.repository_id, run.jobId!);
+        const targetArea = Array.isArray(order.constraints) ? order.constraints[0]?.targetArea : undefined;
+        return {
+          workType: order.work_type, targetArea: typeof targetArea === "string" ? targetArea : null,
+          images: images.map((image) => ({ role: image.role, mimeType: image.mime_type, data: image.content.toString("base64") }))
+        };
+      } catch (error) {
+        request.log.error({ err: error, jobId }, "run attachments failed");
+        return reply.code(503).send({ error: "UNAVAILABLE" });
+      }
+    });
+
   // PLT-016: after a successful run, the API itself decides whether and what to queue next.
   // shortcut: repeated requests share one attempt per process, or each would make the other's context stale;
   // across several API processes the loser is refused and the button in the review remains.
@@ -211,6 +241,8 @@ export function registerRunCredentialRoutes(
           if (!(await loadRunActor(pool, row.project_id, handoff.createdBy, null))) return no("REQUESTER_NOT_ALLOWED");
           if (action === "GITHUB_COMMIT_FILES") {
             if (!Array.isArray(payload.files)) return no("INVALID_REQUEST");
+            // Images are applied by a person, never by a runner.
+            if (payload.files.some((file) => file && "assetId" in file)) return no("ACTION_NOT_ALLOWED");
             for (const file of payload.files) checkPath(String(file?.path), handoff.handoff.authorized_resources ?? []);
           }
         }

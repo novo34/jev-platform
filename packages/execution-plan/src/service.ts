@@ -46,7 +46,7 @@ import type {
 } from "./types.js";
 import { validateCapabilityComposition, validateHarnessContract } from "./validation.js";
 import { compileWorkflow } from "./workflow.js";
-import { stepStates, succeededSteps } from "./coordination.js";
+import { APPLIED_HANDOFF, stepStates, succeededSteps } from "./coordination.js";
 
 export type ExecutionPlanServiceErrorCode =
   | "INVALID_INPUT"
@@ -775,11 +775,11 @@ export class ExecutionPlanService {
       throw new ExecutionPlanServiceError("ROLE_NOT_ALLOWED");
     }
 
-    // Only the handoffs that were actually run authorize changes.
+    // Only the handoffs that were actually run, or served to apply an accepted image, authorize changes.
     const handoffs = (await this.pool.query(
       `SELECT h.document FROM execution_step_handoffs h
         WHERE h.task_id = $1 AND h.document ->> 'agent_role' = 'developer'
-          AND EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = h.id)`, [taskId]
+          AND (EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = h.id) OR ${APPLIED_HANDOFF})`, [taskId]
     )).rows as Array<{ document: ExecutionStepHandoffDocument }>;
 
     const document = contract.document as {

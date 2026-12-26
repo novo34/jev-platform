@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { ExecutionBlueprintDocument } from "./types.js";
 import { authorizeProject, type AuthenticatedUser } from "@jev/auth";
-import { stepStates, succeededSteps } from "./coordination.js";
+import { APPLIED_OPERATION, stepStates, succeededSteps } from "./coordination.js";
 import { REWORKABLE_STATUSES, lastPublishedCommit } from "./rework.js";
 import { ExecutionPlanServiceError, type ExecutionPlanService, type RunnableHandoff } from "./service.js";
 import { readPullRequestHead, type VerificationControl } from "./verification-runs.js";
@@ -16,10 +16,13 @@ export const DEVELOPER_RUN_QUEUE = "developer";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Db = Pick<PoolClient, "query">;
-const LAST_HANDOFF = `SELECT h.document, k.harness FROM task_runs r
-  JOIN execution_step_handoffs h ON h.id = r.handoff_id
+/** The handoff used last: by a developer run or, without one, to apply an accepted image (PLT-028). */
+const LAST_HANDOFF = `SELECT h.document, k.harness FROM execution_step_handoffs h
   JOIN capability_compositions k ON k.handoff_id = h.id
- WHERE r.task_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
+  CROSS JOIN LATERAL (SELECT max(created_at) AS at FROM (
+    SELECT r.created_at FROM task_runs r WHERE r.handoff_id = h.id AND r.task_id = h.task_id
+    UNION ALL ${APPLIED_OPERATION}) used) last
+ WHERE h.task_id = $1 AND last.at IS NOT NULL ORDER BY last.at DESC, h.id DESC LIMIT 1`;
 
 export interface DeveloperRunCost {
   /** Recorded spend of the calls of this handoff. */
