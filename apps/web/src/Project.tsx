@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { adaptiveLine, blockerNames, hygieneText, LearningSummary, type Hygiene, type TaskAdaptive } from "./Adaptive.js";
 import { api, ApiError } from "./api.js";
 import { Attachments, NewOrder } from "./Intake.js";
 import { Badge, BUDGET, BudgetForm, money, when, type Policy } from "./Dashboard.js";
@@ -24,6 +25,8 @@ interface Overview {
   } | null;
   agents: Paged<{ id: string; taskId: string; title: string; status: string; model: string | null;
     kind: "VERIFIER" | "DEVELOPER" | null; verdict: "PASSED" | "REJECTED" | null; createdAt: string }> | null;
+  adaptive: Record<string, TaskAdaptive> | null;
+  hygiene: { latest: (Hygiene & { taskId: string; title: string }) | null } | null;
 }
 type Quality = Record<"total" | "VERIFIED" | "UNVERIFIED" | "MISSING" | "FAILED", number>;
 interface Event { id: string; createdAt: string; actorType: string; action: string; result: string | null }
@@ -120,13 +123,14 @@ function QualitySummary({ projectId, onExpired, version }: { projectId: string; 
       {failure ? <p className="error" role="alert">{failure.message === "GRAPH_TOO_LARGE"
         ? "El proyecto supera el máximo de elementos que se pueden evaluar a la vez; no se muestran recuentos parciales."
         : "No se pudieron cargar los requisitos."}</p> : null}
+      {counts?.total === 0 ? <p className="muted">Trazabilidad sin datos: el proyecto no tiene requisitos registrados.</p> : null}
       {counts ? <>
-        <ul className="counts">
+        {counts.total === 0 ? null : <ul className="counts">
           <li><Badge state="VERIFIED" /> {counts.VERIFIED}</li>
           <li><Badge state="UNVERIFIED" labels={{ UNVERIFIED: "Sin verificar" }} /> {counts.UNVERIFIED}</li>
           <li><Badge state="MISSING" labels={{ MISSING: "Ausentes" }} /> {counts.MISSING}</li>
           <li><Badge state="FAILED" /> {counts.FAILED}</li>
-        </ul>
+        </ul>}
         <p><a href={`#calidad/${projectId}`}>Abrir Calidad de este proyecto</a></p>
       </> : null}
     </section>
@@ -194,12 +198,26 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
           <p><a href={`#documentos/${projectId}`}>Abrir documentos y revisiones</a></p>
         </section>
 
+        <Panel id="hygiene" title="Higiene del repositorio" data={data.hygiene}>{() => {
+          const latest = data.hygiene!.latest;
+          return latest ? <>
+            <p className="small">Última verificación analizada: {hygieneText(latest)}.</p>
+            <p className="small"><a href={`#revision/${latest.taskId}`}>Ver higiene de {latest.title}</a></p>
+          </> : <p className="muted">Sin datos: ninguna verificación ha analizado la higiene.</p>;
+        }}</Panel>
+
+        <LearningSummary projectId={projectId} onExpired={onExpired} version={version} />
+
         <Panel id="tasks" title="Tareas" total={data.tasks?.total} data={data.tasks}>{() =>
           data.tasks!.total === 0 ? <p className="muted">No hay tareas.</p> : <>
             <Counts rows={data.tasks!.byStatus} />
             <ul className="rows">{data.tasks!.items.map((task) => <li key={task.id}>
               <div className="row-heading"><h3>{task.title}</h3><Badge state={task.status} /></div>
               <p className="muted small">Riesgo {task.risk} · {when(task.updatedAt)}</p>
+              {data.adaptive?.[task.id] ? <>
+                <p className="small">{adaptiveLine(data.adaptive[task.id]!)}</p>
+                {data.adaptive[task.id]!.blockers.length ? <p className="small"><strong>Bloqueado: {blockerNames(data.adaptive[task.id]!.blockers)}.</strong></p> : null}
+              </> : <p className="muted small">Estado adaptativo: sin datos.</p>}
               <p className="small"><a href={`#revision/${task.id}`}>Revisar<span className="sr-only"> {task.title}</span></a></p>
             </li>)}</ul>
             <Pager name="tareas" offset={data.tasks!.offset} shown={data.tasks!.items.length}

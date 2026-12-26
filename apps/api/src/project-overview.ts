@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError, authorizeProject } from "@jev/auth";
 import { BUDGET_TIME_ZONE, BudgetStore } from "@jev/model-gateway";
+import { readProjectHygiene, readTaskAdaptive } from "./adaptive.js";
 import { requireAuthenticatedUser } from "./auth.js";
 import { LIST_LIMIT, REAL_ORDER, SCOPE } from "./dashboard.js";
 import { visibleTo } from "./notifications.js";
@@ -121,10 +122,16 @@ export function registerProjectOverviewRoutes(app: FastifyInstance, pool: Pool):
                   x.created_at AS "createdAt" ${RUNS} ORDER BY x.created_at DESC, x.id`, runsOffset))
       ]);
 
+      // PLT-049: of the tasks on this page only.
+      const [adaptive, hygiene] = await Promise.all([
+        tasks && section("adaptive", readTaskAdaptive(pool, tasks.items.map((task) => task.id as string))),
+        section("hygiene", readProjectHygiene(pool, project.id))
+      ]);
+
       return reply.send({
         generatedAt: new Date().toISOString(), project,
         canCreateOrder, canSetBudget: actor.role === "ADMIN",
-        budget, orders, tasks, github, agents
+        budget, orders, tasks, github, agents, adaptive, hygiene
       });
     } catch (error) {
       if (error instanceof AuthError) {

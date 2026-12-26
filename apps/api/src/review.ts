@@ -7,6 +7,7 @@ import {
   type GitHubOperations, type ReviewState, type StagingSendState
 } from "@jev/control";
 import { REWORKABLE_STATUSES, lastPublishedCommit, readCoordination, readReworkReasons } from "@jev/execution-plan";
+import { readTaskAdaptive } from "./adaptive.js";
 import { documentationState } from "./artifacts.js";
 import { requireAuthenticatedUser } from "./auth.js";
 import { readVisual } from "./visual.js";
@@ -289,6 +290,7 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
           report: await readVerificationReport(pool, task.id, state.commitSha),
           decisions,
           hygiene: await readHygiene(pool, task.id),
+          adaptive: (await readTaskAdaptive(pool, [task.id]))[task.id] ?? null,
           canJustify: canDecide,
           canWrite: await may("project:write"),
           visual: await readVisual(pool, task.id),
