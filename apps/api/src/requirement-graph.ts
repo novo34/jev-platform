@@ -65,15 +65,19 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
   const codeId = (taskId: string, sha: string) => `code:${taskId}:${sha}`;
   /** Newest published commit of each task, "" while unconfirmed: a verification of another head is stale. */
   const head = new Map<string, string>();
+  const unordered = new Set<string>();
   for (const row of await rows(db,
-    `SELECT task_id, status, result #>> '{commit,sha}' AS sha, command_id FROM github_operations
+    `SELECT task_id, action, status, result #>> '{commit,sha}' AS sha, command_id FROM github_operations
       WHERE project_id = $1 AND task_id = ANY($2) AND action IN ('GITHUB_COMMIT_FILES', 'GITHUB_WRITE_FILE')
         AND status <> 'FAILED' ORDER BY created_at, command_id`, [projectId, taskIds])) {
     // PENDING or UNKNOWN: something may be on the branch, but no SHA is confirmed.
     const id = row.sha ? codeId(row.task_id, row.sha) : `code:${row.task_id}:op:${row.command_id}`;
     add({ id, type: "CODE", label: row.sha ? `commit ${row.sha}` : "unconfirmed publication",
       state: row.status === "SUCCESS" ? "PRESENT" : "UNVERIFIED", taskId: row.task_id });
-    head.set(row.task_id, row.sha ?? "");
+    // COMMIT_FILES names its predecessor, so reservation order is commit order. A WRITE_FILE retried later keeps
+    // its first date: next to any other publication, nothing says which one is the head.
+    if (row.action === "GITHUB_WRITE_FILE") unordered.add(row.task_id);
+    head.set(row.task_id, head.has(row.task_id) && unordered.has(row.task_id) ? "" : row.sha ?? "");
   }
   for (const node of [...graph.nodes.values()]) if (node.type === "CODE") link(node.id, "IMPLEMENTS", node.taskId!);
   const target = (taskId: string, sha: string) => graph.nodes.has(codeId(taskId, sha)) ? codeId(taskId, sha) : taskId;

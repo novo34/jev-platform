@@ -88,12 +88,12 @@ async function task(requirementId: string) {
   await admin.query("INSERT INTO task_requirements (task_id, requirement_id) VALUES ($1,$2)", [id, requirementId]);
   return id;
 }
-async function commit(taskId: string, sha: string, status = "SUCCESS") {
+async function commit(taskId: string, sha: string, status = "SUCCESS", action = "GITHUB_COMMIT_FILES") {
   const command = randomUUID();
   await admin.query(
     `INSERT INTO github_operations (organization_id, project_id, repository_id, task_id, actor_id, command_id, action, request_hash, status)
-     VALUES ($1,$2,$3,$4,$5,$6,'GITHUB_COMMIT_FILES',$7,'PENDING')`,
-    [orgA, projectA, repo, taskId, ids.get("admin"), command, "a".repeat(64)]);
+     VALUES ($1,$2,$3,$4,$5,$6,$8,$7,'PENDING')`,
+    [orgA, projectA, repo, taskId, ids.get("admin"), command, "a".repeat(64), action]);
   await admin.query("UPDATE github_operations SET status = $2, result = $3::jsonb WHERE command_id = $1",
     [command, status, status === "SUCCESS" ? JSON.stringify({ commit: { sha } }) : null]);
 }
@@ -202,6 +202,17 @@ describe("requirement graph", () => {
     await verification(lost, known, "PASSED", "PASS");
     await commit(lost, "", "UNKNOWN");
     expect(statuses(await traceOf("R-LOST"))).toMatchObject({ code: "PRESENT", test: "UNVERIFIED", evidence: "UNVERIFIED" });
+
+    // A single WRITE_FILE is the head; next to another publication its order is unknown.
+    const written = await task(await requirement("R-WRITTEN"));
+    const file = sha();
+    await commit(written, file, "SUCCESS", "GITHUB_WRITE_FILE");
+    await verification(written, file, "PASSED", "PASS");
+    expect(statuses(await traceOf("R-WRITTEN"))).toMatchObject({ test: "VERIFIED", evidence: "VERIFIED" });
+    const later = sha();
+    await commit(written, later);
+    await verification(written, later, "PASSED", "PASS");
+    expect(statuses(await traceOf("R-WRITTEN"))).toMatchObject({ test: "UNVERIFIED", evidence: "UNVERIFIED" });
 
     // Unconfirmed publication, verification without verdict or test.
     const pending = await task(await requirement("R-PENDING"));
