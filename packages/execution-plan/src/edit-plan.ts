@@ -8,7 +8,13 @@ export type FileEdit =
   | { op: "create" | "replace"; path: string; content: string }
   | { op: "delete"; path: string };
 
-export interface EditPlan {
+/** PLT-048: what the developer declares about reuse and compatibility (Foundation field names). */
+export interface HygieneDeclarations {
+  reuse_decisions?: Array<{ proposed_surface: string; rationale: string }>;
+  retained_for_compatibility?: Array<{ item: string; reason: string }>;
+}
+
+export interface EditPlan extends HygieneDeclarations {
   version: 1;
   edits: FileEdit[];
 }
@@ -112,7 +118,8 @@ export function validateEditPlan(value: unknown, policy: EditPolicy): EditPlan {
   } catch {
     fail("outside_authorized_resources", "the handoff has an invalid authorized resource");
   }
-  if (!hasExactKeys(value, ["version", "edits"]) || value.version !== 1 || !Array.isArray(value.edits)) {
+  const declarations = readDeclarations(value);
+  if (!hasExactKeys(value, ["version", "edits", ...Object.keys(declarations)]) || value.version !== 1 || !Array.isArray(value.edits)) {
     fail("invalid_shape", 'expected exactly {"version":1,"edits":[...]}');
   }
   const raw = (value as { edits: unknown[] }).edits;
@@ -153,5 +160,24 @@ export function validateEditPlan(value: unknown, policy: EditPolicy): EditPlan {
     }
     return edit;
   });
-  return { version: 1, edits };
+  return { version: 1, edits, ...declarations };
+}
+
+function readDeclarations(value: unknown): HygieneDeclarations {
+  const found: Record<string, Array<Record<string, string>>> = {};
+  for (const [field, name, why] of [["reuse_decisions", "proposed_surface", "rationale"],
+    ["retained_for_compatibility", "item", "reason"]] as const) {
+    const list = (value as Record<string, unknown> | null)?.[field];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || list.length > MAX_EDITS || !list.every((entry) => hasExactKeys(entry, [name, why]) &&
+      [entry[name], entry[why]].every((text) => typeof text === "string" && text.trim() !== "" && text.length <= 500))) {
+      fail("invalid_shape", `${field} is a short list of {${name}, ${why}}`);
+    }
+    const entries = list as Array<Record<string, string>>;
+    if (!isSafeContextItem({ item: field, classification: "USEFUL", content: JSON.stringify(entries), provenance: "edit-plan" })) {
+      fail("credential_detected", "a declaration contains something shaped like a credential");
+    }
+    found[field] = entries;
+  }
+  return found as HygieneDeclarations;
 }

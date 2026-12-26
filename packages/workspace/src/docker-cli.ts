@@ -5,6 +5,8 @@ export interface DockerRunOptions {
   stdin?: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Overrides the adapter limit for one call with a bigger, still bounded, output. */
+  maxOutputChars?: number;
 }
 
 export interface DockerRunResult {
@@ -26,7 +28,7 @@ export class SpawnDockerCli implements DockerCli {
   constructor(private readonly options: { binary?: string; maxOutputChars?: number } = {}) {}
 
   run(args: string[], opts: DockerRunOptions): Promise<DockerRunResult> {
-    const max = this.options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_BYTES;
+    const max = opts.maxOutputChars ?? this.options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_BYTES;
     return new Promise((resolve) => {
       let stdout = "";
       let stderr = "";

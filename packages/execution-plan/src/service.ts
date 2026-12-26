@@ -734,7 +734,7 @@ export class ExecutionPlanService {
   }
 
   /** PLT-015: everything a verification judges against, from the records in force. */
-  async loadVerifiableTask(projectId: string, taskId: string): Promise<VerifiableTask> {
+  async loadVerifiableTask(projectId: string, taskId: string, statuses: readonly string[] = ["VERIFYING"]): Promise<VerifiableTask> {
     const row = !UUID_PATTERN.test(taskId) || !UUID_PATTERN.test(projectId) ? undefined : (await this.pool.query(
       `SELECT t.id, t.project_id, t.order_id, t.status, t.title, t.risk, t.branch_name, t.repository_id,
               p.organization_id, p.status AS project_status, o.work_type, r.full_name, r.default_branch
@@ -745,7 +745,7 @@ export class ExecutionPlanService {
     )).rows[0];
     if (!row) throw new ExecutionPlanServiceError("TASK_NOT_FOUND");
     if (row.work_type === INTAKE_WORK_TYPE) throw new ExecutionPlanServiceError("SYSTEM_TASK");
-    if (row.status !== "VERIFYING" || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_VERIFYING");
+    if (!statuses.includes(row.status) || row.project_status !== "ACTIVE") throw new ExecutionPlanServiceError("TASK_NOT_VERIFYING");
     if (!row.full_name) throw new ExecutionPlanServiceError("NO_REPOSITORY");
     const task: TaskScope = {
       taskId: row.id, projectId: row.project_id, organizationId: row.organization_id,

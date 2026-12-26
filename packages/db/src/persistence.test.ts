@@ -279,6 +279,7 @@ describe("canonical PostgreSQL persistence", () => {
       "0045_requirement_graph.sql",
       "0046_runner_boundary.sql",
       "0047_resource_locks.sql",
+      "0048_hygiene_reverification.sql",
       "0049_command_proposals.sql"
     ]);
   });

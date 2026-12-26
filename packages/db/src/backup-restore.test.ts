@@ -62,7 +62,7 @@ afterAll(async () => {
   await admin.query(`DROP ROLE IF EXISTS "${role}"`);
   await admin.end();
   if (dir) await rm(dir, { recursive: true, force: true });
-});
+}, 60_000);
 
 describe("database backup and restore", () => {
   it("writes a verified dump with its checksum, never prints the password and only prunes its own files", async () => {

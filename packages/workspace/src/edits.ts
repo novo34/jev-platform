@@ -177,3 +177,73 @@ export function parseCommitDiff(stdout: string): { entries: DiffEntry[]; patch: 
   }
   return fields[i] === "PATCH" ? { entries, patch: fields.slice(i + 1).join("\0") } : null;
 }
+
+export const MAX_TREE_OUTPUT_CHARS = 48 * 1024 * 1024;
+
+/** Lockfiles, vendored and built files are neither reuse candidates nor references. */
+const TREE_PATHS = [
+  "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.php", "*.vue", "*.svelte", "*.json", "*.yaml", "*.yml",
+  "*.toml", "*.html", "*.css", "*.scss", "*.sh", "*.xml", "*Dockerfile", "*Procfile"
+].map((pattern) => `'${pattern}'`).concat([
+  "package-lock.json", "npm-shrinkwrap.json", "composer.lock", "*.min.js", "*.min.css", "node_modules/**", "vendor/**", "dist/**", "build/**"
+].map((pattern) => `':(exclude,glob)**/${pattern}'`)).join(" ");
+
+/**
+ * PLT-048. `sh -c TREE_SCRIPT sh <base> <head>` over the objects copied right after the clone. For each
+ * revision: every file name, then every line of the text files among TREE_PATHS.
+ */
+export const TREE_SCRIPT = [
+  "set -euo pipefail",
+  "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1",
+  "git init -q --bare --template= /tmp/repo",
+  "export GIT_DIR=/tmp/repo GIT_ALTERNATE_OBJECT_DIRECTORIES=/base/objects",
+  'g() { git --no-pager -c core.attributesFile=/dev/null -c core.quotePath=false "$@"; }',
+  // Short names: git prefixes every line with the revision it was given.
+  'g update-ref refs/tags/b "$(g rev-parse "$1^{tree}")"',
+  'g update-ref refs/tags/h "$(g rev-parse "$2^{tree}")"',
+  "for rev in b h; do",
+  "  printf 'TREE\\0'",
+  '  g ls-tree -r -z --name-only "$rev"',
+  "  printf '\\0'",
+  // git grep exits 1 when no file matches.
+  `  g grep -I -z --no-color -e "" "$rev" -- ${TREE_PATHS} || [ $? -eq 1 ]`,
+  "done",
+  "printf 'END\\0'"
+].join("\n");
+
+export interface RepositoryTree { names: string[]; contents: Map<string, string> }
+
+/** `(TREE NUL (name NUL)* NUL (b|h:path NUL text LF)*){2} END NUL`; null for anything else (e.g. truncated). */
+export function parseTrees(stdout: string): { base: RepositoryTree; head: RepositoryTree } | null {
+  let at = 0;
+  const until = (mark: string): string | null => {
+    const end = stdout.indexOf(mark, at);
+    if (end < 0) return null;
+    const field = stdout.slice(at, end);
+    at = end + 1;
+    return field;
+  };
+  const trees: RepositoryTree[] = [];
+  while (trees.length < 2) {
+    if (until("\0") !== "TREE") return null;
+    const tree: RepositoryTree = { names: [], contents: new Map() };
+    for (let name = until("\0"); name !== ""; name = until("\0")) {
+      if (name === null) return null;
+      tree.names.push(name);
+    }
+    const lines = new Map<string, string[]>();
+    while (!stdout.startsWith("TREE\0", at) && !stdout.startsWith("END\0", at)) {
+      const file = until("\0");
+      const text = until("\n");
+      if (file === null || text === null) return null;
+      // "b:<path>" or "h:<path>"
+      const path = file.slice(2);
+      let found = lines.get(path);
+      if (!found) lines.set(path, found = []);
+      found.push(text);
+    }
+    for (const [path, found] of lines) tree.contents.set(path, found.join("\n"));
+    trees.push(tree);
+  }
+  return stdout.slice(at) === "END\0" ? { base: trees[0]!, head: trees[1]! } : null;
+}

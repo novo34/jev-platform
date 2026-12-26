@@ -5,7 +5,7 @@ import type { DiffEntry } from "@jev/workspace";
 // is untrusted data.
 
 export type EvidenceType =
-  | "CI" | "BUILD" | "TEST" | "LINT" | "DIFF" | "STAGING_DEPLOYMENT" | "API" | "BROWSER" | "E2E" | "DATABASE" | "OTHER";
+  | "CI" | "BUILD" | "TEST" | "LINT" | "DIFF" | "STAGING_DEPLOYMENT" | "API" | "BROWSER" | "E2E" | "DATABASE" | "HYGIENE" | "OTHER";
 
 export interface Evidence {
   /** Cited by the model. */
@@ -135,9 +135,9 @@ const keys = (value: unknown, expected: string[]): value is Record<string, unkno
 /** A citation counts only if the server finds it: real diff lines with a change, or a passed check. */
 function cited(entry: unknown, files: FileDiff[], evidence: Evidence[]): boolean {
   if (keys(entry, ["check"])) {
-    // Building, listing the diff or a generic health answer proves no criterion.
+    // Building, listing the diff, a clean hygiene run or a generic health answer proves no criterion.
     return evidence.some((item) => item.id === entry.check && item.result === "PASS" &&
-      !["BUILD", "DIFF"].includes(item.type) && !(item.type === "API" && item.origin === "preview"));
+      !["BUILD", "DIFF", "HYGIENE"].includes(item.type) && !(item.type === "API" && item.origin === "preview"));
   }
   if (!keys(entry, ["file", "side", "start", "end"]) || (entry.side !== "new" && entry.side !== "old")) return false;
   const { start, end } = entry as { start: number; end: number };
