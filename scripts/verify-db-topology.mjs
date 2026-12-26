@@ -115,6 +115,12 @@ async function validateRunnerBoundary(pool) {
       OR has_table_privilege('jev_runner','public.channel_link_codes','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.channel_links','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.channel_messages','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.replay_corpora','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.evaluation_runs','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.evaluation_spend_approvals','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.evaluation_results','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.counterfactual_reports','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.release_events','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -332,7 +338,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 89,
+  assert(expected.size === 109,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -650,7 +656,19 @@ async function validateCheckConstraintSurface(pool) {
     "channel_link_codes:channel_link_codes_channel_check",
     "channel_link_codes:channel_link_codes_hash_check",
     "channel_links:channel_links_channel_check",
-    "channel_messages:channel_messages_channel_check"
+    "channel_messages:channel_messages_channel_check",
+    // PLT-046/047 migration 0055 (replay evaluation and self-improvement releases).
+    "replay_corpora:replay_corpora_text_check",
+    "replay_corpora:replay_corpora_size_check",
+    "evaluation_runs:evaluation_runs_phase_check",
+    "evaluation_runs:evaluation_runs_text_check",
+    "evaluation_spend_approvals:evaluation_spend_approvals_value_check",
+    "evaluation_results:evaluation_results_arm_check",
+    "evaluation_results:evaluation_results_value_check",
+    "counterfactual_reports:counterfactual_reports_verdict_check",
+    "release_events:release_events_stage_check",
+    "release_events:release_events_risk_check",
+    "release_events:release_events_details_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,
@@ -760,6 +778,13 @@ async function validateAuditPrivileges(pool) {
              OR pg_catalog.has_column_privilege('public.channel_links', 'external_id', 'UPDATE') AS can_retarget
       FROM unnest(ARRAY['public.channel_link_codes', 'public.channel_links', 'public.channel_messages']) AS t`)).rows[0];
   assert(channels.can_append && !channels.can_rewrite && !channels.can_retarget, "channel privileges drifted");
+  // PLT-046/047: evaluation and release records are appended, never rewritten.
+  const evaluation = (await pool.query(`
+    SELECT bool_and(pg_catalog.has_table_privilege(t, 'INSERT')) AS can_append,
+           bool_or(pg_catalog.has_table_privilege(t, 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+             OR pg_catalog.has_any_column_privilege(t, 'UPDATE')) AS can_rewrite
+      FROM unnest(ARRAY['public.replay_corpora', 'public.evaluation_runs', 'public.evaluation_spend_approvals', 'public.evaluation_results', 'public.counterfactual_reports', 'public.release_events']) AS t`)).rows[0];
+  assert(evaluation.can_append && !evaluation.can_rewrite, "evaluation and release privileges drifted");
 }
 
 /** Validate the actual DB endpoints supplied by the deployment secret manager. */
