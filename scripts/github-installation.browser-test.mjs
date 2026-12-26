@@ -1186,3 +1186,64 @@ test("browser reviews a document: hostile text stays text, comment by selection,
     assert.equal(await narrow(), true);
   } finally { await context.close(); }
 });
+
+test("browser shows skill health without inventing zeros and candidates with contradictions, by keyboard, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const errors = [], writes = [];
+  let mode = "ok";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const skill = {
+    skill_id: "verifier", subject: "AGENT_ROLE", activation_count: 3, successful_activations: 2, false_activations: null,
+    missed_activations: null, verifier_failure_rate: null, correction_rate: null, average_cost: 0.5, average_latency_ms: 2000,
+    overlap_score: null, freshness: "2026-01-02T03:04:05.000Z", evidence: ["task_run:abc"]
+  };
+  const answers = {
+    "skill-health": { skills: [skill] },
+    "learning-candidates": { truncated: false, candidates: [{
+      candidate_id: "l1", version: 2, kind: "PATTERN", scope: "PROJECT", statement: "Aprendizaje-<b>con</b>-un-texto-muy-largo-para-el-móvil",
+      confidence: 0.3, evidence: ["visto dos veces"], contradictions: ["una vez no ocurrió"], source_events: ["task_run:abc"],
+      status: "CANDIDATE", reason: "nueva contradicción"
+    }] },
+    "improvement-candidates": { truncated: false, candidates: [{
+      candidate_id: "i1", problem: "Falla a menudo", evidence: ["task_run:abc"], improvement_type: "SKILL", proposed_change: "Cambiar",
+      expected_benefit: "Menos fallos", risk: "R1", affected_contracts: [], rollback_concept: "Revertir", evaluation_plan: "Comparar"
+    }] }
+  };
+  await context.route(origin + "/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== "GET") writes.push(url.pathname);
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test Admin", role: "ADMIN" } } });
+    if (url.pathname === "/api/costs") return route.fulfill({ json: { projects: [{ id: projectId, name: "Proyecto de prueba" }] } });
+    if (mode === "expired") return route.fulfill({ status: 401, json: { error: "UNAUTHENTICATED" } });
+    if (mode === "broken") return route.fulfill({ status: 500, json: { error: "INTERNAL_ERROR" } });
+    return route.fulfill({ json: answers[url.pathname.split("/").pop()] });
+  });
+  try {
+    await page.goto(`${origin}/#aprendizaje`);
+    await page.getByRole("heading", { name: "Aprendizaje", exact: true }).waitFor();
+    const health = page.getByRole("region", { name: "Salud por habilidad o rol" });
+    await health.getByText("Activaciones: 3").waitFor();
+    await health.getByText("Activaciones perdidas: sin datos").waitFor();
+    assert.equal(await health.getByText("Activaciones perdidas: 0").count(), 0);
+    await page.getByText("Con contradicciones: no está confirmado.").waitFor();
+    const summary = page.locator("summary", { hasText: "Evidencia y contradicciones" });
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("una vez no ocurrió").waitFor();
+    await page.locator("summary", { hasText: "Detalle y evidencia" }).click();
+    await page.getByText("Comparar").waitFor();
+    // Candidate text is text, and the page never scrolls sideways on a phone.
+    assert.equal(await page.locator("h3 b").count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    assert.deepEqual(writes, []);
+    mode = "broken";
+    await page.reload();
+    await page.getByRole("alert").filter({ hasText: "No se pudo cargar el aprendizaje." }).waitFor();
+    mode = "expired";
+    await page.getByRole("button", { name: "Reintentar" }).click();
+    await page.getByRole("status").filter({ hasText: "sesión ha caducado" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

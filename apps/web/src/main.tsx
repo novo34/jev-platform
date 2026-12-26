@@ -7,6 +7,7 @@ import { Quality } from "./Quality.js";
 import { Dashboard } from "./Dashboard.js";
 import { Project } from "./Project.js";
 import { Review } from "./Review.js";
+import { Learning } from "./Learning.js";
 import "./styles.css";
 
 type ProviderName = "openai" | "deepseek" | "qwen" | "glm" | "anthropic";
@@ -366,6 +367,7 @@ function Shell({
   const costs = view === "costes";
   const quality = view === "calidad";
   const project = view === "proyecto" ? chosen : undefined;
+  const learning = hash === "#aprendizaje";
   const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
   return (
@@ -376,8 +378,9 @@ function Shell({
           <strong>{session.user.displayName}</strong>
           <p className="muted small">{session.user.role}</p>
           <nav aria-label="Principal">
-            <a className="nav-item" href="#panel" aria-current={settings || costs || quality ? undefined : "page"}>Panel</a>
+            <a className="nav-item" href="#panel" aria-current={settings || costs || quality || learning ? undefined : "page"}>Panel</a>
             <a className="nav-item" href="#calidad" aria-current={quality ? "page" : undefined}>Calidad</a>
+            <a className="nav-item" href="#aprendizaje" aria-current={learning ? "page" : undefined}>Aprendizaje</a>
             <a className="nav-item" href="#costes" aria-current={costs ? "page" : undefined}>Costes</a>
             <a className="nav-item" href="#ajustes" aria-current={settings ? "page" : undefined}>Ajustes</a>
           </nav>
@@ -391,6 +394,7 @@ function Shell({
           : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
           : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
           : view === "documentos" && chosen ? <Documents key={chosen} projectId={chosen} onExpired={onExpired} />
+          : learning ? <Learning onExpired={onExpired} />
           : project ? <Project key={project} projectId={project} onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}

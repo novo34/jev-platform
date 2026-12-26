@@ -107,6 +107,9 @@ async function validateRunnerBoundary(pool) {
       OR has_table_privilege('jev_runner','public.provider_credential_secrets','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.command_proposals','SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('jev_runner','public.intake_attachments','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.skill_observations','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.learning_candidates','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('jev_runner','public.improvement_candidates','SELECT,INSERT,UPDATE,DELETE')
       OR has_any_column_privilege('jev_runner','public.jobs','INSERT')
       OR has_any_column_privilege('jev_runner','public.github_operations','INSERT,UPDATE')
       OR has_any_column_privilege('jev_runner','public.tasks','INSERT,UPDATE')
@@ -324,7 +327,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 76,
+  assert(expected.size === 85,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -358,7 +361,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment", "jev_immutable_artifact_record", "jev_guard_documentation_impact"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record", "jev_immutable_intake_attachment", "jev_immutable_artifact_record", "jev_guard_documentation_impact", "jev_immutable_learning_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -625,7 +628,14 @@ async function validateCheckConstraintSurface(pool) {
     "artifact_decisions:artifact_decisions_reason_check",
     "documentation_impacts:documentation_impacts_severity_check",
     "documentation_impacts:documentation_impacts_document_check",
-    "documentation_impact_resolutions:documentation_impact_resolutions_check"
+    "documentation_impact_resolutions:documentation_impact_resolutions_check",
+    // PLT-045 migration 0053 (skill health and learning).
+    "skill_observations:skill_observations_text_check",
+    "skill_observations:skill_observations_kind_check",
+    "skill_observations:skill_observations_value_check",
+    ...["version", "kind", "scope", "status", "approval", "confidence", "text", "lists"]
+      .map((name) => `learning_candidates:learning_candidates_${name}_check`),
+    ...["type", "risk", "status", "text", "lists"].map((name) => `improvement_candidates:improvement_candidates_${name}_check`)
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,

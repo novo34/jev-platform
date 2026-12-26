@@ -165,6 +165,10 @@ beforeAll(async () => {
   ids.impactId = (await ok("POST", `/projects/${projectA}/documentation-impacts`, { taskId: ids.taskId, severity: "NON_CRITICAL",
     affected_artifacts: [`${MARK} artifact`], required_updates: [], optional_updates: [], no_change_rationale: [`${MARK} rationale`],
     trace_links: [], drift_findings: [] })).impact_id;
+  const event = (await admin.query("SELECT id FROM audit_events WHERE project_id = $1 LIMIT 1", [projectA])).rows[0].id;
+  ids.candidateId = (await ok("POST", `/projects/${projectA}/learning-candidates`,
+    { kind: "OBSERVATION", statement: `${MARK} learning`, confidence: 0.5, evidence: ["e"], source_events: [`audit_event:${event}`] }))
+    .candidate.candidate_id;
   await admin.query(
     `INSERT INTO notifications (id, organization_id, project_id, task_id, kind, title, body)
      VALUES ($1,$2,$3,$4,'TASK_BLOCKED',$5,$5)`, [notification, orgA, projectA, ids.taskId, `${MARK} notification`]);
@@ -257,6 +261,18 @@ const ROUTES: Record<string, Row> = {
   "GET /tasks/:taskId/review": [read404],
   "POST /tasks/:taskId/hygiene-justifications": [[404, 404, 403, 403],
     () => ({ key: "HYGIENE_TEMPORARY:x", reason: "r", expiresAt: "2999-01-01T00:00:00Z" })],
+  // PLT-045: a project the caller cannot see is not there; only proposals are written.
+  [`GET ${P}/skill-health`]: [read404],
+  [`GET ${P}/learning-candidates`]: [read404],
+  [`GET ${P}/improvement-candidates`]: [read404],
+  [`POST ${P}/skill-observations`]: [[404, 404, 403, 403],
+    () => ({ skillId: "s", kind: "MISSED_ACTIVATION", sourceEvent: `learning_candidate:${ids.candidateId}`, evidence: "e" })],
+  [`POST ${P}/learning-candidates`]: [[404, 404, 403, 403], () => ({ kind: "OBSERVATION", statement: "s", confidence: 0.5,
+    evidence: ["e"], source_events: [`learning_candidate:${ids.candidateId}`] })],
+  [`POST ${P}/learning-candidates/:candidateId/revisions`]: [[404, 404, 403, 403], () => ({ reason: "r" })],
+  [`POST ${P}/improvement-candidates`]: [[404, 404, 403, 403], () => ({ problem: "p",
+    evidence: [`learning_candidate:${ids.candidateId}`], improvement_type: "SKILL", proposed_change: "c", expected_benefit: "b",
+    risk: "R1", affected_contracts: [], rollback_concept: "r", evaluation_plan: "v" })],
   [`GET ${P}/requirement-graph`]: [read403],
   [`GET ${P}/requirement-graph/nodes/:nodeId/impact`]: [read403],
   [`GET ${P}/requirement-trace`]: [read403],

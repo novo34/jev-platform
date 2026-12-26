@@ -48,6 +48,25 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-045, Skill health and evidence-based learning runtime (rama `feat/plt-045-aprendizaje`, sobre PLT-043), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias ni modelos; migración `0053`. Nada de PLT-046 ni PLT-047.
+- Hecho: salud por habilidad o rol derivada de `task_runs` y `cost_events` más observaciones con evidencia,
+  LearningCandidate versionado y ImprovementCandidate, todos de solo añadir y con eventos de origen validados por la base,
+  y pantalla `#aprendizaje`. Contrato en
+  [docs/CONTROL_PLANE.md](docs/CONTROL_PLANE.md#skill-health-and-evidence-based-learning-plt-045).
+- Límites: solo developer y verifier tienen ejecuciones que derivar; `null` se muestra «sin datos» y se aparta del esquema
+  de Foundation, que exige número; no hay aprobación ni evaluación; la pantalla es de lectura; un candidato de alcance
+  organización solo se lista en su proyecto.
+- Validaciones (PostgreSQL 18 desechable, sin paralelismo de ficheros): db 46, work-orders 157 (1 omitida), api 213
+  (29 archivos), navegador 21, build, typecheck, `check-secrets`, `check-security-findings` y
+  `verify-db-topology` PASS (51 migraciones).
+- No comprobado: PostgreSQL 16, Docker, despliegue, datos reales, lector de pantalla, resto de paquetes, CI, Greptile ni
+  revisión independiente.
+- Siguiente acción: PR con CI y revisión sobre su SHA; aplicar `0053` y repetir el provisionado antes que el código.
+
+### Sesión anterior
+
 PLT-043, revisión de artefactos y documentación viva (rama `feat/plt-043-documentos`, sobre PLT-025), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias nuevas; migración `0051`.
