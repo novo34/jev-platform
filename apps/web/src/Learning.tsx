@@ -45,9 +45,9 @@ const Texts = ({ title, items, empty }: { title: string; items: string[]; empty?
   {items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted small">{empty}</p>}
 </>;
 
-export function Learning({ onExpired }: { onExpired: () => void }) {
+export function Learning({ projectId: chosen, onExpired }: { projectId?: string; onExpired: () => void }) {
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>();
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(chosen ?? "");
   const [loaded, setLoaded] = useState<{ projectId: string; data: Data }>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);

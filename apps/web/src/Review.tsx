@@ -1,4 +1,5 @@
 import React, { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AdaptiveDetail, type TaskAdaptive } from "./Adaptive.js";
 import { api, ApiError } from "./api.js";
 import { Badge, when } from "./Dashboard.js";
 import { VisualReview, type VisualData } from "./Visual.js";
@@ -38,6 +39,7 @@ interface ReviewData {
     evidence: Array<{ id: string; result: string; reference: string }> } | null;
   canJustify: boolean;
   canWrite?: boolean;
+  adaptive?: TaskAdaptive | null;
   visual?: VisualData | null;
   hygiene: { commitSha: string; status: string; blockers: string[]; hygieneOnly: boolean;
     health?: { cleanup_debt_score: number; baseline_cleanup_debt_score: number };
@@ -507,6 +509,10 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               ? "La firma del informe la comprueba el servidor al fusionar."
               : "Informe del agente verificador, sin firma: sirve para revisar, pero no permite fusionar."}</p>
           </> : <p className="muted">No hay informe de verificación.</p>}
+        </Panel>
+
+        <Panel id="adaptive" title="Plan adaptativo">
+          {data.adaptive ? <AdaptiveDetail item={data.adaptive} /> : <p className="muted">Sin datos.</p>}
         </Panel>
 
         <Panel id="hygiene" title="Higiene del repositorio">

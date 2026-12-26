@@ -272,3 +272,27 @@ migration or PR.
 with `JEV_EVALUATION_RUNNER=1`, `JEV_EVALUATION_PROVIDER`, `JEV_EVALUATION_MODEL`, `JEV_MODEL_PRICING_JSON`,
 `JEV_SECRET_ENCRYPTION_KEY` and `JEV_TENANT_NAMESPACE_SECRET`. It serves only the `evaluation` queue. It also
 needs a budget policy on the project; the cost is charged to the chosen task.
+
+## Adaptive engineering control center (PLT-049)
+
+Read models only: no new table, permission or action. `apps/api/src/adaptive.ts`; ADMIN sees the organization, others
+their projects, CLIENT is refused, intake work is never counted.
+
+- **Per task** (`adaptive` in `GET /projects/:id/overview`, for the tasks of the page, and in
+  `GET /tasks/:id/review`): intent depth of the order's brief, blueprint revision, state of the newest context pack,
+  adaptive workflow (budget class, steps, gates, evidence), hygiene of the latest analyzed verification and the blocks
+  below. A missing record is `null` and reads «sin datos».
+- **Per project:** latest hygiene measure (baseline and variation); traceability, skill health and improvement
+  proposals come from `/requirement-trace`, `/skill-health` and `/improvement-candidates`. Proposals and evaluations
+  are inspected in `#aprendizaje/<projectId>`; reading them grants nothing.
+- **Blocks** (`adaptive` in `GET /dashboard`), only for open tasks of active projects, each gone once its cause is:
+
+| Kind | Rule that already refuses |
+|---|---|
+| `CONTEXT_BLOCKED` | newest context pack is `BLOCKED` (`createHandoff`) |
+| `STALE_PLAN` | the developer handoff waiting to run was built on a superseded blueprint (`loadRunnableHandoff`) |
+| `STALE_CONTEXT`, `INTENT_NEEDS_CLARIFICATION` | same handoff, `contextIntentRefusal`, shared with the service |
+| `HYGIENE` | the latest analyzed verification left hygiene blockers |
+
+A failed or reverted canary is the notification migration `0055` already writes: the panel words it in Spanish and links
+to Aprendizaje; it leaves each person's list when read.

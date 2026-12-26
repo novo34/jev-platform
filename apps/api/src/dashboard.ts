@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { AuthError } from "@jev/auth";
 import { BUDGET_TIME_ZONE, BudgetStore } from "@jev/model-gateway";
+import { readAdaptiveBlockers } from "./adaptive.js";
 import { requireAuthenticatedUser } from "./auth.js";
 import { SEVERITY, VISIBLE, visibleTo } from "./notifications.js";
 
@@ -54,7 +55,7 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
           ${TASKS} AND t.status IN (${statuses})
          ORDER BY t.updated_at DESC, t.id`;
 
-      const [summary, projects, orders, running, problems, approvals, verified, staging, attention, month] = await Promise.all([
+      const [summary, projects, orders, running, problems, approvals, verified, staging, attention, month, adaptive] = await Promise.all([
         pool.query(
           `SELECT count(*)::int AS total, (count(*) FILTER (WHERE p.status = 'ACTIVE'))::int AS active,
                   (count(*) FILTER (WHERE NOT EXISTS (
@@ -109,7 +110,8 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
              LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = $2
             WHERE ${VISIBLE} AND r.user_id IS NULL AND n.status = 'UNREAD'
             GROUP BY 1`, scope),
-        budgets.monthTotals(actor.organizationId, actor.role === "ADMIN" ? null : actor.id)
+        budgets.monthTotals(actor.organizationId, actor.role === "ADMIN" ? null : actor.id),
+        readAdaptiveBlockers(pool, scope, LIST_LIMIT)
       ]);
 
       const overview = new Map((await budgets.overview(actor.organizationId, projects.rows.map((p) => p.id as string)))
@@ -125,6 +127,7 @@ export function registerDashboardRoutes(app: FastifyInstance, pool: Pool): void 
           critical: unread.CRITICAL ?? 0, warning: unread.WARNING ?? 0, info: unread.INFO ?? 0
         },
         costs: month,
+        adaptive,
         projects: {
           ...summary.rows[0],
           items: projects.rows.map((p) => ({ ...p, budget: overview.get(p.id as string)! }))
