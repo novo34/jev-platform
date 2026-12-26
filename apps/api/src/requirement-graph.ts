@@ -111,7 +111,7 @@ async function loadGraph(db: PoolClient, projectId: string, requirementIds: stri
   for (const row of await rows(db,
     `SELECT DISTINCT ON (d.task_id) d.id, d.task_id, d.revision, d.status FROM deployments d
        JOIN environments e ON e.id = d.environment_id AND e.kind = 'production'
-      WHERE d.project_id = $1 AND d.task_id = ANY($2) ORDER BY d.task_id, d.created_at DESC, d.id DESC`, [projectId, taskIds])) {
+      WHERE d.project_id = $1 AND d.task_id = ANY($2) ORDER BY d.task_id, d.insertion_seq DESC`, [projectId, taskIds])) {
     const id = `release:${row.id}`;
     const state: State = row.status === "VERIFIED" ? "VERIFIED"
       : ["FAILED", "REJECTED", "BLOCKED"].includes(row.status) ? "FAILED" : "UNVERIFIED";
@@ -396,7 +396,7 @@ export function registerRequirementGraphRoutes(app: FastifyInstance, pool: Pool)
           locked ||= old.status === "LOCKED";
         }
         // Locking a decision, or reopening a locked one, needs supervision.
-        if (locked) await authorizeProject(pool, actor, params.projectId, "project:admin");
+        if (locked) await authorizeProject(db, actor, params.projectId, "project:admin");
         let id: string;
         try {
           id = (await db.query(

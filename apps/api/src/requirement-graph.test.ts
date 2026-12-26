@@ -106,13 +106,13 @@ async function verification(taskId: string, sha: string, verdict: string | null,
         ...(test ? [{ id: "cmd:test", type: "TEST", result: test }] : []),
         ...(absent ? [{ id: "absent:E2E", type: "E2E", result: "ABSENT" }] : [])] })]);
 }
-async function release(taskId: string, sha: string, status: string, kind = "production") {
+async function release(taskId: string, sha: string, status: string, kind = "production", createdAt = new Date()) {
   const environment = (await admin.query(
     "INSERT INTO environments (project_id, repository_id, kind, name) VALUES ($1,$2,$3,$4) RETURNING id",
     [projectA, repo, kind, randomUUID()])).rows[0].id;
   await admin.query(
-    "INSERT INTO deployments (project_id, repository_id, environment_id, task_id, revision, status, url) VALUES ($1,$2,$3,$4,$5,$6,'https://rg.test')",
-    [projectA, repo, environment, taskId, sha, status]);
+    "INSERT INTO deployments (project_id, repository_id, environment_id, task_id, revision, status, url, created_at) VALUES ($1,$2,$3,$4,$5,$6,'https://rg.test',$7)",
+    [projectA, repo, environment, taskId, sha, status, createdAt]);
 }
 const traceOf = async (key: string) => {
   const response = await get(`/projects/${projectA}/requirement-trace?limit=100`);
@@ -185,7 +185,9 @@ describe("requirement graph", () => {
     const head = sha();
     await commit(failed, head);
     await verification(failed, head, "REJECTED", "FAIL");
-    await release(failed, head, "FAILED");
+    await release(failed, head, "VERIFIED");
+    // Inserted last by a transaction that began first: insertion order decides, not created_at.
+    await release(failed, head, "FAILED", "production", new Date(Date.now() - 3_600_000));
     expect(statuses(await traceOf("R-FAILED"))).toMatchObject({ test: "FAILED", evidence: "FAILED", release: "FAILED" });
 
     // A newer commit than the verified one; a staging deployment is not a release.
@@ -315,6 +317,17 @@ describe("decision ledger", () => {
 
   it("needs project:admin to lock or reopen a locked decision", async () => {
     expect((await record({ scope: "lock", status: "LOCKED" }, "developer")).statusCode).toBe(403);
+    // With a single connection, a check outside the transaction would wait for itself for ever.
+    const single = createDatabasePool({ connectionString: runtime.options.connectionString, max: 1 });
+    const narrow = buildApi({ pool: single });
+    try {
+      expect((await narrow.inject({ method: "POST", url: `/projects/${projectA}/decisions`, headers: headers.admin,
+        payload: { topic: "T", scope: "lock-single", alternatives: ["a", "b"], selected: "a", rationale: "r",
+          evidence: ["e"], affected_artifacts: [], status: "LOCKED" } })).statusCode).toBe(201);
+    } finally {
+      await narrow.close();
+      await single.end();
+    }
     const locked = (await record({ scope: "lock", status: "LOCKED" })).json().decision;
     const supersedes = [locked.decision_id];
     expect((await record({ scope: "lock", supersedes }, "developer")).statusCode).toBe(403);
