@@ -77,7 +77,8 @@ export class ProjectRegistryError extends Error {
       | "PROJECT_NOT_FOUND"
       | "REPOSITORY_NOT_FOUND"
       | "AMBIGUOUS_REPOSITORY_TARGET"
-      | "STAGING_URL_IN_USE",
+      | "STAGING_URL_IN_USE"
+      | "PROJECT_NOT_IN_SETUP",
     message: string = code
   ) {
     super(message);

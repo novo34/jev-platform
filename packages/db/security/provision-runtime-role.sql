@@ -267,6 +267,8 @@ GRANT UPDATE (last_seen_at) ON TABLE auth_sessions TO jev_runtime;
 GRANT DELETE ON TABLE auth_sessions TO jev_runtime;
 -- Control API changes only project operational state.
 GRANT UPDATE (status, updated_at) ON TABLE projects TO jev_runtime;
+-- Activating a SETUP project sets the staging of its primary repository (ADMIN only, in the API).
+GRANT UPDATE (staging_url, staging_database_enabled) ON TABLE repositories TO jev_runtime;
 -- Queue workers need to claim jobs and record worker heartbeats.
 GRANT INSERT, UPDATE ON TABLE jobs, worker_instances TO jev_runtime;
 GRANT EXECUTE ON FUNCTION jev_create_task(uuid, uuid, uuid, text, text, jsonb) TO jev_runtime;

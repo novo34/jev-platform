@@ -11,6 +11,8 @@ import { readPullRequestHead, type VerificationControl } from "./verification-ru
 // Queueing and reading live here (API); executing lives in apps/worker.
 
 export const DEVELOPER_RUN_JOB_TYPE = "DEVELOPER_RUN";
+/** Asking for a run starts a task that has not started yet. */
+const STARTABLE_STATUSES: Record<string, readonly string[]> = { PLANNED: ["READY", "RUNNING"], READY: ["RUNNING"], RUNNING: [] };
 /** Its own queue: a worker without the runner must never claim (and fail) these jobs. */
 export const DEVELOPER_RUN_QUEUE = "developer";
 
@@ -122,7 +124,7 @@ export class DeveloperRunService {
     actor: AuthenticatedUser, projectId: string, handoffId: string, requestId?: string
   ): Promise<DeveloperRun> {
     await this.assertInProject(actor, projectId, handoffId);
-    const runnable = await this.plan.loadRunnableHandoff(handoffId);
+    const runnable = await this.plan.loadRunnableHandoff(handoffId, Object.keys(STARTABLE_STATUSES));
     await this.insert(actor, projectId, runnable, requestId);
     return (await this.get(actor, projectId, handoffId));
   }
@@ -238,7 +240,7 @@ export class DeveloperRunService {
       { stepId, contextPackId: pack.id, agentRole: "developer", harness, authorizedResources });
   }
 
-  /** The run, its job, their audit and (for a rework) the task going back to RUNNING: all or nothing. */
+  /** The run, its job, their audit and the task moving to RUNNING (first run or rework): all or nothing. */
   private async insert(
     actor: AuthenticatedUser, projectId: string, runnable: RunnableHandoff, requestId?: string,
     rework?: { headSha: string; pullRequest: number }
@@ -254,13 +256,20 @@ export class DeveloperRunService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT jev_lock_project_scope($1::uuid)", [projectId]);
+      const status = (await client.query("SELECT status FROM tasks WHERE id = $1", [runnable.taskId])).rows[0]?.status;
       if (rework) {
-        await client.query("SELECT jev_lock_project_scope($1::uuid)", [projectId]);
-        const status = (await client.query("SELECT status FROM tasks WHERE id = $1", [runnable.taskId])).rows[0]?.status;
         if (!REWORKABLE_STATUSES.includes(status)) throw new ExecutionPlanServiceError("TASK_NOT_REWORKABLE");
         if (status !== "RUNNING") {
           await client.query("SELECT jev_transition_task($1, 'RUNNING', 'USER', $2, 'developer_rework_requested', $3::jsonb)",
             [runnable.taskId, actor.id, JSON.stringify({ runId, from: status, ...rework })]);
+        }
+      } else {
+        const path = STARTABLE_STATUSES[status];
+        if (!path) throw new ExecutionPlanServiceError("TASK_NOT_RUNNING");
+        for (const next of path) {
+          await client.query("SELECT jev_transition_task($1, $2, 'USER', $3, 'developer_run_requested', $4::jsonb)",
+            [runnable.taskId, next, actor.id, JSON.stringify({ runId })]);
         }
       }
       await client.query(

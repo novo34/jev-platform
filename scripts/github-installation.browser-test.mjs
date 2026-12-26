@@ -951,6 +951,7 @@ test("browser manages two projects apart, drops late answers and keeps working w
       project: { name: names[url.pathname.split("/")[3]], status: "ACTIVE" }, orders: [], tasks: [],
       verifications: { signedTasks: 0, runs: [] }, deployments: [] } });
     const id = url.pathname.split("/")[3] ?? url.searchParams.get("projectId");
+    if (url.pathname.endsWith("/pending-orders")) return route.fulfill({ json: { developerRunner: true, offset: 0, total: 0, items: [] } });
     if (url.pathname.endsWith("/intake")) {
       orders.push([id, route.request().postDataJSON()]);
       return route.fulfill({ status: 409, json: { error: "BUDGET_POLICY_REQUIRED", message: "no budget" } });
@@ -1469,6 +1470,150 @@ test("browser shows adaptive state and blocks with their links, unmeasured as 's
     await page.getByText("Mejoras propuestas: 1.").waitFor();
     assert.equal(await narrow(), true);
     assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser creates a request, shows why it cannot start and starts it after confirming, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", orderId = "33333333-3333-4333-8333-333333333333";
+  const taskId = "23232323-2323-4232-8232-232323232323";
+  const long = "carpeta-muy-larga-sin-espacios-".repeat(5);
+  const errors = [], sent = [];
+  let runner = false, budget = false;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => dialog.accept());
+  const none = { total: 0, offset: 0, byStatus: [], items: [] };
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (request.method() === "POST") sent.push([pathname, request.postDataJSON()]);
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test", role: "DEVELOPER" } } });
+    if (pathname.endsWith("/overview")) return route.fulfill({ json: {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { id: projectId, name: "Espacore", status: "ACTIVE" },
+      canCreateOrder: true, canSetBudget: false, budget: null, orders: none, github: null, agents: none, tasks: none,
+      adaptive: {}, hygiene: { latest: null } } });
+    if (pathname.endsWith("/pending-orders")) return route.fulfill({ json: { developerRunner: runner, offset: 0, total: 0, items: [] } });
+    if (pathname.endsWith("/work-orders")) return route.fulfill({ status: 201, json: { order: { id: orderId } } });
+    if (pathname.endsWith(`/orders/${orderId}`)) return route.fulfill({ json: { developerRunner: runner,
+      order: { id: orderId, objective: "Que sumar sume", status: "PLANNED" },
+      requirements: [{ id: "r", title: "t", description: "2 + 2 da 4" }], repositories: [{ id: "a", fullName: "x/y" }],
+      intent: { version: 1, needsClarification: false, goal: "Arreglar la suma", requestedChange: "sumar", inScope: [long],
+        outOfScope: ["No tocar pagos"], assumptions: [], openQuestions: [] },
+      contract: { version: 2, criteria: [{ criterion: "La suma es correcta", verification: "prueba" }] }, task: null } });
+    if (pathname.endsWith("/start")) return budget ? route.fulfill({ status: 201, json: { taskId } })
+      : route.fulfill({ status: 409, json: { error: "BUDGET_POLICY_REQUIRED" } });
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(`${origin}/#proyecto/${projectId}`);
+    await page.getByText("Los agentes están apagados").waitFor();
+    await page.getByText("Nuevo pedido").press("Enter");
+    await page.getByLabel("¿Qué quieres?").fill("Que sumar sume");
+    await page.getByLabel("Resultado esperado 1").fill("2 + 2 da 4");
+    await page.getByRole("button", { name: "Añadir otro resultado" }).press("Enter");
+    await page.getByLabel("Resultado esperado 2").fill("No se rompe nada");
+    assert.equal(await narrow(), true);
+    await page.getByRole("button", { name: "Enviar pedido" }).press("Enter");
+
+    // Runner off: said before anything can be started.
+    await page.getByRole("heading", { name: "Lo que JEV ha entendido" }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "agentes están apagados" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Empezar el trabajo" }).isDisabled(), true);
+    assert.deepEqual(sent[0][1].requirements.map((item) => item.description), ["2 + 2 da 4", "No se rompe nada"]);
+    assert.equal(sent.length, 1);
+
+    runner = true;
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await page.getByText("No tocar pagos").waitFor();
+    await page.getByLabel("Título del trabajo").fill("Arreglar suma");
+    await page.getByLabel("Carpetas o archivos que puede tocar").fill(`src\n${long}\n`);
+    const submit = page.getByRole("button", { name: "Empezar el trabajo" });
+    await submit.press("Enter");
+    assert.equal(sent.length, 1, "without the confirmation nothing is sent");
+    await page.getByRole("checkbox", { name: /autorizo este trabajo/ }).press("Space");
+    await submit.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "no tiene presupuesto" }).waitFor();
+    budget = true;
+    await submit.press("Enter");
+    await page.getByRole("status").filter({ hasText: "El trabajo está pedido" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Ver la revisión de la tarea" }).getAttribute("href"), `#revision/${taskId}`);
+    assert.deepEqual(sent.at(-1)[1], { title: "Arreglar suma", risk: "R1", objective: "sumar", resources: ["src", long],
+      intentVersion: 1, contractVersion: 2 });
+    assert.equal(await narrow(), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("browser retries a failed attempt and an ADMIN creates, connects and activates a project, at 375 px", async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  const projectId = "11111111-1111-4111-8111-111111111111", orderId = "33333333-3333-4333-8333-333333333333";
+  const repositoryId = "22222222-2222-4222-8222-222222222222", taskId = "23232323-2323-4232-8232-232323232323";
+  const errors = [], sent = [];
+  let duplicate = true, status = "SETUP";
+  page.on("pageerror", (error) => errors.push(error.message));
+  const none = { total: 0, offset: 0, byStatus: [], items: [] };
+  await context.route(origin + "/api/**", async (route) => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (request.method() === "POST") sent.push([pathname, request.postDataJSON()]);
+    if (pathname === "/api/auth/me") return route.fulfill({ json: { user: { displayName: "Test", role: "ADMIN" } } });
+    if (pathname === "/api/providers") return route.fulfill({ json: { providers: [] } });
+    if (pathname === "/api/channels") return route.fulfill({ json: { enabled: [], projects: [], links: [] } });
+    if (pathname === "/api/projects") {
+      if (duplicate) return route.fulfill({ status: 409, json: { error: "REPOSITORY_IN_USE" } });
+      return route.fulfill({ status: 201, json: { project: { id: projectId, status: "SETUP", repositoryId } } });
+    }
+    if (pathname.endsWith("/activate")) { status = "ACTIVE"; return route.fulfill({ json: { status } }); }
+    if (pathname.endsWith("/overview")) return route.fulfill({ json: {
+      generatedAt: "2026-01-02T03:04:05.000Z", project: { id: projectId, name: "Espacore", status },
+      canCreateOrder: false, canSetBudget: true, budget: null, orders: none, agents: none, tasks: none, adaptive: {},
+      hygiene: { latest: null }, github: { repositories: { total: 1, items: [{ id: repositoryId, fullName: "acme/app",
+        role: "other", defaultBranch: "main", stagingBranch: "staging", connected: false }] }, branches: none } } });
+    if (pathname.endsWith(`/orders/${orderId}`)) return route.fulfill({ json: { developerRunner: true,
+      order: { id: orderId, objective: "Que sumar sume", status: "PLANNED" }, requirements: [], repositories: [],
+      intent: { version: 1, needsClarification: false, goal: "g", requestedChange: "c", inScope: [], outOfScope: [],
+        assumptions: [], openQuestions: [] },
+      contract: { version: 1, criteria: [] },
+      task: { id: taskId, title: "Arreglar", risk: "R1", status: "RUNNING", hasRun: true, failure: "CHECKS_FAILED",
+        resources: ["src"], objective: "sumar" } } });
+    if (pathname.endsWith("/start")) return route.fulfill({ status: 201, json: { taskId } });
+    return route.abort();
+  });
+  const narrow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  try {
+    await page.goto(`${origin}/#pedido/${projectId}/${orderId}`);
+    await page.getByRole("alert").filter({ hasText: "El intento anterior falló: las comprobaciones" }).waitFor();
+    await page.getByRole("checkbox", { name: /autorizo este trabajo/ }).press("Space");
+    await page.getByRole("button", { name: "Empezar el trabajo" }).press("Enter");
+    await page.getByRole("status").filter({ hasText: "El trabajo está pedido" }).waitFor();
+    assert.equal(await narrow(), true);
+
+    await page.goto(`${origin}/#ajustes`);
+    await page.getByLabel("Nombre del proyecto").fill("Espacore");
+    await page.getByLabel("Repositorio de GitHub (dueño/nombre)").fill("acme/app");
+    await page.getByRole("button", { name: "Crear proyecto" }).press("Enter");
+    await page.getByRole("alert").filter({ hasText: "ya está en otro proyecto" }).waitFor();
+    duplicate = false;
+    await page.getByRole("button", { name: "Crear proyecto" }).press("Enter");
+    await page.getByRole("status").filter({ hasText: "creado en preparación" }).waitFor();
+    assert.deepEqual(sent.at(-1)[1], { name: "Espacore", repository: "acme/app", stagingDatabase: false });
+    assert.equal(await narrow(), true);
+    await page.getByRole("link", { name: "Conectar su repositorio con GitHub" }).press("Enter");
+    const form = page.getByRole("article", { name: "GitHub App" });
+    await form.getByLabel("Repositorio del registro (ID)").and(page.locator(`[value="${repositoryId}"]`)).waitFor();
+    assert.equal(await form.getByLabel("Proyecto del registro (ID)").inputValue(), projectId);
+
+    await page.goto(`${origin}/#proyecto/${projectId}`);
+    assert.equal(await page.getByRole("link", { name: /^Conectar con GitHub/ }).getAttribute("href"),
+      `#ajustes/${projectId}/${repositoryId}`);
+    await page.getByLabel("Dirección del entorno de pruebas").fill("https://pruebas.example.test");
+    await page.getByRole("checkbox", { name: /propia base de datos/ }).press("Space");
+    await page.getByRole("button", { name: "Activar el proyecto" }).press("Enter");
+    await page.getByRole("heading", { name: "Proyecto en preparación" }).waitFor({ state: "detached" });
+    assert.deepEqual(sent.at(-1)[1], { stagingUrl: "https://pruebas.example.test", stagingDatabase: true });
+    assert.equal(await narrow(), true);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { adaptiveLine, blockerNames, hygieneText, LearningSummary, type Hygiene, type TaskAdaptive } from "./Adaptive.js";
 import { api, ApiError } from "./api.js";
 import { Attachments, NewOrder } from "./Intake.js";
+import { NewRequest } from "./Order.js";
+import { ActivateProject } from "./NewProject.js";
 import { Badge, BUDGET, BudgetForm, money, when, type Policy } from "./Dashboard.js";
 
 // PLT-020. One project. Mounted with key={projectId}, so nothing of another project can stay on screen or
@@ -137,6 +139,31 @@ function QualitySummary({ projectId, onExpired, version }: { projectId: string; 
   );
 }
 
+/** Orders that have no job running yet, and the way to write a new one. */
+function Waiting({ projectId, onExpired, version }: { projectId: string; onExpired: () => void; version: number }) {
+  const [offset, setOffset] = useState(0);
+  const { value, failure } = useLoad<{ developerRunner: boolean; offset: number; total: number;
+    items: { id: string; objective: string; createdAt: string }[] }>(
+    `/projects/${projectId}/pending-orders?offset=${offset}`, onExpired, version);
+  return (
+    <section className="panel" aria-labelledby="waiting-title">
+      <h2 id="waiting-title">Pedidos por empezar{value ? <span className="muted"> ({value.total})</span> : null}</h2>
+      {value && !value.developerRunner ? <p className="error" role="alert">
+        Los agentes están apagados en esta instalación: se pueden preparar pedidos, pero no empezarlos.</p> : null}
+      <NewRequest projectId={projectId} onExpired={onExpired} />
+      {failure ? <p className="error" role="alert">No se pudieron cargar los pedidos por empezar.</p> : null}
+      {value?.total === 0 ? <p className="muted">No hay pedidos esperando.</p> : null}
+      {value ? <>
+        <ul className="rows">{value.items.map((order) => <li key={order.id}>
+          <h3><a href={`#pedido/${projectId}/${order.id}`}>{order.objective}</a></h3>
+          <p className="muted small">{when(order.createdAt)}</p>
+        </li>)}</ul>
+        <Pager name="pedidos por empezar" offset={value.offset} shown={value.items.length} total={value.total} go={setOffset} />
+      </> : null}
+    </section>
+  );
+}
+
 export function Project({ projectId, onExpired }: { projectId: string; onExpired: () => void }) {
   const [offsets, setOffsets] = useState({ orders: 0, tasks: 0, branches: 0, runs: 0 });
   const [version, setVersion] = useState(0);
@@ -159,6 +186,8 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
       {failure ? <p className="error" role="alert">{status === 404 ? "No se encontró el proyecto."
         : status === 403 ? "Tu rol no tiene acceso a este proyecto." : "No se pudo cargar el proyecto."}</p> : null}
       {data && !failure ? <>
+        {data.project.status === "SETUP" && data.canSetBudget
+          ? <ActivateProject projectId={projectId} onDone={reload} onExpired={onExpired} /> : null}
         <Panel id="budget" title="Costes" data={data.budget}>{() => {
           const budget = data.budget!;
           const limit = (value: number | null | undefined) => value == null ? "sin tope" : `límite ${money(value)}`;
@@ -175,6 +204,8 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
             {data.canSetBudget ? <BudgetForm project={{ ...data.project, budget }} onSaved={async () => reload()} /> : null}
           </>;
         }}</Panel>
+
+        {data.canCreateOrder ? <Waiting projectId={projectId} onExpired={onExpired} version={version} /> : null}
 
         <Panel id="orders" title="Órdenes" total={data.orders?.total} data={data.orders}>{() => <>
           {data.canCreateOrder ? <NewOrder projectId={projectId} repositories={data.github?.repositories.items ?? []} onCreated={reload} onExpired={onExpired} /> : null}
@@ -235,6 +266,9 @@ export function Project({ projectId, onExpired }: { projectId: string; onExpired
                   <span className={repository.connected ? "badge ok" : "badge warn"}>
                     {repository.connected ? "Conectado" : "Sin conectar"}</span>
                 </div>
+                {!repository.connected && data.canSetBudget
+                  ? <p className="small"><a href={`#ajustes/${projectId}/${repository.id}`}>
+                    Conectar con GitHub<span className="sr-only"> {repository.fullName}</span></a></p> : null}
                 <p className="muted small">{repository.role} · rama principal {repository.defaultBranch}
                   {repository.stagingBranch ? ` · staging ${repository.stagingBranch}` : ""}</p>
               </li>)}
