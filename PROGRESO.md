@@ -48,6 +48,24 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-044, grafo de requisitos y registro de decisiones (rama `feat/plt-044-requisitos`, sobre `5e78216`),
+2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin dependencias ni permisos nuevos.
+- Hecho: migración 0045 (nodos de documentos, aristas y decisiones append-only), permisos de `jev_runtime`
+  (solo INSERT), verificador de topología actualizado y API de grafo, impacto, trazas ausentes y decisiones.
+  Requisitos, tareas, commits, verificaciones y despliegues se derivan al leer. Contrato en
+  [docs/REQUIREMENT_GRAPH.md](docs/REQUIREMENT_GRAPH.md).
+- Límites: sin borrado de nodos ni aristas; sustitución de una decisión por registro; sin relación prueba-criterio.
+  Al desplegar, migración y permisos antes que el código.
+- Evidencia local (PostgreSQL 18 desechable, sin paralelismo de ficheros): db 42, api 165, `work-orders`
+  157 (1 omitida), smoke restringido PASS (44 migraciones), build, typecheck, `check-secrets` y `git diff --check`.
+- No comprobado: PostgreSQL 16, datos reales, despliegue, volumen grande, resto de suites. Sin CI, Greptile ni
+  revisión independiente.
+- Reanudación: revisión independiente y PR con CI y Greptile sobre su SHA.
+
+### Sesión anterior
+
 PLT-013, promoción a main y migraciones explícitas (rama `feat/plt-013-promocion`, sobre `c4bc3a0`),
 2026-12-26.
 

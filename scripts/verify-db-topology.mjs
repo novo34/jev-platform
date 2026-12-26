@@ -288,7 +288,7 @@ async function validateTriggerInvariants(pool) {
       expected.set(name, { table, functionName, type, updateColumns });
     }
   }
-  assert(expected.size === 48,
+  assert(expected.size === 51,
     "expected trigger inventory changed; review every migration binding");
 
   const query = [
@@ -322,7 +322,7 @@ async function validateTriggerInvariants(pool) {
   for (const trigger of result.rows) {
     const audited = expected.get(trigger.trigger_name);
     const functionConfig = trigger.function_config;
-    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event"]);
+    const catalogOnly = new Set(["jev_immutable_task_history", "jev_guard_github_identity", "jev_guard_github_operation", "jev_immutable_intent_record", "jev_immutable_blueprint_record", "jev_immutable_budget_record", "jev_immutable_capability_record", "jev_immutable_verification", "jev_immutable_audit_event", "jev_guard_decision_insert", "jev_immutable_decision_record"]);
     const expectedPath = catalogOnly.has(trigger.function_name)
       ? "search_path=pg_catalog,pg_temp" : "search_path=pg_catalog,public,pg_temp";
     const pinnedPath = Array.isArray(functionConfig) && functionConfig.length === 1 &&
@@ -564,7 +564,16 @@ async function validateCheckConstraintSurface(pool) {
     "harness_contracts:harness_contracts_source_sha_check",
     "capability_compositions:capability_compositions_status_check",
     "capability_compositions:capability_compositions_handoff_check",
-    "capability_compositions:capability_compositions_columns_match_document_check"
+    "capability_compositions:capability_compositions_columns_match_document_check",
+    // PLT-044 migration 0045 (requirement graph and decision ledger).
+    "requirement_graph_nodes:requirement_graph_nodes_type_check",
+    "requirement_graph_nodes:requirement_graph_nodes_text_check",
+    "requirement_graph_edges:requirement_graph_edges_endpoint_check",
+    "requirement_graph_edges:requirement_graph_edges_relation_check",
+    "decision_records:decision_records_status_check",
+    "decision_records:decision_records_text_check",
+    "decision_records:decision_records_lists_check",
+    "decision_records:decision_records_supersedes_check"
   ]);
   const checks = await pool.query(`
     SELECT c.oid, table_object.relname AS table_name,
