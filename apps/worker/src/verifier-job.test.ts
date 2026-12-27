@@ -849,6 +849,8 @@ describe("signed technical verification", () => {
         action: "ROLLBACK_STAGING", projectId: project, targetId: failed, payload: { revision: good } } }), 503, "STAGING_DISABLED");
       await off.close();
 
+      const proven = async () => (await admin.query("SELECT jev_rollback_proven($1) AS ok", [repository])).rows[0].ok;
+      expect(await proven()).toBe(false);
       const merged = merges();
       const both = await Promise.all([undo(failed, good), undo(failed, good)]);
       expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
@@ -879,6 +881,8 @@ describe("signed technical verification", () => {
       expect(done.map((row) => [row.action, row.evidence.fromRevision, row.evidence.toRevision])).toEqual([
         ["ROLLBACK_STAGING", bad, good], ["ROLLBACK_STAGING_RESULT", bad, good]]);
       for (const row of done) expect(admins).toContain(row.actor_id);
+      // PLT-038: what the real rollback records is what lets JEV's own repositories merge.
+      expect(await proven()).toBe(true);
       mergeSha = "9".repeat(40);
     });
 

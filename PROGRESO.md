@@ -48,6 +48,29 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-038, modo seguro para que JEV trabaje sobre sí mismo (rama `feat/plt-038-auto`, sobre PLT-049), 2026-12-26.
+
+- Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Migración `0056`, sin tablas, permisos ni
+  dependencias. Sin commit ni PR.
+- Hecho: repositorios propios en una función SQL, R4 forzado por disparador (y en las tareas ya existentes), apagado
+  sin `JEV_SELF_DEVELOPMENT=1` en API, runners y firmador, fusión a `main` rechazada sin una vuelta atrás de staging
+  probada, caminos de las puertas solo con autorización por nombre y aviso en la revisión. Contrato y límites en
+  [docs/GITHUB_APP.md](docs/GITHUB_APP.md#work-on-jevs-own-repositories-plt-038).
+- Riesgo de ejecución: en un repositorio propio R4 es la política del repositorio; con el modo encendido, lo pedido
+  (`tasks.requested_risk`), las señales de todos los briefs del pedido y las revisiones del plan siguen teniendo que
+  ser R0/R1 para desarrollador y verificador.
+- Validaciones (PostgreSQL 18 desechable): build, typecheck, control 193, execution-plan 168 (4 omitidas), work-orders
+  157 (1 omitida), db 46, staging 122, api 249, worker 263 (2 omitidas), navegador 25, `verify-db-topology` PASS con
+  los dos guiones de permisos (56 migraciones), `check-secrets` y `check-security-findings`. La prueba de candados de
+  staging cuenta los de todo el servidor y falló con otras suites a la vez; sola, pasa.
+- No comprobado: repositorios, GitHub, Dokploy y modelos reales, proceso worker o firmador arrancado con la variable,
+  pantalla en navegador con un repositorio propio, PostgreSQL 16, Docker, despliegue, CI, Greptile ni revisión
+  independiente.
+- Siguiente acción: revisar, commit y PR con CI y revisión sobre su SHA; aplicar `0056` antes que el código.
+  Encender el modo exige autorización del operador.
+
+### Sesión anterior
+
 PLT-049, observabilidad adaptativa y centro de control (rama `feat/plt-049-centro`, sobre PLT-046/047), 2026-12-26.
 
 - Alcance: por encargo de la sesión coordinadora. No cambia `next_task`. Sin migración, tablas ni dependencias. Sin

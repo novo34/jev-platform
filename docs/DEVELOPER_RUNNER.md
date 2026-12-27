@@ -12,7 +12,8 @@ moves at most to `VERIFYING`.
 
 Before spending and again before publishing the runner re-reads: latest blueprint revision, current
 IntentBrief and AcceptanceContract, developer role, `GRANTED` composition with `code_write` and
-`command_execute`, risk R0/R1 (task, brief signals, workflow and plan revisions), task `RUNNING`,
+`command_execute`, risk R0/R1 (task, brief signals, workflow and plan revisions; on JEV's own repositories
+the forced R4 is set aside only with `JEV_SELF_DEVELOPMENT=1`, see [GITHUB_APP.md](GITHUB_APP.md#work-on-jevs-own-repositories-plt-038)), task `RUNNING`,
 no credential-shaped text in the task title or the step,
 requester (with the session that queued it) and handoff author active with `project:write`, and the
 job not cancelled. The budget is enforced by the model gateway.

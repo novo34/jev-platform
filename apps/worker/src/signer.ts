@@ -23,7 +23,7 @@ const FORBIDDEN = ["JEV_DEVELOPER_RUNNER", "JEV_VERIFIER_RUNNER", "JEV_SECRET_EN
   "JEV_SECRET_ENCRYPTION_KEY_PREVIOUS", "JEV_GITHUB_APP_PRIVATE_KEY_FILE", "JEV_GITHUB_CLIENT_SECRET",
   "JEV_RUNNER_SECRET", "JEV_RUNNER_SECRET_FILE"];
 
-export interface SignerConfig { privateKey: KeyObject; keyId: string; issuer: string; secret: string }
+export interface SignerConfig { privateKey: KeyObject; keyId: string; issuer: string; secret: string; selfDevelopment?: boolean }
 
 export async function loadSignerConfig(env: Record<string, string | undefined>): Promise<SignerConfig> {
   const forbidden = FORBIDDEN.filter((name) => env[name]);
@@ -39,7 +39,7 @@ export async function loadSignerConfig(env: Record<string, string | undefined>):
   // The parser's message could echo the file.
   try { privateKey = createPrivateKey(await readFile(file, "utf8")); } catch { throw new Error("the signing key file is not readable"); }
   if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("the signing key must be Ed25519");
-  return { privateKey, keyId, issuer, secret };
+  return { privateKey, keyId, issuer, secret, selfDevelopment: env.JEV_SELF_DEVELOPMENT === "1" };
 }
 
 export class SigningRefused extends Error {
@@ -78,7 +78,7 @@ export async function signVerification(pool: Pool, config: SignerConfig, runId: 
   if (!job) refuse("JOB_MISMATCH");
 
   // VERIFYING task, active project, low risk and the criteria in force, all read again here.
-  const task = await new ExecutionPlanService(pool).loadVerifiableTask(run.project_id, run.task_id).catch((error) => {
+  const task = await new ExecutionPlanService(pool, { selfDevelopment: config.selfDevelopment }).loadVerifiableTask(run.project_id, run.task_id).catch((error) => {
     if (error instanceof ExecutionPlanServiceError) refuse(error.code);
     throw error;
   });

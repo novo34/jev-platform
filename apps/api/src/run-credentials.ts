@@ -3,7 +3,8 @@ import type { Pool } from "pg";
 import { ControlError, GitHubError, type ControlService, type GitHubOperations } from "@jev/control";
 import {
   DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, DeveloperRunService, EditPlanError, ExecutionPlanService, ExecutionPlanServiceError,
-  VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, checkPath, loadRunActor
+  VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, checkPath, loadRunActor,
+  type ExecutionPlanServiceOptions
 } from "@jev/execution-plan";
 import { ModelGatewayError, ProviderCredentialStore } from "@jev/model-gateway";
 import { asUuid, bearerMatcher } from "@jev/shared";
@@ -26,12 +27,13 @@ export function registerRunCredentialRoutes(
   app: FastifyInstance, pool: Pool, runnerSecret: string, encryptionKey: string | undefined,
   control: ControlService, github: GitHubOperations | undefined,
   /** PLT-016: present only when the developer runner and chaining are both on. */
-  chaining?: DeveloperRunService
+  chaining?: DeveloperRunService,
+  planOptions?: ExecutionPlanServiceOptions
 ): void {
   const authorized = bearerMatcher(runnerSecret);
   const store = new ProviderCredentialStore(pool, encryptionKey);
 
-  const plan = new ExecutionPlanService(pool);
+  const plan = new ExecutionPlanService(pool, planOptions);
   const route = {
     bodyLimit: 1024,
     onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
@@ -243,7 +245,9 @@ export function registerRunCredentialRoutes(
             if (!Array.isArray(payload.files)) return no("INVALID_REQUEST");
             // Images are applied by a person, never by a runner.
             if (payload.files.some((file) => file && "assetId" in file)) return no("ACTION_NOT_ALLOWED");
-            for (const file of payload.files) checkPath(String(file?.path), handoff.handoff.authorized_resources ?? []);
+            for (const file of payload.files) {
+              checkPath(String(file?.path), handoff.handoff.authorized_resources ?? [], handoff.selfRepository);
+            }
           }
         }
         const actor = await loadRunActor(pool, row.project_id, row.requested_by, row.session_id);
