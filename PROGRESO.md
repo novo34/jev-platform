@@ -3,8 +3,8 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-031-observabilidad`, desde `main` (`8d01e92`, con PLT-032 ya fusionada en la PR #76); el head vigente se consulta en su PR.
-- Última actualización: 2026-12-25. Entorno: Claude Code en local (Windows).
+- Rama de trabajo: `docs/plt-035-evidencia`, desde `main` (`67765f7`).
+- Última actualización: 2026-12-27. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
 
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "0cca18a25c166f9c55b6d71582c9c670e81742d1",
-  "platform_sha": "2d68992ca909c57c652dd1ef6de10ee23b9f9a9c",
+  "foundation_sha": "a390e411895e8c569e67f75afcfb204577384a53",
+  "platform_sha": "67765f75c1de3c1a52c6212e5a91cd76073ef56d",
   "last_completed": {
-    "task": "PLT-042",
+    "task": "PLT-049",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/67",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/51624523860",
-    "review": "https://github.com/novo34/jev-platform/pull/67#issuecomment-8039426714"
+    "pr": "https://github.com/novo34/jev-platform/pull/100",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/51991103888",
+    "review": "https://github.com/novo34/jev-platform/pull/100#issuecomment-8100415670"
   },
   "next_task": {
-    "task": "PLT-014",
+    "task": "PLT-035",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "PLT-014 pieza 3 está en main (e4fd1cf, PR #70). PLT-015 está implementado en la rama feat/plt-015-verificador y falta: revisión independiente, PR con CI y Greptile sobre su SHA, y fusionar si procede (la migración 0038 pertenece a otra PR abierta: al integrar la segunda, unir las listas de persistence.test.ts y el recuento de verify-db-topology.mjs). Antes de desplegar, aplicar las migraciones pendientes y ambos permisos antes que el código. La prueba real del ejecutor y del verificador exige autorización del operador por el gasto, host dedicado con Docker y presupuesto CHF. Siguen abiertos: PLT-040 sin probar con proveedor real, GitHub real del ejecutor sin probar, migración 0032 en staging solo inferida, STAGING_DEPLOY y WORKSPACE_RUN sin registrar y preguntas abiertas de PLT-052. next_task no cambia hasta que Foundation lo actualice."
+  "next_action": "La prueba real de PLT-035 terminó (docs/PLT-035-PILOT.md). Falta fusionar su cierre en Foundation; después sigue PLT-036, el piloto de Espacore, que necesita al operador."
 }
 ```
 
@@ -48,12 +48,19 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-035, prueba completa con servicios reales, 2026-12-27.
+
+- Pedido, desarrollo, pull request, verificación firmada, staging, aprobación del operador y fusión en
+  `novo34/jev-staging-demo`, por 0,21 CHF. Evidencia, fallos corregidos y límites en
+  [docs/PLT-035-PILOT.md](docs/PLT-035-PILOT.md).
+- Siguiente acción: cerrar PLT-035 en Foundation. PLT-036 necesita al operador.
+
+### Sesión anterior
+
 PLT-035, criterios en la pantalla de revisión (rama `feat/plt-035-criterios`), 2026-12-27. Hallado en la prueba real.
 
 - La revisión decía «no tiene criterios registrados» en las tareas creadas desde un pedido, y con informe firmado no
   mostraba el detalle. Ahora enseña los criterios del contrato y el juicio del verificador sobre ese mismo commit.
-
-### Sesión anterior
 
 PLT-035, citas del verificador y claves de requisito (rama `feat/plt-035-citas`), 2026-12-27. Hallado en la prueba real.
 
