@@ -309,9 +309,14 @@ describe("PLT-021 human review", () => {
 
   it("reports no local blocker once a trusted signed report exists, and shows the report", async () => {
     const f = await inReview({ signed: true });
+    const criteria = [{ id: "AC1", criterion: "c", verdict: "SATISFIED", reason: "r" }];
+    for (const [sha, metadata] of [["f".repeat(40), { criteria: [] }], [head, { verdict: "PASSED", criteria }]] as const) {
+      await pool.query(`INSERT INTO task_runs (task_id, status, correlation_id, head_sha, model, finished_at, metadata)
+        VALUES ($1,'SUCCEEDED','t',$2,'m',NOW(),$3)`, [f.task, sha, JSON.stringify(metadata)]);
+    }
     expect((await decide(f, "APPROVED")).statusCode).toBe(200);
     const view = (await review(f.task)).json();
-    expect(view.report).toMatchObject({ verdict: "PASS", commitSha: head, issuer: "qa-process" });
+    expect(view.report).toMatchObject({ source: "SIGNED_REPORT", verdict: "PASS", commitSha: head, issuer: "qa-process", criteria });
     expect(view.actions.merge).toEqual({ allowed: true, reasons: [], unconfirmedCommandId: null });
   });
 });

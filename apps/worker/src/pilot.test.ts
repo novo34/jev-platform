@@ -453,7 +453,8 @@ describe("PLT-035 rehearsal: order to main", () => {
     await work("staging");
     const view = await review();
     const integrated = sha("refs/heads/staging");
-    expect(view).toMatchObject({ task: { status: "AWAITING_HUMAN" }, commitSha: head,
+    expect(view).toMatchObject({ task: { status: "AWAITING_HUMAN", criteria: ["sum(1, 2) returns 3"] }, commitSha: head,
+      report: { source: "SIGNED_REPORT", criteria: expect.arrayContaining([expect.objectContaining({ id: "AC1", verdict: "SATISFIED" })]) },
       staging: { status: "READY", url: STAGING_URL, revision: integrated }, actions: { approve: { allowed: true } } });
     expect(git(["rev-parse", `${integrated}^{tree}`])).toBe(git(["rev-parse", `${head}^{tree}`]));
 
