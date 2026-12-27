@@ -20,7 +20,8 @@ import {
 import type { QueueJob } from "@jev/queue";
 import { assertNoSigningKey } from "@jev/shared";
 import { FakeDockerCli, READ_SCRIPT, TREE_SCRIPT, SpawnDockerCli, WorkspaceExecutor, type PreviewSpec } from "@jev/workspace";
-import { IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
+import { CONTRACT_EVIDENCE, IntentAcceptanceService, WorkOrderService } from "@jev/work-orders";
+import { requiredTypes } from "./verification-checks.js";
 import { buildSignerServer, createSignerPool, loadSignerConfig } from "./signer.js";
 import { loadSignerClient, type VerificationSigner } from "./signer-client.js";
 import { QueueService } from "@jev/queue";
@@ -1595,4 +1596,8 @@ describe("verifier activation", () => {
       await rm(file, { force: true });
     }
   });
+});
+
+it("knows a producer for every evidence name an acceptance contract may ask for", () => {
+  for (const name of CONTRACT_EVIDENCE) expect([name, [...requiredTypes([name], []).keys()]]).not.toEqual([name, ["OTHER"]]);
 });

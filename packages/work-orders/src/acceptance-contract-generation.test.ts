@@ -31,7 +31,7 @@ const contract = (o: Record<string, unknown> = {}) => ({
   intent_id: CONTRACT_INTENT_ID_PLACEHOLDER,
   acceptance_criteria: [{ criterion: "Hero shows the new image", verification: "screenshot of /home" }],
   constraints: ["No layout change"], assumptions: [], non_goals: ["layout redesign"],
-  affected_requirements: [], compatibility_requirements: [], required_evidence: ["screenshot"],
+  affected_requirements: [], compatibility_requirements: [], required_evidence: ["browser"],
   unresolved_decisions: [], specification_depth: "L1", ...o
 });
 
@@ -102,6 +102,16 @@ describe("IntentBriefGenerator.generateContract", () => {
     // Schema: at least one acceptance criterion.
     const gateway3 = fakeGateway([JSON.stringify(contract({ acceptance_criteria: [] })), JSON.stringify(contract({ acceptance_criteria: [] }))]);
     await expect(new IntentBriefGenerator({ gateway: gateway3, targets: TARGETS }).generateContract(input))
+      .rejects.toMatchObject({ code: "INTENT_GENERATION_FAILED" });
+  });
+
+  it("only accepts evidence names the verifier can produce: a sentence costs a retry, never a blocked task", async () => {
+    const sentence = JSON.stringify(contract({ required_evidence: ["tests", "Diff que confirme que solo cambia src/app.js"] }));
+    const gateway = fakeGateway([sentence, JSON.stringify(contract({ required_evidence: ["tests", "diff"] }))]);
+    const { document, attempts } = await new IntentBriefGenerator({ gateway, targets: TARGETS }).generateContract(input);
+    expect([attempts, document.required_evidence]).toEqual([2, ["tests", "diff"]]);
+    expect(gateway.requests[1].segments!.find((s) => s.kind === "input")!.content).toContain("only accepts these exact names");
+    await expect(new IntentBriefGenerator({ gateway: fakeGateway([sentence, sentence]), targets: TARGETS }).generateContract(input))
       .rejects.toMatchObject({ code: "INTENT_GENERATION_FAILED" });
   });
 

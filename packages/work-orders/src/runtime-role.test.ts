@@ -47,7 +47,7 @@ const contract = () => ({
   intent_id: CONTRACT_INTENT_ID_PLACEHOLDER,
   acceptance_criteria: [{ criterion: "Hero shows the new image", verification: "screenshot of /home" }],
   constraints: [], assumptions: [], non_goals: [], affected_requirements: [],
-  compatibility_requirements: [], required_evidence: ["screenshot"], unresolved_decisions: [],
+  compatibility_requirements: [], required_evidence: ["browser"], unresolved_decisions: [],
   specification_depth: "L1"
 });
 

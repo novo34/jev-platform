@@ -190,7 +190,7 @@ function model(body: { system?: unknown; messages: Array<{ content: unknown }> }
     role = "contract";
     answer = { intent_id: "PENDING_INTENT_ID", acceptance_criteria: [{ criterion: "sum(1, 2) returns 3", verification: "npm test" }],
       constraints: [], assumptions: [], non_goals: [], affected_requirements: ["REQ-SUM"], compatibility_requirements: [],
-      required_evidence: [], unresolved_decisions: [], specification_depth: "L0" };
+      required_evidence: ["tests", "diff"], unresolved_decisions: [], specification_depth: "L0" };
   } else {
     role = "intent";
     answer = brief;

@@ -48,6 +48,16 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-035, evidencias que el verificador sabe comprobar (rama `feat/plt-035-evidencia`), 2026-12-27.
+
+- Fallo hallado en la prueba real: el modelo redactaba `required_evidence` como frases («Diff que confirme…») y el
+  verificador, que solo entiende nombres, rechazaba un cambio correcto con `EVIDENCE_ABSENT:OTHER`, sin salida posible.
+- Hecho: el contrato generado solo admite los nombres de `CONTRACT_EVIDENCE`; una frase cuesta un reintento al generarlo.
+  El verificador no se relaja: un nombre desconocido sigue bloqueando.
+- Límite: los contratos ya guardados con frases no se corrigen; hay que crear el pedido de nuevo.
+
+### Sesión anterior
+
 PLT-035, staging detrás de un túnel (rama `feat/plt-035-tunel`), 2026-12-27.
 
 - Motivo: el servidor doméstico publica por un túnel de Cloudflare; `<slug>.staging.<dominio>` no lo cubre su certificado
@@ -55,8 +65,6 @@ PLT-035, staging detrás de un túnel (rama `feat/plt-035-tunel`), 2026-12-27.
 - Hecho: `JEV_STAGING_EDGE_TLS=1` usa `https://<slug>-staging.<dominio>` y crea el dominio sin certificado. Apagado por
   defecto: sin la variable nada cambia. Detalle en [docs/STAGING_SEND.md](docs/STAGING_SEND.md#activación).
 - No comprobado: Dokploy y túnel reales (se comprobarán en la prueba completa de PLT-035).
-
-### Sesión anterior
 
 PLT-035, reintento del primer intento y alta de proyecto desde el panel (rama `feat/plt-035-ensayo`), 2026-12-26.
 
