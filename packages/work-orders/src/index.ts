@@ -27,6 +27,7 @@ export {
   buildIntentSegments,
   buildClarifySegments,
   buildContractSegments,
+  CONTRACT_EVIDENCE,
   CONTRACT_INTENT_ID_PLACEHOLDER,
   type GenerateContractInput,
   type GeneratedContract,

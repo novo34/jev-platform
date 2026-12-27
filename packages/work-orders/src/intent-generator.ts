@@ -231,6 +231,9 @@ export function buildClarifySegments(
   return segments;
 }
 
+/** Names the independent verifier has a producer for (`requiredTypes`); any other text blocks the task for good. */
+export const CONTRACT_EVIDENCE = ["tests", "diff", "build", "lint", "browser", "e2e", "api", "database"] as const;
+
 const CONTRACT_SYSTEM_TEXT = [
   "You turn a work order request and its FINAL IntentBrief into an AcceptanceContract JSON document.",
   "Reply with ONE JSON object and nothing else: no prose, no markdown, no code fences.",
@@ -245,7 +248,7 @@ const CONTRACT_RULES_TEXT = [
   "- constraints: only those stated in the request or the brief.",
   "- non_goals: what the brief puts out of scope; nothing else.",
   "- affected_requirements: only requirement keys that appear in the request.",
-  "- required_evidence: take it from the brief evidence_needed and from the criteria verification.",
+  `- required_evidence: only these exact names, never a sentence: ${CONTRACT_EVIDENCE.join(", ")}. Use tests and diff; add another only if the request itself asks for that kind of check. What to look at goes in the criteria verification.`,
   "- assumptions: only those of the brief.",
   "- unresolved_decisions: only points the brief leaves undecided; leave empty when there are none.",
   "- compatibility_requirements: only if the request states them.",
@@ -263,7 +266,7 @@ export function buildContractSegments(
   const kept = segments.filter((s) => s.kind === "project_context");
   return [
     { kind: "system", id: "contract-system", version: INTENT_PROMPT_VERSION, content: CONTRACT_SYSTEM_TEXT },
-    { kind: "rules", id: "contract-rules", version: INTENT_PROMPT_VERSION, content: CONTRACT_RULES_TEXT },
+    { kind: "rules", id: "contract-rules", version: "2", content: CONTRACT_RULES_TEXT },
     ...kept,
     {
       ...last,
@@ -324,12 +327,18 @@ export class IntentBriefGenerator {
       input,
       "contract",
       (retry) => buildContractSegments(input, retry),
-      (value) =>
-        validateAcceptanceContractDocument(
+      (value) => {
+        const contract = validateAcceptanceContractDocument(
           typeof value === "object" && value !== null && !Array.isArray(value)
             ? { ...(value as Record<string, unknown>), intent_id: CONTRACT_INTENT_ID_PLACEHOLDER }
             : value
-        )
+        );
+        if (contract.required_evidence.some((name) => !(CONTRACT_EVIDENCE as readonly string[]).includes(name))) {
+          throw new IntentAcceptanceError("INVALID_DOCUMENT", "unknown required_evidence",
+            [`/required_evidence only accepts these exact names: ${CONTRACT_EVIDENCE.join(", ")}`]);
+        }
+        return contract;
+      }
     );
   }
 
