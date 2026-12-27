@@ -1,5 +1,17 @@
 # Project Registry and multi-repository model
 
+## Registration from the panel
+
+Ajustes → «Nuevo proyecto» (`POST /projects`), organization `ADMIN` only: name, one repository `owner/name` and an
+optional staging URL. It is `ACTIVE` only with an https staging URL and its own staging database, else `SETUP`; the
+project view completes it (`POST /projects/:projectId/activate`). Names and repositories are unique per organization
+(checked under an advisory lock, no unique index). Organization from the session; audit `PROJECT_REGISTERED` /
+`PROJECT_ACTIVATED` in the same transaction. The repository is then connected with the GitHub form in Ajustes.
+
+Limits: it creates no users or memberships (an `ADMIN` sees every project of the organization; other roles still
+need a membership inserted by SQL), one repository per project, and no editing of name or URL afterwards. The older
+`RESUME_PROJECT` command still sets `ACTIVE` from any status, `SETUP` included, without these checks.
+
 PLT-007 makes PostgreSQL the canonical Project Registry for project, repository and environment configuration.
 
 ## Project model

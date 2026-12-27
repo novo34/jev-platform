@@ -71,3 +71,20 @@ npm run check
 ```
 
 This runs workspace type checks, PostgreSQL-backed tests and production builds for the current JEV Platform baseline.
+
+## PLT-035 end-to-end rehearsal
+
+`apps/worker/src/pilot.test.ts` (part of the worker suite; disposable PostgreSQL, `git`, no Docker) takes one
+order to `main`: intent brief and acceptance contract, the panel's confirmed start (task, one-step blueprint,
+handoff), branch, commit and pull request,
+signed verification, staging, human approval, promotion of the approved commit, and then traceability, audit
+and costs through the API. It uses the real API routes, worker runners and queues, Model Gateway and Anthropic
+adapter, signer (ephemeral key) and both restricted database roles.
+
+Simulated: the model's HTTP API, GitHub (backed by a local bare git repository; CI is always green), Dokploy,
+the staging health URL, and the Docker daemon (the workspace scripts do not run: no `npm ci`, tests or preview).
+SQL as the owner is used only for what has no route: organizations, users, memberships and the project registry
+(`ProjectRegistryService`). The order is created by a person's request; the approval of its intent brief and
+contract is the confirmation recorded by `start` (`ORDER_START_CONFIRMED`).
+
+The rehearsal does not fulfil PLT-035: the real run on the test repository needs the operator's authorization.

@@ -190,6 +190,11 @@ const RISK_SIGNAL_MINIMUMS: Readonly<Record<string, RiskLevel>> = {
 const maxRisk = (risks: RiskLevel[]): RiskLevel =>
   RISKS[Math.max(...risks.map((risk) => RISKS.indexOf(risk)))]!;
 
+/** The lowest risk a brief's signals allow. */
+export const signalRisk = (signals: readonly string[]): RiskLevel =>
+  maxRisk(["R0", ...signals.flatMap((signal) =>
+    Object.hasOwn(RISK_SIGNAL_MINIMUMS, signal) ? [RISK_SIGNAL_MINIMUMS[signal]!] : [])]);
+
 const asObject = (value: unknown): Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ExecutionPlanServiceError("INVALID_INPUT", "a JSON object is required");

@@ -28,6 +28,8 @@ import { registerCacheMetricsRoutes } from "./cache-metrics.js";
 import { registerRunCredentialRoutes } from "./run-credentials.js";
 import { DeveloperRunService, ExecutionPlanService, type ExecutionPlanServiceOptions } from "@jev/execution-plan";
 import { registerExecutionPlanRoutes } from "./execution-plan.js";
+import { registerProjectRegistrationRoutes } from "./project-registration.js";
+import { registerOrderStartRoutes } from "./order-start.js";
 import { registerWorkOrderRoutes, type WorkOrderRoutesOptions } from "./work-orders.js";
 import { ControlService, type GitHubInstallationFlow, type GitHubOperations } from "@jev/control";
 
@@ -148,6 +150,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerDashboardRoutes(app, options.pool);
     registerCostRoutes(app, options.pool);
     registerProjectOverviewRoutes(app, options.pool);
+    registerProjectRegistrationRoutes(app, options.pool);
     registerRequirementGraphRoutes(app, options.pool);
     registerArtifactRoutes(app, options.pool);
     registerLearningRoutes(app, options.pool);
@@ -164,6 +167,7 @@ export function buildApi(options: BuildApiOptions = {}) {
     registerExecutionPlanRoutes(app, options.pool, executionPlan, options.developerRunner,
       options.verifierRunner && options.githubOperations ? control : undefined,
       options.githubOperations ? control : undefined);
+    registerOrderStartRoutes(app, options.pool, executionPlan, options.developerRunner);
   }
 
   return app;

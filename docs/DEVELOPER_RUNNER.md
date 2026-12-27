@@ -10,6 +10,9 @@ moves at most to `VERIFYING`.
 `task_runs` row and a `DEVELOPER_RUN` job (queue `developer`, payload `{handoffId}`, one attempt).
 `GET` on the same path returns the status, the trace and the cost (from `cost_events`).
 
+Asking for the run starts the task: from `PLANNED` or `READY` it moves to `RUNNING` in the same
+transaction, as the requester. Any other status is refused with `TASK_NOT_RUNNING`.
+
 Before spending and again before publishing the runner re-reads: latest blueprint revision, current
 IntentBrief and AcceptanceContract, developer role, `GRANTED` composition with `code_write` and
 `command_execute`, risk R0/R1 (task, brief signals, workflow and plan revisions; on JEV's own repositories
@@ -28,6 +31,33 @@ A rejected answer or failed check is retried in a new workspace with a bounded, 
 
 The plan may also carry `reuse_decisions` (`proposed_surface`, `rationale`) and `retained_for_compatibility`
 (`item`, `reason`). They are stored in the run and the verifier checks them (PLT-048, VERIFIER_RUNNER.md).
+
+## Starting work from the panel
+
+The project view lists the orders with no job yet (`GET /projects/:projectId/pending-orders`, 20 per page) and
+creates new ones through `POST .../work-orders`, each expected result being a requirement. The order screen
+(`#pedido/<projectId>/<orderId>`, `GET .../orders/:orderId`) shows the intent brief and the acceptance criteria and
+uses the existing clarification and contract routes. One confirmation calls `POST .../orders/:orderId/start`
+(`apps/api/src/order-start.ts`, `project:write`):
+
+- Refused before anything is created: runner disabled, intent unclear or changed since it was shown, no contract,
+  brief signals above R1, whole-repository or malformed paths, credential-shaped text, no budget or budget
+  exhausted, repository not connected to GitHub.
+- Then, with the existing services: task (all the order's requirements), one-step blueprint, context pack,
+  handoff (`developer`, `claude-code`), audit `ORDER_START_CONFIRMED` (who, intent and contract versions, paths)
+  and the run.
+- Idempotent: a task that already has a run is returned as is; a half-done attempt (context blocked, resources
+  locked) keeps its task and plan and continues with their stored values. A per-order advisory lock answers
+  `START_IN_PROGRESS` to a second request in flight.
+
+Retry: when every developer run of the task ended `FAILED` or `CANCELLED` and no commit operation is pending,
+unknown or successful, the task stays `RUNNING`, the order returns to the pending list and the same confirmation
+queues a new run (new context pack and handoff, stored plan, another audit entry). `max_retries` still bounds the
+attempts inside one run; the number of confirmed runs is bounded by the budget, not by a counter. With a commit the
+existing rework path applies.
+
+Not covered: a commit published whose pull request could not be opened has no retry here nor a rework (discard the
+task). Provider key and worker configuration are only checked by the worker.
 
 ## Limits (`DEVELOPER_LIMITS`, apps/worker/src/developer-job.ts)
 

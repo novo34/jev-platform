@@ -180,7 +180,7 @@ export function decisionBlockers(state: ReviewState, decision: "APPROVED" | "CHA
 /** Active states with no direct way to REJECTED: an idle task there can hold what another one waits for, and vice versa. */
 const STOPPABLE_STATUSES: readonly string[] = ["RUNNING", "VERIFYING"];
 /** States from which a person can discard a task without an open run. */
-export const DISCARDABLE_STATUSES: readonly string[] = ["CHANGES_REQUESTED", "BLOCKED", "FAILED", ...STOPPABLE_STATUSES];
+export const DISCARDABLE_STATUSES: readonly string[] = ["PLANNED", "READY", "CHANGES_REQUESTED", "BLOCKED", "FAILED", ...STOPPABLE_STATUSES];
 
 /** PLT-016 DISCARD_TASK: REJECTED, which releases what the task holds. Branch and pull request stay in GitHub. */
 export async function discardTask(client: PoolClient, command: ControlCommand, context: ControlContext) {

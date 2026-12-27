@@ -6,6 +6,8 @@ import { Costs } from "./Costs.js";
 import { Documents } from "./Documents.js";
 import { Quality } from "./Quality.js";
 import { Dashboard } from "./Dashboard.js";
+import { NewProject } from "./NewProject.js";
+import { Order } from "./Order.js";
 import { Project } from "./Project.js";
 import { Review } from "./Review.js";
 import { Learning } from "./Learning.js";
@@ -241,9 +243,9 @@ function ProviderCard({
   );
 }
 
-function GitHubSettings({ session }: { session: BrowserSession }) {
-  const [projectId, setProjectId] = useState("");
-  const [repositoryId, setRepositoryId] = useState("");
+function GitHubSettings({ session, chosen }: { session: BrowserSession; chosen: string[] }) {
+  const [projectId, setProjectId] = useState(chosen[0] ?? "");
+  const [repositoryId, setRepositoryId] = useState(chosen[1] ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const uuidPattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -288,7 +290,7 @@ function GitHubSettings({ session }: { session: BrowserSession }) {
   );
 }
 
-function Settings({ session, onExpired }: { session: BrowserSession; onExpired: () => void }) {
+function Settings({ session, chosen, onExpired }: { session: BrowserSession; chosen: string[]; onExpired: () => void }) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [error, setError] = useState("");
 
@@ -336,7 +338,8 @@ function Settings({ session, onExpired }: { session: BrowserSession; onExpired: 
             );
           })}
         </div>
-        <GitHubSettings session={session} />
+        {session.user.role === "ADMIN" ? <NewProject onExpired={onExpired} /> : null}
+        <GitHubSettings key={chosen.join()} session={session} chosen={chosen} />
         <Channels onExpired={onExpired} />
     </>
   );
@@ -363,12 +366,15 @@ function Shell({
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, []);
-  const settings = hash === "#ajustes";
+  // Ajustes may arrive with the repository to connect already chosen: #ajustes/<project>/<repository>.
+  const link = /^#ajustes(?:\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36}))?$/.exec(hash);
+  const settings = !!link;
   // Costes and Calidad may arrive with the project already chosen: #costes/<id>.
   const [, view, chosen] = /^#(costes|calidad|proyecto|documentos|aprendizaje)(?:\/([0-9a-fA-F-]{36}))?$/.exec(hash) ?? [];
   const costs = view === "costes";
   const quality = view === "calidad";
   const project = view === "proyecto" ? chosen : undefined;
+  const order = /^#pedido\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})$/.exec(hash);
   const learning = hash === "#aprendizaje" || view === "aprendizaje";
   const review = /^#revision\/([0-9a-fA-F-]{36})$/.exec(hash)?.[1];
 
@@ -392,11 +398,12 @@ function Shell({
       </aside>
 
       <div className="content">
-        {settings ? <Settings session={session} onExpired={onExpired} />
+        {link ? <Settings session={session} chosen={link[1] ? [link[1], link[2]!] : []} onExpired={onExpired} />
           : costs ? <Costs key={chosen} projectId={chosen} onExpired={onExpired} />
           : quality ? <Quality key={chosen} projectId={chosen} onExpired={onExpired} />
           : view === "documentos" && chosen ? <Documents key={chosen} projectId={chosen} onExpired={onExpired} />
           : learning ? <Learning key={chosen} projectId={chosen} onExpired={onExpired} />
+          : order ? <Order key={order[2]} projectId={order[1]!} orderId={order[2]!} onExpired={onExpired} />
           : project ? <Project key={project} projectId={project} onExpired={onExpired} />
           : review ? <Review key={review} taskId={review} onExpired={onExpired} />
             : <Dashboard onExpired={onExpired} />}

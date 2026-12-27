@@ -154,6 +154,14 @@ describe("PLT-049 adaptive read models", () => {
       VALUES ($1,$2,'QUEUED','c',$3,'{}'::jsonb)`, [queued, taskId, fresh]);
     await contract(orderId);
     expect(await kinds()).toEqual(["STALE_CONTEXT"]);
+    // An image already applied for that step leaves nothing waiting.
+    const applied = randomUUID();
+    await pool.query(`INSERT INTO github_operations (organization_id, project_id, repository_id, task_id, actor_id, command_id, action,
+        request_hash, status, handoff_id) SELECT $1,$2,$3,$4,id,$5,'GITHUB_COMMIT_FILES',$6,'PENDING',$7 FROM users WHERE organization_id=$1 LIMIT 1`,
+      [orgA, alpha, repository, taskId, applied, "0".repeat(64), fresh]);
+    await pool.query("UPDATE github_operations SET status='SUCCESS', result='{}' WHERE command_id=$1", [applied]);
+    expect(await kinds()).toEqual([]);
+    await pool.query("UPDATE github_operations SET status='FAILED' WHERE command_id=$1", [applied]).catch(() => undefined);
     await pool.query("UPDATE task_runs SET status = 'RUNNING', started_at = clock_timestamp() WHERE id = $1", [queued]);
     expect(await kinds()).toEqual([]);
     await pool.query("UPDATE task_runs SET status = 'FAILED', finished_at = clock_timestamp() WHERE id = $1", [queued]);

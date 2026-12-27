@@ -39,7 +39,9 @@ const FACTS = `
         FROM (SELECT * FROM execution_step_handoffs WHERE task_id = t.id AND document ->> 'agent_role' = 'developer'
                ORDER BY created_at DESC, id DESC LIMIT 1) x
         JOIN context_packs cp ON cp.id = x.context_pack_id
-       WHERE t.status = 'RUNNING' AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = x.id AND r.status <> 'QUEUED')) h ON TRUE
+       WHERE t.status = 'RUNNING' AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.handoff_id = x.id AND r.status <> 'QUEUED')
+         -- An applied image uses up its handoff without a run.
+         AND NOT EXISTS (SELECT 1 FROM github_operations g WHERE g.handoff_id = x.id AND g.status = 'SUCCESS')) h ON TRUE
     -- The same run the task review shows.
     LEFT JOIN LATERAL (SELECT head_sha, metadata -> 'hygiene' AS hygiene FROM task_runs
       WHERE task_id = t.id AND head_sha IS NOT NULL AND metadata ? 'hygiene' ORDER BY created_at DESC, id DESC LIMIT 1) v ON TRUE`;
