@@ -96,6 +96,16 @@ beforeAll(async () => {
 afterAll(async () => { await pool.end(); });
 
 describe("automatic clarification rounds", () => {
+  it("refuses a requirement key already used in the project before paying a model", async () => {
+    const requirements = [{ key: `R-${randomUUID()}`, title: "Page", description: "The hero lives on /home" }];
+    await setup([clear]).service.createOrderWithGeneratedIntent({ projectId, objective: uniq(), requirements }, taskId);
+    const { service, gateway } = setup([]);
+    const objective = uniq();
+    await expect(service.createOrderWithGeneratedIntent({ projectId, objective, requirements }, taskId))
+      .rejects.toMatchObject({ code: "INVALID_ORDER", message: expect.stringContaining("already used") });
+    expect([gateway.requests.length, await countOrders(objective)]).toEqual([0, 0]);
+  });
+
   it("resolves the ambiguity from context: final version not blocking, task PLANNED (E2E)", async () => {
     const { service, gateway } = setup([ambiguous(), clear]);
     const order = await service.createOrderWithGeneratedIntent({

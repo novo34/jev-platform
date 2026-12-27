@@ -48,6 +48,14 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-035, citas del verificador y claves de requisito (rama `feat/plt-035-citas`), 2026-12-27. Hallado en la prueba real.
+
+- El verificador ofrecía citar cualquier evidencia aprobada, pero el servidor no admite `DIFF`, `BUILD` ni `HYGIENE`: un
+  criterio de alcance («solo cambian estos archivos») quedaba `UNVERIFIABLE`. Se corrige la instrucción; la regla no cambia.
+- Repetir la clave de un requisito daba un error 500 después de pagar al modelo. Ahora se rechaza antes de gastar.
+
+### Sesión anterior
+
 PLT-035, evidencias que el verificador sabe comprobar (rama `feat/plt-035-evidencia`), 2026-12-27.
 
 - Fallo hallado en la prueba real: el modelo redactaba `required_evidence` como frases («Diff que confirme…») y el
@@ -55,8 +63,6 @@ PLT-035, evidencias que el verificador sabe comprobar (rama `feat/plt-035-eviden
 - Hecho: el contrato generado solo admite los nombres de `CONTRACT_EVIDENCE`; una frase cuesta un reintento al generarlo.
   El verificador no se relaja: un nombre desconocido sigue bloqueando.
 - Límite: los contratos ya guardados con frases no se corrigen; hay que crear el pedido de nuevo.
-
-### Sesión anterior
 
 PLT-035, staging detrás de un túnel (rama `feat/plt-035-tunel`), 2026-12-27.
 
