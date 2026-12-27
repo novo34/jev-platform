@@ -12,7 +12,7 @@ import type { JobHandler, WorkerRuntimeOptions } from "./runtime.js";
 import { createStagingJobHandler, parseStagingPayload, type StagingJobDeps, type StagingJobPayload } from "./staging-job.js";
 
 type Env = Record<string, string | undefined>;
-type RepositorySettings = Omit<StagingDeploymentSettings, "stagingBaseDomain" | "dokployEnvironmentId" | "secretValues">;
+type RepositorySettings = Omit<StagingDeploymentSettings, "stagingBaseDomain" | "edgeTls" | "dokployEnvironmentId" | "secretValues">;
 
 const isText = (value: unknown) => typeof value === "string" && value.trim() !== "";
 const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText);
@@ -151,6 +151,9 @@ export async function loadStagingDeployer(
   if (missing.length) invalid(`missing ${missing.join(", ")}`);
   const stagingBaseDomain = env.JEV_STAGING_BASE_DOMAIN!.trim().toLowerCase();
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(stagingBaseDomain)) invalid("JEV_STAGING_BASE_DOMAIN is not a domain");
+  const edge = env.JEV_STAGING_EDGE_TLS?.trim();
+  if (edge && edge !== "0" && edge !== "1") invalid("JEV_STAGING_EDGE_TLS must be 0 or 1");
+  const edgeTls = edge === "1";
   const repositories = parseStagingRepositories(env.JEV_STAGING_REPOSITORIES_JSON!, env);
   const client = new DokployClient({ baseUrl: env.JEV_STAGING_DOKPLOY_URL!.trim(), apiKey: apiKey!,
     containerHost: env.JEV_STAGING_DOKPLOY_CONTAINER_HOST?.trim() || undefined });
@@ -162,12 +165,12 @@ export async function loadStagingDeployer(
       const settings = repositories.get(String(name).toLowerCase());
       if (!settings) throw new StagingConfigError("repository_not_configured");
       const config = await loadProjectStagingConfig(pool, ids,
-        { ...settings, stagingBaseDomain, dokployEnvironmentId: env.JEV_STAGING_DOKPLOY_ENVIRONMENT_ID!.trim() });
+        { ...settings, stagingBaseDomain, edgeTls, dokployEnvironmentId: env.JEV_STAGING_DOKPLOY_ENVIRONMENT_ID!.trim() });
       // Checked before any deployment row: a configuration mistake must not fail the task.
       try {
         validateStagingRequest(config.request, {
           databaseRefs: new Set([config.request.databaseRef]), secretRefs: new Set(settings.secretRefs),
-          stagingBaseDomain, protectedBranches: new Set([config.defaultBranch])
+          stagingBaseDomain, edgeTls, protectedBranches: new Set([config.defaultBranch])
         });
       } catch (error) {
         throw new StagingConfigError((error as { code: string }).code.split(":")[0]!);

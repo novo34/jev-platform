@@ -12,6 +12,8 @@ import { slugFromStagingUrl, type StagingDeploymentRequest, type StagingProvider
 export interface StagingDeploymentSettings {
   /** Base domain: `staging_url` must be `https://<slug>.staging.<stagingBaseDomain>`. */
   stagingBaseDomain: string;
+  /** See `StagingReferencePolicy.edgeTls`. */
+  edgeTls?: boolean;
   /** Dokploy environment that hosts the staging composes. */
   dokployEnvironmentId: string;
   dokployServerId?: string;
@@ -44,8 +46,8 @@ export class StagingConfigError extends Error {
 }
 
 /** Database reference derived from the slug (`<slug>_staging`), allowed by the policy built from it. */
-export function databaseRefFor(stagingUrl: string, stagingBaseDomain: string): string {
-  return `${slugFromStagingUrl(stagingUrl, stagingBaseDomain).replace(/-/g, "_")}_staging`;
+export function databaseRefFor(stagingUrl: string, stagingBaseDomain: string, edgeTls = false): string {
+  return `${slugFromStagingUrl(stagingUrl, stagingBaseDomain, edgeTls).replace(/-/g, "_")}_staging`;
 }
 
 interface RepositoryRow {
@@ -87,7 +89,7 @@ export async function loadProjectStagingConfig(
       sourceBranch: row.branch_name ?? `feat/jev-${ids.taskId}`,
       stagingBranch: row.staging_branch.trim(),
       stagingUrl: row.staging_url.trim(),
-      databaseRef: databaseRefFor(row.staging_url.trim(), settings.stagingBaseDomain),
+      databaseRef: databaseRefFor(row.staging_url.trim(), settings.stagingBaseDomain, settings.edgeTls),
       environmentKind: "PERMANENT_STAGING",
       secretRefs: [...(settings.secretRefs ?? [])]
     }
@@ -111,6 +113,7 @@ export function createDokployAdapterFactory(
         databaseRefs: new Set([request.databaseRef]),
         secretRefs: new Set(settings.secretRefs ?? []),
         stagingBaseDomain: settings.stagingBaseDomain,
+        edgeTls: settings.edgeTls,
         protectedBranches: new Set([config.defaultBranch])
       },
       secretValues: settings.secretValues,
