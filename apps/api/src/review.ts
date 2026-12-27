@@ -22,17 +22,18 @@ export interface VerificationReport {
 /**
  * The only place the review reads a verification report from: the signed one attached to the last VERIFIED
  * transition or else the verifier run of the reviewed commit (PLT-015, unsigned). It is shown as
- * recorded; a signature is judged by the merge, not here.
+ * recorded; a signature is judged by the merge, not here. The signed payload only holds the verdict:
+ * its criteria and evidence come from the verifier run of that same commit.
  */
 export async function readVerificationReport(pool: Pool, taskId: string, commitSha: string | null): Promise<VerificationReport | null> {
   const row = (await pool.query(
     `SELECT evidence->'technicalVerification'->>'payload' AS payload FROM task_state_history
       WHERE task_id = $1 AND to_status = 'VERIFIED' ORDER BY created_at DESC, id DESC LIMIT 1`, [taskId])).rows[0];
+  const runOf = async (sha: string | null) => (await pool.query(
+    `SELECT metadata, model, finished_at FROM task_runs
+      WHERE task_id = $1 AND head_sha = $2 AND status = 'SUCCEEDED' ORDER BY finished_at DESC LIMIT 1`, [taskId, sha])).rows[0];
   if (!row?.payload) {
-    const run = (await pool.query(
-      `SELECT metadata, model, finished_at FROM task_runs
-        WHERE task_id = $1 AND head_sha = $2 AND status = 'SUCCEEDED' ORDER BY finished_at DESC LIMIT 1`,
-      [taskId, commitSha])).rows[0];
+    const run = await runOf(commitSha);
     if (run) {
       const { verdict = null, reasons = [], criteria = [], evidence = [] } = run.metadata;
       return { source: "VERIFIER_RUN", verdict, commitSha, issuer: run.model, issuedAt: run.finished_at.toISOString(),
@@ -40,14 +41,16 @@ export async function readVerificationReport(pool: Pool, taskId: string, commitS
     }
     return null;
   }
+  let report: Record<string, unknown>;
   try {
-    const report = JSON.parse(Buffer.from(row.payload, "base64url").toString("utf8")) as Record<string, unknown>;
-    const text = (value: unknown) => typeof value === "string" ? value : null;
-    return { source: "SIGNED_REPORT", verdict: text(report.result), commitSha: text(report.commitSha),
-      issuer: text(report.issuer), issuedAt: text(report.issuedAt), reasons: [], criteria: [], evidence: [] };
+    report = JSON.parse(Buffer.from(row.payload, "base64url").toString("utf8")) as Record<string, unknown>;
   } catch {
     return null;
   }
+  const text = (value: unknown) => typeof value === "string" ? value : null;
+  const { criteria = [], evidence = [] } = (await runOf(text(report.commitSha)))?.metadata ?? {};
+  return { source: "SIGNED_REPORT", verdict: text(report.result), commitSha: text(report.commitSha),
+    issuer: text(report.issuer), issuedAt: text(report.issuedAt), reasons: [], criteria, evidence };
 }
 
 async function mergeAction(pool: Pool, operations: GitHubOperations | undefined, actor: AuthenticatedUser,
@@ -237,7 +240,12 @@ export function registerReviewRoutes(app: FastifyInstance, pool: Pool, operation
         const { taskId } = request.params;
         const task = (await pool.query(
           `SELECT t.id, t.project_id AS "projectId", p.name AS "projectName", t.title, t.status, t.risk,
-                  t.acceptance_criteria AS criteria, o.objective
+                  -- A task started from an order keeps its criteria in the contract of that order.
+                  CASE WHEN jsonb_array_length(t.acceptance_criteria) > 0 THEN t.acceptance_criteria ELSE coalesce((
+                    SELECT jsonb_path_query_array(c.document, '$.acceptance_criteria[*].criterion')
+                      FROM acceptance_contracts c JOIN intent_briefs i ON i.id = c.intent_id
+                     WHERE i.order_id = t.order_id ORDER BY i.version DESC, c.version DESC LIMIT 1), '[]') END AS criteria,
+                  o.objective
              FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN orders o ON o.id = t.order_id
             WHERE t.id::text = lower($1) AND p.organization_id = $2`, [taskId, actor.organizationId])).rows[0];
         if (!task) return notFound();

@@ -519,7 +519,7 @@ export function Review({ taskId, onExpired }: { taskId: string; onExpired: () =>
               <li key={e.id}><strong>{verdict(e.result)}</strong>: {e.reference}</li>
             ))}</ul></> : null}
             <p className="muted small">{data.report.source === "SIGNED_REPORT"
-              ? "La firma del informe la comprueba el servidor al fusionar."
+              ? "La firma cubre el resultado y el commit, y la comprueba el servidor al fusionar. Los criterios y la evidencia salen del registro del verificador."
               : "Informe del agente verificador, sin firma: sirve para revisar, pero no permite fusionar."}</p>
           </> : <p className="muted">No hay informe de verificación.</p>}
         </Panel>

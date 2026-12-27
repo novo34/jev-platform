@@ -48,13 +48,18 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-035, criterios en la pantalla de revisión (rama `feat/plt-035-criterios`), 2026-12-27. Hallado en la prueba real.
+
+- La revisión decía «no tiene criterios registrados» en las tareas creadas desde un pedido, y con informe firmado no
+  mostraba el detalle. Ahora enseña los criterios del contrato y el juicio del verificador sobre ese mismo commit.
+
+### Sesión anterior
+
 PLT-035, citas del verificador y claves de requisito (rama `feat/plt-035-citas`), 2026-12-27. Hallado en la prueba real.
 
 - El verificador ofrecía citar cualquier evidencia aprobada, pero el servidor no admite `DIFF`, `BUILD` ni `HYGIENE`: un
   criterio de alcance («solo cambian estos archivos») quedaba `UNVERIFIABLE`. Se corrige la instrucción; la regla no cambia.
 - Repetir la clave de un requisito daba un error 500 después de pagar al modelo. Ahora se rechaza antes de gastar.
-
-### Sesión anterior
 
 PLT-035, evidencias que el verificador sabe comprobar (rama `feat/plt-035-evidencia`), 2026-12-27.
 
