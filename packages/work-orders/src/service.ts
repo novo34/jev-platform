@@ -334,6 +334,7 @@ export class WorkOrderService {
       );
     }
     assertNonEmpty(input.objective, "objective");
+    await this.assertRequirements(input);
     const generateInput = await this.generationInput(input, gatewayTaskId, gatewayOrderId);
     const generated = await this.intentGenerator.generate(generateInput);
     // PLT-040 PR 5: bounded automatic clarification. Every version is kept
@@ -370,6 +371,27 @@ export class WorkOrderService {
       versions.slice(0, -1),
       contract
     );
+  }
+
+  /** Requirement keys are unique in the project. */
+  private async assertRequirements(input: Pick<CreateWorkOrderInput, "projectId" | "requirements">): Promise<void> {
+    const requirementKeys = new Set<string>();
+    for (const requirement of input.requirements ?? []) {
+      assertNonEmpty(requirement.key, "requirement key");
+      assertNonEmpty(requirement.title, "requirement title");
+      assertNonEmpty(requirement.description, "requirement description");
+      if (requirementKeys.has(requirement.key.trim())) {
+        throw new WorkOrderError("INVALID_ORDER", "duplicate requirement key");
+      }
+      requirementKeys.add(requirement.key.trim());
+    }
+    const taken = (await this.pool.query(
+      "SELECT requirement_key FROM requirements WHERE project_id = $1 AND requirement_key = ANY($2::text[]) LIMIT 1",
+      [input.projectId, [...requirementKeys]]
+    )).rows[0];
+    if (taken) {
+      throw new WorkOrderError("INVALID_ORDER", `requirement key already used in this project: ${taken.requirement_key}`);
+    }
   }
 
   /** What the generator is told about an order, at creation or later. */
@@ -872,16 +894,7 @@ export class WorkOrderService {
   ): Promise<WorkOrderRecord> {
     assertNonEmpty(input.objective, "objective");
 
-    const requirementKeys = new Set<string>();
-    for (const requirement of input.requirements ?? []) {
-      assertNonEmpty(requirement.key, "requirement key");
-      assertNonEmpty(requirement.title, "requirement title");
-      assertNonEmpty(requirement.description, "requirement description");
-      if (requirementKeys.has(requirement.key)) {
-        throw new WorkOrderError("INVALID_ORDER", "duplicate requirement key");
-      }
-      requirementKeys.add(requirement.key);
-    }
+    await this.assertRequirements(input);
 
     // PLT-040 PR 3: with an IntentAcceptanceService every new order needs a valid
     // IntentBrief, checked before anything is written.

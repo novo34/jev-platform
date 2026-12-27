@@ -107,12 +107,7 @@ describe("createOrder requires an IntentBrief (PLT-040 PR 3)", () => {
   // requirements UNIQUE (project_id, requirement_key) is project-wide, so a key
   // used by another order passes the in-memory validation and fails in PostgreSQL
   // (23505) on the second INSERT, after the order row and before the brief.
-  it("rolls back order and requirements when a requirement INSERT fails in PostgreSQL (unique key)", async () => {
-    const taken = `R-${randomUUID()}`;
-    await service.createOrder({
-      projectId, objective: uniq(), intent: intentDoc(),
-      requirements: [{ key: taken, title: "t", description: "d" }]
-    });
+  it("rolls back order and requirements when a requirement INSERT fails in PostgreSQL", async () => {
     const objective = uniq();
     const goal = `orphan-check-${randomUUID()}`;
     const fresh = `R-${randomUUID()}`;
@@ -121,11 +116,12 @@ describe("createOrder requires an IntentBrief (PLT-040 PR 3)", () => {
         projectId, objective, intent: intentDoc({ goal }),
         requirements: [
           { key: fresh, title: "t", description: "d" },
-          { key: taken, title: "t", description: "d" }
+          // PostgreSQL text admits no NUL.
+          { key: `R-${randomUUID()}`, title: "t", description: "d\u0000" }
         ]
       })
       .catch((e) => e);
-    expect(error.code).toBe("23505");
+    expect(error.code).toBe("22021");
     expect(await countOrders(objective)).toBe(0);
     expect(await countBriefs(goal)).toBe(0);
     const reqs = await pool.query("SELECT count(*)::int AS n FROM requirements WHERE requirement_key = $1", [fresh]);
