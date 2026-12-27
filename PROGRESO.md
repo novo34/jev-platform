@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `docs/plt-035-evidencia`, desde `main` (`67765f7`).
+- Rama de trabajo: `docs/plt-039-estado`, desde `main` (`f4c2d63`).
 - Última actualización: 2026-12-27. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -16,21 +16,21 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 
 ```json
 {
-  "foundation_sha": "a390e411895e8c569e67f75afcfb204577384a53",
-  "platform_sha": "67765f75c1de3c1a52c6212e5a91cd76073ef56d",
+  "foundation_sha": "fcca4f34d51fc2dd1b78d58b2b6716236b04ad09",
+  "platform_sha": "f4c2d6358bb5edf39a1647f53442c08eaef6e216",
   "last_completed": {
-    "task": "PLT-049",
+    "task": "PLT-035",
     "status": "DONE",
-    "pr": "https://github.com/novo34/jev-platform/pull/100",
-    "ci": "https://github.com/novo34/jev-platform/actions/runs/51991103888",
-    "review": "https://github.com/novo34/jev-platform/pull/100#issuecomment-8100415670"
+    "pr": "https://github.com/novo34/jev-platform/pull/106",
+    "ci": "https://github.com/novo34/jev-platform/actions/runs/52128576072",
+    "review": "https://github.com/novo34/jev-platform/pull/106#issuecomment-8123581922"
   },
   "next_task": {
-    "task": "PLT-035",
+    "task": "PLT-036",
     "status": "TODO"
   },
   "requires_operator_authorization": true,
-  "next_action": "La prueba real de PLT-035 terminó (docs/PLT-035-PILOT.md). Falta fusionar su cierre en Foundation; después sigue PLT-036, el piloto de Espacore, que necesita al operador."
+  "next_action": "PLT-036, piloto de Espacore: necesita al operador (repositorio, staging, datos de prueba y una tarea real). Estado del MVP y decisiones pendientes en docs/MVP-READINESS.md."
 }
 ```
 
@@ -53,7 +53,7 @@ PLT-035, prueba completa con servicios reales, 2026-12-27.
 - Pedido, desarrollo, pull request, verificación firmada, staging, aprobación del operador y fusión en
   `novo34/jev-staging-demo`, por 0,21 CHF. Evidencia, fallos corregidos y límites en
   [docs/PLT-035-PILOT.md](docs/PLT-035-PILOT.md).
-- Siguiente acción: cerrar PLT-035 en Foundation. PLT-036 necesita al operador.
+- PLT-035 cerrada en Foundation. Estado del MVP en [docs/MVP-READINESS.md](docs/MVP-READINESS.md); PLT-036 necesita al operador.
 
 ### Sesión anterior
 
