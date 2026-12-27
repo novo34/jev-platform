@@ -90,14 +90,15 @@ export function saveEnvironmentBody(composeId: string, env: Record<string, strin
   return { composeId, env: serializeEnv(env) };
 }
 
-export function domainCreateBody(input: { composeId: string; host: string; serviceName: string; port: number }): Record<string, unknown> {
+export function domainCreateBody(input: { composeId: string; host: string; serviceName: string; port: number; edgeTls?: boolean }): Record<string, unknown> {
   return {
     host: input.host,
     composeId: input.composeId,
     serviceName: input.serviceName,
     port: input.port,
-    https: true,
-    certificateType: "letsencrypt",
+    // With edgeTls the proxy in front speaks http to Traefik: https here would redirect in a loop.
+    https: !input.edgeTls,
+    certificateType: input.edgeTls ? "none" : "letsencrypt",
     // Verified (v0.31.2 input): domainType "compose" binds the domain to a compose service.
     domainType: "compose"
   };

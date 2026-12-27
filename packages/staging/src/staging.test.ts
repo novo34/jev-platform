@@ -97,6 +97,11 @@ describe("policy (FND-026 provider_policy)", () => {
 
   it("derives the slug from the staging URL", () => {
     expect(slugFromStagingUrl("https://espacore.staging.example.test", "example.test")).toBe("espacore");
+    expect(slugFromStagingUrl("https://espacore-staging.example.test", "example.test", true)).toBe("espacore");
+    for (const url of ["https://espacore.staging.example.test", "https://a.b-staging.example.test", "https://-staging.example.test", "https://jev.example.test"]) {
+      expect(() => slugFromStagingUrl(url, "example.test", true), url).toThrow(StagingPolicyError);
+    }
+    expect(() => slugFromStagingUrl("https://espacore-staging.example.test", "example.test")).toThrow("staging_url_host_not_allowed");
     expect(() => slugFromStagingUrl("https://-bad-.staging.example.test", "example.test")).toThrow("staging_url_slug_invalid");
   });
 });
@@ -204,6 +209,18 @@ describe("DokployStagingAdapter.deploy", () => {
     const body = mock.calls.find((c) => c.path === "domain.create")!.body!;
     expect(body).toMatchObject({ host: "espacore.staging.example.test", serviceName: "app", port: 3000, https: true, certificateType: "letsencrypt" });
     expect([...mock.domains.values()][0]).toHaveLength(1);
+  });
+
+  it("behind a TLS-terminating proxy, uses one-label hosts and leaves the certificate to it", async () => {
+    const edge = adapter({ policy: { ...policy, edgeTls: true } });
+    const behind = request({ stagingUrl: "https://espacore-staging.example.test" });
+    expect(await edge.deploy(behind)).toMatchObject({ ok: true });
+    expect(mock.calls.find((c) => c.path === "domain.create")!.body!)
+      .toMatchObject({ host: "espacore-staging.example.test", https: false, certificateType: "none" });
+    expect(await edge.deploy(behind)).toMatchObject({ ok: true, metadata: { domainCreated: false } });
+    // A domain left from the other mode is not reused silently.
+    [...mock.domains.values()][0]![0]!.https = true;
+    expect(await edge.deploy(behind)).toMatchObject({ ok: false, detail: "dokploy_conflict" });
   });
 
   it("is idempotent: the second run reuses compose, variables, passwords and domain", async () => {

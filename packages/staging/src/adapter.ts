@@ -233,7 +233,7 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
 
   private async step(request: StagingDeploymentRequest, run: (slug: string) => Promise<StagingStepResult>): Promise<StagingStepResult> {
     validateStagingRequest(request, this.cfg.policy);
-    const slug = slugFromStagingUrl(request.stagingUrl, this.cfg.policy.stagingBaseDomain);
+    const slug = slugFromStagingUrl(request.stagingUrl, this.cfg.policy.stagingBaseDomain, this.cfg.policy.edgeTls);
     try {
       return await run(slug);
     } catch (error) {
@@ -327,15 +327,16 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
   }
 
   private async ensureDomain(composeId: string, host: string): Promise<boolean> {
+    const body = domainCreateBody({ composeId, host, serviceName: "app", port: this.cfg.appPort, edgeTls: this.cfg.policy.edgeTls });
     const domains = parseDomains(await this.cfg.client.get(ENDPOINTS.domainByComposeId, { composeId }));
     const existing = domains.find((domain) => domain.host.toLowerCase() === host);
     if (existing) {
-      if (!existing.https || existing.certificateType !== "letsencrypt" || existing.serviceName !== "app" || existing.port !== this.cfg.appPort) {
+      if (existing.https !== body.https || existing.certificateType !== body.certificateType || existing.serviceName !== "app" || existing.port !== this.cfg.appPort) {
         throw new DokployError("conflict", `dokploy_domain_mismatch:${host}`);
       }
       return false;
     }
-    await this.cfg.client.post(ENDPOINTS.domainCreate, domainCreateBody({ composeId, host, serviceName: "app", port: this.cfg.appPort }));
+    await this.cfg.client.post(ENDPOINTS.domainCreate, body);
     return true;
   }
 

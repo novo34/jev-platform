@@ -54,6 +54,8 @@ export interface StagingReferencePolicy {
   secretRefs: ReadonlySet<string>;
   /** Base domain: `staging_url` must be `https://<slug>.staging.<stagingBaseDomain>`. */
   stagingBaseDomain: string;
+  /** HTTPS ends in a proxy in front (Cloudflare Tunnel): `https://<slug>-staging.<base>`, one label deep like its certificate. */
+  edgeTls?: boolean;
   /** Extra protected branches (for example the repository default branch). */
   protectedBranches?: ReadonlySet<string>;
 }
@@ -73,8 +75,8 @@ function isProductionBranch(branch: string, policy: StagingReferencePolicy): boo
   return PRODUCTION_BRANCHES.has(normalized) || (policy.protectedBranches?.has(branch) ?? false);
 }
 
-/** Extracts the project slug from `https://<slug>.staging.<base>`; throws a policy error otherwise. */
-export function slugFromStagingUrl(stagingUrl: string, baseDomain: string): string {
+/** Extracts the project slug from `https://<slug>.staging.<base>` (`<slug>-staging.<base>` with `edgeTls`); throws a policy error otherwise. */
+export function slugFromStagingUrl(stagingUrl: string, baseDomain: string, edgeTls = false): string {
   let url: URL;
   try {
     url = new URL(stagingUrl);
@@ -82,7 +84,7 @@ export function slugFromStagingUrl(stagingUrl: string, baseDomain: string): stri
     throw new StagingPolicyError("staging_url_invalid");
   }
   if (url.protocol !== "https:" || url.username || url.password || url.port) throw new StagingPolicyError("staging_url_must_be_plain_https");
-  const suffix = `.staging.${baseDomain.toLowerCase()}`;
+  const suffix = `${edgeTls ? "-" : "."}staging.${baseDomain.toLowerCase()}`;
   const host = url.hostname.toLowerCase();
   if (!host.endsWith(suffix)) throw new StagingPolicyError("staging_url_host_not_allowed");
   const slug = host.slice(0, -suffix.length);
@@ -101,7 +103,7 @@ export function validateStagingRequest(request: StagingDeploymentRequest, policy
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(request.repository)) throw new StagingPolicyError("repository_invalid");
   const unknown = request.secretRefs.filter((ref) => !policyHas(policy.secretRefs, ref));
   if (unknown.length > 0) throw new StagingPolicyError(`staging_secret_reference_not_allowed:${[...new Set(unknown)].sort().join(",")}`);
-  slugFromStagingUrl(request.stagingUrl, policy.stagingBaseDomain);
+  slugFromStagingUrl(request.stagingUrl, policy.stagingBaseDomain, policy.edgeTls);
 }
 
 function policyHas(set: ReadonlySet<string>, value: string): boolean {

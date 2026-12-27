@@ -51,6 +51,7 @@ tiene otros trabajos, pero nunca un runner de desarrollo o verificación ni el f
 | `JEV_STAGING_DOKPLOY_CONTAINER_HOST` | opcional: nombre exacto del contenedor de Dokploy en esta misma máquina (`dokploy`) al que se permite `http` |
 | `JEV_STAGING_DOKPLOY_API_KEY_FILE` o `JEV_STAGING_DOKPLOY_API_KEY` | clave de API |
 | `JEV_STAGING_BASE_DOMAIN` | las URL son `https://<slug>.staging.<dominio>` |
+| `JEV_STAGING_EDGE_TLS` | opcional: `1` si el HTTPS termina en un proxy delante de Traefik (túnel de Cloudflare). Las URL pasan a `https://<slug>-staging.<dominio>`, que cubre un certificado `*.<dominio>`, y el dominio se crea en Dokploy sin certificado. No cambiarlo con dominios ya creados |
 | `JEV_STAGING_DOKPLOY_ENVIRONMENT_ID` | environment de Dokploy |
 | `JEV_STAGING_REPOSITORIES_JSON` | `{"owner/repo": {...}}`; `{}` basta si no hace falta nada más |
 | `JEV_STAGING_SECRET_<REF>` | valor de cada nombre de `secretRefs` |
