@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-036-staging-privado`, desde `main` (`1941845`).
+- Rama de trabajo: `chore/licencia`, desde `main`.
 - Última actualización: 2026-12-28. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -47,6 +47,13 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+Aviso de propiedad (rama `chore/licencia`), 2026-12-28.
+
+- El operador pidió proteger el código de JEV frente a copias. `LICENSE` reserva todos los derechos y `package.json`
+  declara `UNLICENSED`. Sin cambios en el producto.
+- Límite: el repositorio es público, así que el aviso no impide descargarlo. Los repositorios de clientes siguen privados.
+- Siguiente acción: PLT-036, proteger `main` de la web de Espacore (exige GitHub Pro en un repositorio privado).
 
 PLT-036, staging de repositorios privados (rama `feat/plt-036-staging-privado`), 2026-12-28.
 
