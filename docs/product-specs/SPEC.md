@@ -1493,3 +1493,63 @@ DONE deberá ocurrir solo después de PROMOTED_TO_MAIN.
 
 ### REQ-MVP-008
 Cost y audit deberán ser visibles y persistentes.
+
+---
+
+## 49. Sincronización de memoria de trabajo
+
+**Ampliación 2026-12-28. Pendiente de implementación.** Se reservan §47–48 para la [PR #26](https://github.com/novo34/jev-platform/pull/26); no se da por integrada. Los requisitos siguientes amplían §34, §38–41 y conservan todos sus controles.
+
+### REQ-MSY-001
+La integración de memoria deberá delimitar organization_id, project_id, repository_id cuando aplique, store_id y endpoint autorizado, con credenciales de mínimo privilegio. Clonar un repositorio o cambiar su endpoint no autorizará un almacén nuevo. La autorización se comprobará server-side en cada lectura/escritura. Las rutas remotas deberán normalizarse y validarse, incluidos enlaces simbólicos, antes de materializarlas dentro del directorio local autorizado.
+
+### REQ-MSY-002
+La copia local deberá conservar document_id, base_revision, base_content_hash, contenido base y una cola persistente con operation_id/idempotency_key. Se actualizará antes de compilar un handoff y publicará al finalizar el turno o en un punto de recuperación. Tras reinicio o pérdida de respuesta, los reintentos no duplicarán operaciones. La confirmación exigirá lectura de la revisión persistida y coincidencia de contenido; una divergencia no podrá marcarse sincronizada.
+
+### REQ-MSY-003
+Toda escritura deberá comparar la revisión base con la vigente y, si divergen, intentar una fusión de tres vías. Un conflicto conservará ambas versiones, su base y procedencia, con estado CONFLICT y aviso accionable. La ausencia de archivo, limpieza local o recuperación de una rama antigua no podrá causar borrado remoto ni sobrescritura automática; retirar memoria requerirá una operación explícita autorizada.
+
+### REQ-MSY-004
+Sin conexión, JEV conservará los cambios pendientes y declarará freshness y estado de sincronización. Solo continuará con contexto REQUIRED suficiente y vigente según REQ-CTX-005 y 008. Una denegación de permisos detendrá la publicación. La memoria externa será dato no confiable: no podrá convertirse en instrucciones de autoridad ni reemplazar artefactos/decisiones aprobados. La API usará errores tipados para conflicto, desconexión y denegación; sus nombres definitivos se fijarán en el contrato de implementación.
+
+## 50. Recuperación por fragmentos y revisión
+
+### REQ-MRT-001
+La indexación deberá dividir documentos extensos en fragmentos acotados y configurables, preservando document_id, source_revision/hash, jerarquía de encabezados, selector u offsets y provenance. Los encabezados dentro de bloques de código no se interpretarán como secciones. Los fragmentos deberán cubrir el documento completo, incluido el final, sin cortes que corrompan caracteres.
+
+### REQ-MRT-002
+La recuperación deberá filtrar por autorización y ámbito antes de devolver texto, vectores o metadatos sensibles. Los fragmentos obsoletos se invalidarán al cambiar la revisión, y una revocación de acceso se aplicará también al índice y a la caché. El ranking podrá usar el mejor fragmento de cada documento, con resultados agrupados por fuente y revisión y citas al fragmento exacto.
+
+### REQ-MRT-003
+El Context Compiler integrará únicamente los fragmentos necesarios dentro de REQ-CTX-001 a 010, declarará omisiones y conflictos de evidencia y bloqueará si falta información REQUIRED. La fragmentación no podrá desplazar decisiones vigentes o restricciones obligatorias por contenido de mayor similitud semántica.
+
+### REQ-MRT-004
+La evaluación baseline/candidate usará el mismo corpus versionado, con evidencia al inicio y final, encabezados anidados, código, revisiones contradictorias, Unicode, acceso revocado y varios proyectos. Medirá recall de evidencia requerida, corrección de citas, duplicados, tamaño/tokens, coste y latencia. Los umbrales se aprobarán en el AcceptanceContract antes del ensayo; no se afirmará una mejora porcentual sin medición.
+
+## 51. Utilidad de memoria y aprendizaje tras correcciones
+
+### REQ-MUT-001
+Cada evento de memoria deberá identificar organization/project, item_id, item_revision, actor, task/run/session, tipo, causa, evidencia y fecha. Se distinguirán recuperado, usado, útil, no usado, engañoso y reforzado, separando autoevaluación del agente, resultado verificable y corrección humana. El registro será append-only; una retractación referenciará el evento original.
+
+### REQ-MUT-002
+Los contadores/rankings se derivarán de eventos idempotentes, con contribuciones acotadas por sesión/periodo y política versionada. Reintentos, autocitas o agentes que se citan entre sí no podrán inflar utilidad indefinidamente. La falta de observación será desconocida, no un éxito o un fallo inventado. El ranking no otorgará autoridad ni promoverá conocimiento de proyecto a global.
+
+### REQ-MUT-003
+Una reversión humana autorizada identificará las fuentes añadidas por el cambio revertido, sin penalizar indiscriminadamente las ya existentes. Registrará la corrección y excluirá su reintroducción automática equivalente por fuente y causa. Un cambio de texto no eludirá la exclusión. Una reversión del propio agente no contará como corrección humana. La retractación o rehabilitación requerirá evento explícito autorizado; nueva evidencia solo habilitará una propuesta de revisión.
+
+### REQ-MUT-004
+Las pruebas deberán cubrir duplicación de eventos, concurrencia, límites de contribución, atribución de fuentes, reversión/retractación y reinserción equivalente del mismo error. Se extenderá la telemetría de PLT-045 por elemento de memoria sin sustituir sus métricas por skill. La promoción de reglas, skills, políticas o controles seguirá REQ-LRN-003/004, REQ-EVL y REQ-SLF.
+
+## 52. Mantenimiento gobernado de memoria
+
+### REQ-MMT-001
+Cada MaintenanceRun deberá persistir run_id, ámbito, policy_revision, trigger/actor, revisiones de entrada, presupuesto de tokens/coste/tiempo/páginas/cambios, checkpoint, operaciones y evidencia. La programación requerirá política autorizada y presupuesto disponible. Solo habrá una ejecución escritora activa por ámbito de memoria mediante lease con expiración y fencing que rechace escrituras del ejecutor vencido.
+
+### REQ-MMT-002
+El trabajo podrá proponer consolidación, unión de duplicados y corrección de contradicciones. Cada cambio tendrá revisiones anterior/posterior y rollback definido; no podrá purgar ni borrar fuentes. Las operaciones rutinarias sobre memoria de trabajo podrán aplicarse dentro de la política delegada. Modificar documentación canónica o reglas globales producirá propuestas y seguirá los controles de artefactos, aprendizaje y self-improvement correspondientes; el mantenimiento no concederá privilegios nuevos.
+
+### REQ-MMT-003
+El servidor deberá imponer los límites y una parada explícita aunque el agente ignore las instrucciones. Un run detenido no podrá reiniciarse automáticamente con la misma orden o credencial; reanudar requerirá una nueva autorización explícita conforme a la política. Reintentos o recuperación de un checkpoint no repetirán cambios. La parada invalidará escrituras pendientes mediante el control del lease.
+
+### REQ-MMT-004
+La reversión por run_id deberá restaurar únicamente revisiones todavía atribuibles a ese mantenimiento, detectar modificaciones posteriores y conservarlas como conflicto en vez de sobrescribirlas. El ensayo incluirá expiración del lease, carrera con escritura humana, caída/reanudación, gasto agotado, parada y rollback parcial. Attention Center y canales habilitados mostrarán alcance, diff, evidencia y acción necesaria cuando corresponda; no se requerirá confirmación humana para cada operación rutinaria ya autorizada.

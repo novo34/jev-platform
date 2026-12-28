@@ -789,3 +789,39 @@ Además, deberá demostrar que:
 - los cambios quedan trazados hasta requisito/evidencia;
 - una propuesta de auto-mejora no puede auto-promocionarse;
 - repository hygiene bloquea duplicación/basura no justificada.
+
+---
+
+## 39. Memoria de proyecto compartida y continuidad entre agentes
+
+**Ampliación de desarrollo: 2026-12-28. Estado: propuesta documentada, pendiente de implementación.**
+
+Estas capacidades se aplican a todos los proyectos, repositorios, agentes y tipos de trabajo autorizados. Complementan el Context Compiler, Decision Ledger y aprendizaje existentes. Las secciones 37–38 quedan reservadas a la propuesta de reparación y experiencia del agente de la [PR #26](https://github.com/novo34/jev-platform/pull/26), todavía sin integrar; esta ampliación no implica su aceptación.
+
+JEV deberá permitir una copia local de la memoria de trabajo, sincronizada con un almacén compartido autorizado por organización/proyecto/repositorio. El estado canónico empresarial seguirá en JEV; las decisiones aprobadas, SPEC y políticas no podrán ser sustituidas por texto recuperado de memoria. RSC Brain será una posible integración, sin dependencia obligatoria de ese proveedor.
+
+Antes de preparar un handoff se consultarán las revisiones disponibles; al terminar se enviarán los cambios mediante una cola persistente e idempotente. Sin conexión, solo podrá continuar el trabajo cuyo contexto REQUIRED siga siendo suficiente y vigente. Las divergencias se fusionarán contra la revisión base o se conservarán como conflicto visible, sin perder ninguna versión. Un archivo ausente localmente no significará borrado remoto.
+
+**Aceptación de producto:** dos agentes editan el mismo conocimiento sin pérdida; un tercero retoma el trabajo y recibe contexto actualizado o un bloqueo explícito. Se prueban desconexión, reintento y cambio de rama/servidor, sin contaminación entre proyectos. Requisitos: SPEC REQ-MSY-001 a 004; entrega RSC-MEM-01 del roadmap.
+
+## 40. Recuperación precisa en documentación extensa
+
+JEV deberá recuperar fragmentos pertinentes de cualquier parte de un documento largo, con su jerarquía de encabezados, origen y revisión. Los resultados de una misma fuente se agruparán para evitar llenar el ContextPack con duplicados. Los permisos se comprobarán antes de recuperar contenido; cambios de revisión invalidarán los fragmentos obsoletos.
+
+**Aceptación de producto:** encontrar evidencia situada al final de un documento extenso, citar el fragmento exacto y mantener el presupuesto de contexto, sin perder información REQUIRED. La calidad, coste y latencia se compararán con el comportamiento actual sobre el mismo corpus. Requisitos: SPEC REQ-MRT-001 a 004; entrega RSC-MEM-02.
+
+## 41. Aprendizaje por utilidad y correcciones
+
+Cada elemento de memoria deberá registrar si se recuperó, se utilizó, resultó útil o indujo a error, distinguiendo declaraciones del agente de resultados verificados y correcciones humanas. Repetir una afirmación no la convertirá en verdad. El ranking usará evidencia acotada y auditable, sin elevar permisos ni alterar decisiones canónicas.
+
+Si una persona revierte una consolidación errónea, JEV deberá vincular esa corrección a las fuentes introducidas por ella y evitar que vuelvan a proponerse automáticamente por el mismo motivo. Una retractación autorizada de la corrección quedará registrada como un evento nuevo. Evidencia nueva podrá generar una propuesta de revisión; nunca levantará silenciosamente la exclusión.
+
+**Aceptación de producto:** los reintentos no inflan puntuaciones; una corrección elimina el bucle de proponer/deshacer el mismo error, y su retractación conserva el historial. Requisitos: SPEC REQ-MUT-001 a 004; entrega RSC-MEM-03.
+
+## 42. Mantenimiento acotado y reversible de memoria
+
+JEV deberá consolidar conocimiento útil, detectar duplicados y señalar contradicciones mediante trabajos con alcance, tiempo, gasto y número de cambios limitados. La ejecución podrá ser programada bajo una política previamente autorizada; no necesitará una intervención por cada operación rutinaria de memoria permitida.
+
+Las modificaciones de artefactos canónicos, políticas, reglas globales, controles protegidos o código seguirán sus gates vigentes. El agente preparará la propuesta y la evidencia antes de solicitar una decisión cuando corresponda. El mantenimiento no autoriza borrados ni purgas.
+
+Cada ejecución deberá poder detenerse desde el Control Layer y revertirse por conjunto, preservando cambios posteriores. Solo se notificará al humano una decisión necesaria o un fallo accionable, por los canales habilitados; Telegram será una vía cuando esté configurado y probado. Requisitos: SPEC REQ-MMT-001 a 004; entrega RSC-MEM-04.

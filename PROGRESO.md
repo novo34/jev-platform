@@ -3,8 +3,8 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `docs/plt-039-estado`, desde `main` (`f4c2d63`).
-- Última actualización: 2026-12-27. Entorno: Claude Code en local (Windows).
+- Rama de trabajo: `docs/rsc-memory-development-20261228`, desde `main` (`ebe7894`).
+- Última actualización: 2026-12-28. Entorno: Codex Work; lecturas y publicación mediante conector GitHub, validación documental local.
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
 
@@ -17,7 +17,7 @@ en GitHub y se contrasta con sus checks y revisiones, ya que cambia con cada com
 ```json
 {
   "foundation_sha": "fcca4f34d51fc2dd1b78d58b2b6716236b04ad09",
-  "platform_sha": "f4c2d6358bb5edf39a1647f53442c08eaef6e216",
+  "platform_sha": "ebe7894eb2c53056c5faed403cf1aa4acc36cc67",
   "last_completed": {
     "task": "PLT-035",
     "status": "DONE",
@@ -47,6 +47,20 @@ Conservar un punto de reanudación verificable en Platform y distinguir el cierr
 de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
+
+Ampliación documental de memoria y continuidad, 2026-12-28.
+
+- Autorización: el operador solicita incorporar las mejoras al roadmap, PRD y SPEC para desarrollo. Alcance documental; no activa agentes, proveedores, canales ni despliegues.
+- Base verificada por GitHub: Platform `ebe7894eb2c53056c5faed403cf1aa4acc36cc67`; Foundation `fcca4f34d51fc2dd1b78d58b2b6716236b04ad09`. El gate y NEXT_TASK se ejecutaron sobre una copia de los archivos de ese SHA obtenida por el conector: válidos, siguiente PLT-036. Se conserva su estado y el cierre histórico de PLT-035.
+- PRD §39–42, SPEC §49–52 y la ampliación del ROADMAP documentan sincronización de memoria, recuperación por fragmentos, utilidad/correcciones y mantenimiento reversible. Incluyen 16 requisitos nuevos, dependencias, pruebas de aceptación y cuatro entregas propuestas RSC-MEM-01 a 04.
+- La PR #26 permanece abierta, draft y con conflictos, head `8492cd2a7686df986d21ff301a4ac393682091a9`. Se reservan sus números de sección para evitar colisiones. Esta ampliación parte de main y no declara integrado su contenido.
+- Fuentes comprobadas: Harness `2a1b254929d998ca7168b47c260bec3db804c0ec` y Brain `5ca8199d8c6c64aad97290bd8c6f9070c92d210c`; código y commits de origen enlazados en ROADMAP. Son referencias de diseño, no evidencia de implementación JEV.
+- Validación: gate/NEXT_TASK válidos; revisión de estructura del checkpoint, trazabilidad de los 16 IDs, dependencias contra el backlog, enlaces locales añadidos y whitespace. Los resultados finales y la revisión del SHA publicado se consultan en la PR; CI y Greptile pendientes al publicar. No se ha ejecutado el runtime ni se afirma una mejora porcentual.
+- Limitación del entorno: git fetch falla por cadena TLS local. Se preservó el checkout antiguo sin reset/rebase; se leyeron los archivos actuales por el conector. La comprobación completa de ascendencia/check-progress se delega al CI del checkout real de la PR, sin simular su resultado.
+- Higiene: cuatro archivos Markdown previstos; sin código, migraciones, secretos ni dependencias nuevas.
+- Siguiente acción documental: revisar CI/Greptile del SHA publicado e incorporar hallazgos. Antes de implementar, registrar las tareas de seguimiento y sus IDs/dependencias mediante PlanRevision en Foundation; esta planificación no cambia NEXT_TASK ni habilita saltos.
+
+### Sesión anterior
 
 PLT-035, prueba completa con servicios reales, 2026-12-27.
 
@@ -1428,7 +1442,7 @@ Historial de PLT-011 (cerrada):
    queda fuera de ese control automático. CI valida el archivo sin escribirlo.
 
 [gate]: https://github.com/novo34/base-skills_klever/blob/main/docs/JEV_MASTER_BACKLOG.md
-[backlog]: https://github.com/novo34/base-skills_klever/blob/ea7b11b77c58b38e8824533441c7c294471cec05/backlog/jev-master-tasks.yaml
+[backlog]: https://github.com/novo34/base-skills_klever/blob/fcca4f34d51fc2dd1b78d58b2b6716236b04ad09/backlog/jev-master-tasks.yaml
 [pr]: https://github.com/novo34/jev-platform/pull/23
 [ci]: https://github.com/novo34/jev-platform/actions/runs/40024024437
 [main-ci]: https://github.com/novo34/jev-platform/actions/runs/40024566808
