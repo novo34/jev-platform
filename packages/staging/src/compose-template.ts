@@ -19,13 +19,15 @@
 import { StagingPolicyError, STAGING_REVISION_RE } from "./policy.js";
 
 export const REVISION_ENV = "JEV_STAGING_REVISION";
+/** Read-only clone token of a private repository; only the build sees it, never the app. */
+export const SOURCE_TOKEN_ENV = "JEV_STAGING_GIT_TOKEN";
 
 export interface ComposeTemplateInput {
   appName: string;
   /** Env variable names exposed to app/migrate/seed (values live in Dokploy env, never in the file). */
   appEnvKeys: readonly string[];
   /** Either a prebuilt image or a Git build context pinned to a commit (`https://github.com/o/r.git#<sha40>`). */
-  app: { image: string } | { buildContext: string };
+  app: { image: string } | { buildContext: string; privateSource?: boolean };
   /** Exact deployed commit (40 hex); exposed to the app as the non-secret `JEV_STAGING_REVISION`. */
   revision: string;
   appPort: number;
@@ -63,7 +65,9 @@ export const STAGING_ROLES_COMMAND = `psql -X -q -v ON_ERROR_STOP=1 -f - <<'SQL'
 const q = (value: string): string => JSON.stringify(value);
 
 function appSource(app: ComposeTemplateInput["app"]): string {
-  return "image" in app ? `    image: ${q(app.image)}` : `    build:\n      context: ${q(app.buildContext)}`;
+  if ("image" in app) return `    image: ${q(app.image)}`;
+  // BuildKit sends the secret with this name to the Git server. In the URL it would end up in the build log.
+  return `    build:\n      context: ${q(app.buildContext)}${app.privateSource ? "\n      secrets: [GIT_AUTH_TOKEN]" : ""}`;
 }
 
 function envBlock(keys: readonly string[], overrides: Record<string, string> = {}): string {
@@ -149,6 +153,11 @@ export function renderStagingCompose(input: ComposeTemplateInput): string {
   lines.push("      resources:");
   lines.push(`        limits: { memory: ${q(input.limits.appMemory)}, cpus: ${q(input.limits.appCpus)} }`);
 
+  if ("buildContext" in input.app && input.app.privateSource) {
+    lines.push("secrets:");
+    lines.push("  GIT_AUTH_TOKEN:");
+    lines.push(`    environment: ${q(SOURCE_TOKEN_ENV)}`);
+  }
   lines.push("volumes:");
   lines.push("  db-data: {}");
   lines.push("networks:");

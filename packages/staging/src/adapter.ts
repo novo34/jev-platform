@@ -1,5 +1,5 @@
 import type { DokployClient, FetchLike } from "./client.js";
-import { REVISION_ENV, renderStagingCompose } from "./compose-template.js";
+import { REVISION_ENV, SOURCE_TOKEN_ENV, renderStagingCompose } from "./compose-template.js";
 import { assertStagingEnv, randomPassword, StagingEnvError } from "./env.js";
 import { DokployError, StagingAmbiguousComposeError, StagingOwnershipError } from "./errors.js";
 import {
@@ -52,6 +52,8 @@ export interface DokployStagingConfig {
    * report the revision (otherwise the run is DEGRADED, hence BLOCKED): an image cannot prove its source.
    */
   appImage?: string;
+  /** Private repository: a short-lived read-only clone token, asked for on every deployment and removed after it. */
+  sourceToken?: () => Promise<string>;
   postgresImage?: string;
   /**
    * Project commands run by Dokploy at deploy time as one-shot Compose
@@ -126,7 +128,9 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
       const composeFile = renderStagingCompose({
         appName,
         appEnvKeys: Object.keys(env).filter((key) => !DB_SECRET_KEYS.includes(key) && key !== OWNER_ENV).sort(),
-        app: this.cfg.appImage ? { image: this.cfg.appImage } : { buildContext: `https://github.com/${request.repository}.git#${revision}` },
+        app: this.cfg.appImage ? { image: this.cfg.appImage } : {
+          buildContext: `https://github.com/${request.repository}.git#${revision}`, privateSource: this.cfg.sourceToken !== undefined
+        },
         revision,
         appPort: this.cfg.appPort,
         postgresImage: this.cfg.postgresImage,
@@ -134,6 +138,9 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
         seedCommand: this.cfg.seedCommand,
         limits: this.cfg.limits ?? { appMemory: "512m", appCpus: "1.0", dbMemory: "512m", dbCpus: "0.5" }
       });
+
+      // Before any write: without it the build could not read the repository.
+      const sourceToken = this.cfg.appImage ? undefined : await this.cfg.sourceToken?.();
 
       let composeId: string;
       const created = !existing;
@@ -148,14 +155,23 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
         composeId = parseComposeCreated(raw).composeId;
       }
 
-      if (created || !sameEnv(existingEnv, env)) await this.cfg.client.post(ENDPOINTS.composeSaveEnvironment, saveEnvironmentBody(composeId, env));
+      const saveEnv = (values: Record<string, string>) =>
+        this.cfg.client.post(ENDPOINTS.composeSaveEnvironment, saveEnvironmentBody(composeId, values));
 
       const host = new URL(request.stagingUrl).hostname.toLowerCase();
-      const domainCreated = await this.ensureDomain(composeId, host);
-
       const redeploy = !created && existing?.composeStatus !== "idle";
-      await this.cfg.client.post(redeploy ? ENDPOINTS.composeRedeploy : ENDPOINTS.composeDeploy, { composeId });
-      const final = await this.waitForDeployment(composeId);
+      let domainCreated: boolean, final: ComposeDetails;
+      try {
+        // Inside: a write that fails here may still have been stored by Dokploy.
+        if (sourceToken) await saveEnv({ ...env, [SOURCE_TOKEN_ENV]: sourceToken });
+        else if (created || !sameEnv(existingEnv, env)) await saveEnv(env);
+        domainCreated = await this.ensureDomain(composeId, host);
+        await this.cfg.client.post(redeploy ? ENDPOINTS.composeRedeploy : ENDPOINTS.composeDeploy, { composeId });
+        final = await this.waitForDeployment(composeId);
+      } finally {
+        // Best effort: GitHub expires it within the hour anyway.
+        if (sourceToken) await saveEnv(env).catch(() => undefined);
+      }
       const metadata = { composeId, appName: final.appName, host, created, domainCreated, redeployed: redeploy, branch: request.stagingBranch, revision, status: final.composeStatus };
       if (final.composeStatus === "error") return { ok: false, detail: "deployment_failed", metadata };
       if (final.composeStatus !== "done") return { ok: false, detail: "deployment_timeout", metadata };
@@ -377,7 +393,7 @@ export class DokployStagingAdapter implements StagingProviderAdapter {
       env[ref] = value;
     }
     // The revision and the owner come only from the verified request; neither extraEnv nor a secret ref may override them.
-    for (const reserved of [REVISION_ENV, OWNER_ENV]) {
+    for (const reserved of [REVISION_ENV, OWNER_ENV, SOURCE_TOKEN_ENV]) {
       if ((this.cfg.extraEnv && reserved in this.cfg.extraEnv) || request.secretRefs.includes(reserved)) throw new StagingEnvError(`env_reserved_name_rejected:${reserved}`);
     }
     // Guard the caller-controlled part before adding the generated database values.

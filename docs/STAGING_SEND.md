@@ -57,7 +57,20 @@ tiene otros trabajos, pero nunca un runner de desarrollo o verificación ni el f
 | `JEV_STAGING_SECRET_<REF>` | valor de cada nombre de `secretRefs` |
 
 Campos por repositorio (se rechaza cualquier otro, incluido `secretValues`): `dokployServerId`, `secretRefs`,
-`migrationCommand`, `seedCommand`, `healthPath`, `e2eRoutes`, `appPort`, `appImage`, `extraEnv`, `productionMarkers`.
+`migrationCommand`, `seedCommand`, `healthPath`, `e2eRoutes`, `appPort`, `appImage`, `privateSource`, `extraEnv`,
+`productionMarkers`.
+
+### Repositorio privado
+
+Con `"privateSource": true` el worker necesita además `JEV_RUNNER_API_URL` y `JEV_RUNNER_SECRET` (o `_FILE`), los mismos
+que un runner. En cada despliegue pide a la API un token de clonado: solo lectura, un repositorio, una hora como máximo, y
+solo para el job que ese worker tiene en marcha. Queda en la auditoría (`CLONE_TOKEN_DELIVERED`).
+
+- El token está en las variables del compose de Dokploy mientras dura el despliegue y se retira al terminar. Quien
+  administre Dokploy puede leerlo en ese rato.
+- Llega al build como secreto de BuildKit (`GIT_AUTH_TOKEN`), así que no aparece en la URL ni en el registro. La
+  aplicación no lo recibe.
+- Un redespliegue pulsado a mano en Dokploy no puede descargar el código: se hace desde JEV.
 
 En la base, el repositorio necesita `staging_branch`, `staging_url` y `staging_database_enabled`. El worker necesita
 salida de red hacia Dokploy y hacia la URL de staging. En el staging de JEV lo configura

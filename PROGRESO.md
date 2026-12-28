@@ -3,7 +3,7 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `feat/plt-036-pnpm`, desde `main` (`ebe7894`).
+- Rama de trabajo: `feat/plt-036-staging-privado`, desde `main` (`1941845`).
 - Última actualización: 2026-12-28. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
@@ -48,14 +48,23 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-036, staging de repositorios privados (rama `feat/plt-036-staging-privado`), 2026-12-28.
+
+- El publicador de staging solo sabía descargar repositorios públicos; la web de Espacore y Nuvurent son privados. Con
+  `privateSource` pide a la API un token de clonado para ese job y lo retira al terminar.
+  Ver [docs/STAGING_SEND.md](docs/STAGING_SEND.md).
+- Sin probar todavía con el Dokploy real. Con Docker real se comprobó que BuildKit usa el secreto y no lo registra.
+- Siguiente acción: el operador decide si el repositorio de la web sigue privado (GitHub Pro, para proteger `main`) o
+  pasa a público.
+
+### Sesión anterior
+
 PLT-036, repositorios con pnpm (rama `feat/plt-036-pnpm`), 2026-12-28.
 
 - El operador eligió el primer encargo de Espacore: página de error 404 en alemán en la web nueva, que usa pnpm. El
   workspace la instala con un pnpm fijado; sus pruebas y su lint pasan dentro del contenedor.
 - Su `build` descarga una fuente de Google y falla sin red. Se corrige en ese repositorio, no abriendo la red.
 - Siguiente acción: preparar ese repositorio (fuente propia, CI, protección de `main`), con permiso del operador.
-
-### Sesión anterior
 
 PLT-035, prueba completa con servicios reales, 2026-12-27.
 

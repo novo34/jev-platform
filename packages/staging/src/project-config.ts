@@ -26,6 +26,8 @@ export interface StagingDeploymentSettings {
   e2eRoutes?: readonly E2ERoute[];
   appPort?: number;
   appImage?: string;
+  /** The repository is private: every deployment asks for a clone token (`DokployStagingConfig.sourceToken`). */
+  privateSource?: boolean;
   extraEnv?: Readonly<Record<string, string>>;
   productionMarkers?: readonly string[];
 }
@@ -96,8 +98,8 @@ export async function loadProjectStagingConfig(
   };
 }
 
-/** Transport and timing only (tests use it to stay off the network). */
-export type DokployAdapterOverrides = Partial<Pick<DokployStagingConfig, "fetchImpl" | "pollIntervalMs" | "deployTimeoutMs">>;
+/** Transport and timing (tests use them to stay off the network) and the clone token of a private repository. */
+export type DokployAdapterOverrides = Partial<Pick<DokployStagingConfig, "fetchImpl" | "pollIntervalMs" | "deployTimeoutMs" | "sourceToken">>;
 
 /** Builds the Dokploy adapter for one project config with an injected (already authenticated) client. */
 export function createDokployAdapterFactory(

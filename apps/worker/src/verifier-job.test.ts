@@ -1167,6 +1167,37 @@ describe("signed technical verification", () => {
       expect([merges(), (await jobs(taskId)).length, await taskStatus(taskId)]).toEqual([1, 2, "AWAITING_HUMAN"]);
     });
 
+    it("deploys a private repository with a clone token the API gives to that running job only (PLT-036)", async () => {
+      const settings = { JEV_STAGING_REPOSITORIES_JSON: JSON.stringify({ [repoName]: { privateSource: true } }) };
+      await expect(load(settings)).rejects.toThrow(/privateSource needs JEV_RUNNER_API_URL/);
+      const internal = runnerApi as any;
+      const url = `http://127.0.0.1:${internal.server.address().port}`;
+      const worker = await load({ ...settings, JEV_RUNNER_API_URL: url, JEV_RUNNER_SECRET: runnerSecret });
+      const taskId = await signed();
+      mergeSha = "7".repeat(40);
+      expect((await send(taskId)).statusCode).toBe(200);
+      const jobId = (await admin.query("SELECT id FROM jobs WHERE task_id=$1 AND job_type='STAGING_DEPLOY'", [taskId])).rows[0].id;
+      const ask = async (route: string, workerId: string) => (await internal.inject({ method: "POST", url: `/internal/runs/${jobId}/${route}`,
+        headers: { authorization: `Bearer ${runnerSecret}` }, payload: { workerId } })).json().reason;
+      expect(await ask("clone-token", "x")).toBe("JOB_NOT_RUNNING");
+      // While it runs: another worker gets nothing, and the holder gets neither a provider key nor GitHub.
+      let during: string[] = [];
+      publicSite = async () => {
+        const holder = (await admin.query("SELECT locked_by FROM jobs WHERE id=$1", [jobId])).rows[0].locked_by;
+        during = [await ask("clone-token", "x"), await ask("credential", holder), await ask("github", holder)];
+        return new Response("ok");
+      };
+      await work(worker);
+      expect(during).toEqual(["WORKER_MISMATCH", "JOB_NOT_FOUND", "JOB_NOT_FOUND"]);
+      expect(await taskStatus(taskId)).toBe("AWAITING_HUMAN");
+      const envs = mock.calls.filter((call: any) => call.path === "compose.saveEnvironment").map((call: any) => String(call.body.env));
+      expect(envs.map((value: string) => value.includes("JEV_STAGING_GIT_TOKEN=ghs_installationtoken000"))).toEqual([true, false]);
+      expect((await admin.query(`SELECT target_id, evidence FROM audit_events WHERE task_id=$1 AND action='CLONE_TOKEN_DELIVERED'
+        AND evidence->>'jobType'='STAGING_DEPLOY'`, [taskId])).rows).toEqual([{ target_id: repository, evidence: { jobId, jobType: "STAGING_DEPLOY" } }]);
+      expect(JSON.stringify((await jobs(taskId))[0])).not.toContain("ghs_");
+      mergeSha = "9".repeat(40);
+    });
+
     it("is off by default, never shares a runner or the signing key, and reads strict settings", async () => {
       expect(await loadStagingDeployer({}, runtime)).toBeUndefined();
       await expect(load({ JEV_DEVELOPER_RUNNER: "1" })).rejects.toThrow(/runner/);

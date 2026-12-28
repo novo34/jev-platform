@@ -414,6 +414,37 @@ describe("deployed revision integrity (build from the exact SHA)", () => {
     expect(parseEnv([...mock.composes.values()][0]!.env).JEV_STAGING_REVISION).toBe(REV);
   });
 
+  it("reads a private repository with a build secret that only lives during the deployment", async () => {
+    const saved = () => mock.calls.filter((c) => c.path === "compose.saveEnvironment").map((c) => parseEnv(String(c.body!.env)));
+    for (const [n, token] of [[1, "ghs_first"], [2, "ghs_second"]] as const) {
+      await adapter({ sourceToken: async () => token, migrationCommand: "npm run migrate" }).deploy(request());
+      expect(saved().slice(-2).map((env) => env.JEV_STAGING_GIT_TOKEN), `deployment ${n}`).toEqual([token, undefined]);
+    }
+    const file = composeFile();
+    // app and migrate build from it; the environment of no service names it.
+    expect(file.match(/secrets: \[GIT_AUTH_TOKEN\]/g)).toHaveLength(2);
+    expect(file.match(/JEV_STAGING_GIT_TOKEN/g)).toHaveLength(1);
+    expect(file).toContain('secrets:\n  GIT_AUTH_TOKEN:\n    environment: "JEV_STAGING_GIT_TOKEN"\n');
+    expect(file).not.toContain("ghs_");
+    expect(file).toContain(`context: "https://github.com/novo34/espacore.git#${REV}"`);
+  });
+
+  it("removes the token when the deployment fails and writes nothing when there is none", async () => {
+    mock.deployStatuses = ["error"];
+    expect(await adapter({ sourceToken: async () => "ghs_x" }).deploy(request())).toMatchObject({ ok: false, detail: "deployment_failed" });
+    expect([...mock.composes.values()][0]!.env).not.toContain("ghs_x");
+    // The answer to the write is lost: Dokploy may have stored the token.
+    mock.calls.length = 0;
+    mock.fail({ path: "compose.saveEnvironment", status: 502 });
+    expect(await adapter({ sourceToken: async () => "ghs_y" }).deploy(request())).toMatchObject({ ok: false });
+    expect(mock.calls.filter((c) => c.path === "compose.saveEnvironment").map((c) => String(c.body!.env).includes("ghs_y"))).toEqual([true, false]);
+    expect(posts()).not.toContain("compose.redeploy");
+    mock.calls.length = 0;
+    await expect(adapter({ sourceToken: async () => { throw new Error("refused"); } }).deploy(request())).rejects.toThrow("refused");
+    expect(posts()).toEqual([]);
+    expect(await adapter({ extraEnv: { JEV_STAGING_GIT_TOKEN: "x" } }).deploy(request())).toMatchObject({ ok: false, detail: "env_reserved_name_rejected:JEV_STAGING_GIT_TOKEN" });
+  });
+
   it("redeploying a new revision rewrites the build context to the new SHA", async () => {
     await adapter().deploy(request());
     await adapter().deploy(request({ revision: OTHER_REV }));
