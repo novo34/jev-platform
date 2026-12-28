@@ -165,6 +165,18 @@ describe("install and run", () => {
     expect(fake.callsMatching(["exec"])[1]!.args.slice(-2)).toEqual(["npm", "test"]);
   });
 
+  it("installs a pnpm repository with the pinned pnpm, and only through install()", async () => {
+    const fake = fakeDocker();
+    fake.when(["run"], { stdout: `${"a".repeat(40)}\npnpm\n` });
+    const ws = await executor(fake).create(spec());
+    expect(await ws.install()).toMatchObject({ command: "pnpm install --frozen-lockfile", exitCode: 0 });
+    expect(fake.callsMatching(["exec"])[0]!.args.slice(6)).toEqual([
+      "npx", "--yes", "--cache", ".git/jev/npm", "pnpm@12.2.1", "--config.pm-on-fail=ignore",
+      "install", "--frozen-lockfile", "--store-dir", ".git/jev/store"]);
+    expect(fake.callsMatching(["network", "disconnect"])).toHaveLength(1);
+    await expect(ws.run("pnpm install --frozen-lockfile")).rejects.toMatchObject({ code: "command_not_allowed" });
+  });
+
   it("destroys and errors when the network cannot be disconnected; run never executes", async () => {
     for (const opts of [{ disconnectExit: 1 }, { stillAttached: true }]) {
       const fake = fakeDocker(opts);

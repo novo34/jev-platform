@@ -6,7 +6,7 @@ import {
   parseCommitDiff, parseDiffOutput, parseTrees, type DiffEntry, type RepositoryTree
 } from "./edits.js";
 import {
-  BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS,
+  BASE_DIR, COMMAND_ALLOWLIST, CONTAINER_USER, DEFAULT_GIT_IMAGE, DEFAULT_IMAGE, DEFAULT_LIMITS, HARDENING_FLAGS, PNPM_INSTALL, PNPM_INSTALL_ARGV,
   LABEL_TASK, LABEL_WORKSPACE, MAX_RECORD_OUTPUT_BYTES, TMPFS_SPEC, WORKSPACE_DIR,
   isRepoFullName, isTaskBranch, isTaskId, type WorkspaceLimits
 } from "./policy.js";
@@ -104,7 +104,8 @@ export const CLONE_SCRIPT = [
   `[ -z "\${JEV_BASE_BRANCH:-}" ] || git -C ${WORKSPACE_DIR} merge-base HEAD "refs/remotes/origin/$JEV_BASE_BRANCH"`,
   // Trusted copy for the diff: nothing that runs later can reach this volume.
   `cp -r ${WORKSPACE_DIR}/.git/objects ${BASE_DIR}/objects`,
-  `chown -R ${CONTAINER_USER} ${WORKSPACE_DIR}`
+  `chown -R ${CONTAINER_USER} ${WORKSPACE_DIR}`,
+  `[ ! -f ${WORKSPACE_DIR}/pnpm-lock.yaml ] || [ -f ${WORKSPACE_DIR}/package-lock.json ] || echo pnpm`
 ].join("\n");
 
 /**
@@ -251,6 +252,7 @@ export class WorkspaceExecutor {
     if (clone.exitCode !== 0 || clone.timedOut) {
       throw new WorkspaceError("clone_failed", `clone failed (exit ${clone.exitCode}${clone.timedOut ? ", timeout" : ""}): ${ws.clean(clone.stderr).slice(-500)}`);
     }
+    ws.pnpm = clone.stdout.trim().split("\n").at(-1)?.trim() === "pnpm";
     const [head, mergeBase] = clone.stdout.trim().split("\n").map((line) => /^[0-9a-f]{40}$/.exec(line.trim())?.[0]);
     ws.baseSha = head;
     ws.mergeBaseSha = mergeBase;
@@ -289,6 +291,8 @@ export class Workspace {
   baseSha: string | undefined;
   /** @internal */
   mergeBaseSha: string | undefined;
+  /** @internal */
+  pnpm = false;
   private applied = false;
   private previewed = false;
   readonly records: CommandRecord[] = [];
@@ -405,14 +409,14 @@ export class Workspace {
     if (this.init.signal?.aborted) throw new WorkspaceError("aborted", "workspace operation aborted");
   }
 
-  /** `npm ci` with network, then removes every network and verifies it. Fails closed. */
+  /** `npm ci` (or its pnpm equivalent) with network, then removes every network and verifies it. Fails closed. */
   async install(): Promise<CommandRecord> {
     await this.ensureWithinDeadline();
     if (this.state === "dead") throw new WorkspaceError("workspace_destroyed", "workspace was destroyed");
     if (this.state === "installed") throw new WorkspaceError("already_installed", "dependencies already installed");
     let record: CommandRecord;
     try {
-      record = await this.exec("npm ci");
+      record = await (this.pnpm ? this.exec(PNPM_INSTALL, PNPM_INSTALL_ARGV) : this.exec("npm ci"));
     } catch (error) {
       await this.destroy();
       throw this.wrap(error);
@@ -591,8 +595,7 @@ export class Workspace {
     ];
   }
 
-  private async exec(command: string): Promise<CommandRecord> {
-    const argv = COMMAND_ALLOWLIST.get(command)!;
+  private async exec(command: string, argv = COMMAND_ALLOWLIST.get(command)!): Promise<CommandRecord> {
     this.checkAbort();
     const remaining = this.remainingMs();
     if (remaining <= 0) {

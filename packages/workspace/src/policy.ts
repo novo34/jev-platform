@@ -81,6 +81,17 @@ export const COMMAND_ALLOWLIST: ReadonlyMap<string, readonly string[]> = new Map
 ]);
 export type AllowedCommand = "npm ci" | "npm test" | "npm run build" | "npm run lint" | "git status" | "git diff" | "git log";
 
+/**
+ * Install of a repository with `pnpm-lock.yaml` and no `package-lock.json`. Only install() runs it; the RISK note
+ * above applies. The version is fixed here, whatever `packageManager` says. pnpm and its store live inside `.git`:
+ * /tmp is noexec and too small, and nothing under `.git` can reach a diff.
+ */
+export const PNPM_INSTALL = "pnpm install --frozen-lockfile";
+export const PNPM_INSTALL_ARGV: readonly string[] = Object.freeze([
+  "npx", "--yes", "--cache", ".git/jev/npm", "pnpm@12.2.1", "--config.pm-on-fail=ignore",
+  "install", "--frozen-lockfile", "--store-dir", ".git/jev/store"
+]);
+
 /** Maximum bytes of (sanitized) output kept per command record. */
 export const MAX_RECORD_OUTPUT_BYTES = 16 * 1024;
 

@@ -3,8 +3,8 @@
 ## Identificación
 
 - Platform: `novo34/jev-platform`. Foundation: `novo34/base-skills_klever`.
-- Rama de trabajo: `docs/plt-039-estado`, desde `main` (`f4c2d63`).
-- Última actualización: 2026-12-27. Entorno: Claude Code en local (Windows).
+- Rama de trabajo: `feat/plt-036-pnpm`, desde `main` (`ebe7894`).
+- Última actualización: 2026-12-28. Entorno: Claude Code en local (Windows).
 - Documentación aplicable: [PRD](docs/product-specs/PRD.md), [SPEC](docs/product-specs/SPEC.md),
   [ROADMAP](docs/product-specs/ROADMAP.md) y el [Development Control Gate de Foundation][gate].
 
@@ -48,14 +48,21 @@ de PLT-010 de la aceptación operativa de su remediación de seguridad.
 
 ## Última sesión de desarrollo
 
+PLT-036, repositorios con pnpm (rama `feat/plt-036-pnpm`), 2026-12-28.
+
+- El operador eligió el primer encargo de Espacore: página de error 404 en alemán en la web nueva, que usa pnpm. El
+  workspace la instala con un pnpm fijado; sus pruebas y su lint pasan dentro del contenedor.
+- Su `build` descarga una fuente de Google y falla sin red. Se corrige en ese repositorio, no abriendo la red.
+- Siguiente acción: preparar ese repositorio (fuente propia, CI, protección de `main`), con permiso del operador.
+
+### Sesión anterior
+
 PLT-035, prueba completa con servicios reales, 2026-12-27.
 
 - Pedido, desarrollo, pull request, verificación firmada, staging, aprobación del operador y fusión en
   `novo34/jev-staging-demo`, por 0,21 CHF. Evidencia, fallos corregidos y límites en
   [docs/PLT-035-PILOT.md](docs/PLT-035-PILOT.md).
 - PLT-035 cerrada en Foundation. Estado del MVP en [docs/MVP-READINESS.md](docs/MVP-READINESS.md); PLT-036 necesita al operador.
-
-### Sesión anterior
 
 PLT-035, criterios en la pantalla de revisión (rama `feat/plt-035-criterios`), 2026-12-27. Hallado en la prueba real.
 

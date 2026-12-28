@@ -26,11 +26,11 @@
     },
     {
       "id": "SEC-004",
-      "title": "npm ci ejecuta los scripts de instalación con red: una dependencia maliciosa puede sacar el código del repositorio en curso",
+      "title": "La instalación de dependencias (npm ci o pnpm) ejecuta los scripts de instalación con red: una dependencia maliciosa puede sacar el código del repositorio en curso",
       "severity": "medium",
       "status": "open",
       "owner": "operador",
-      "evidence": "packages/workspace/src/policy.ts (COMMAND_ALLOWLIST). Sin credenciales en el contenedor. Solo con agentes activos"
+      "evidence": "packages/workspace/src/policy.ts (COMMAND_ALLOWLIST, PNPM_INSTALL_ARGV). Sin credenciales en el contenedor. Solo con agentes activos"
     },
     {
       "id": "SEC-005",
