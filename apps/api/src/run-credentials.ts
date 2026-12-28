@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { ControlError, GitHubError, type ControlService, type GitHubOperations } from "@jev/control";
+import {
+  ControlError, GitHubError, STAGING_DEPLOY_JOB_TYPE, STAGING_DEPLOY_QUEUE, STAGING_ROLLBACK_JOB_TYPE,
+  type ControlService, type GitHubOperations
+} from "@jev/control";
 import {
   DEVELOPER_RUN_JOB_TYPE, DEVELOPER_RUN_QUEUE, DeveloperRunService, EditPlanError, ExecutionPlanService, ExecutionPlanServiceError,
   VERIFIER_RUN_JOB_TYPE, VERIFIER_RUN_QUEUE, checkPath, loadRunActor,
@@ -12,6 +15,7 @@ import { asUuid, bearerMatcher } from "@jev/shared";
 // PLT-032/033: the runners hold no encryption key and no GitHub App key. They get here the provider key,
 // a read-only clone token and the GitHub operations of ONE running job. The caller names only the job
 // and itself; organization, project, repository, task and requester come from the records.
+// PLT-036: the staging deployer gets here the clone token of a private repository, and nothing else.
 // Never published: nginx answers 404 for /api/internal (docs/MODEL_GATEWAY.md).
 
 /** The runtime's default threshold to take a worker for lost (WorkerRuntime.staleWorkerAfterMs). */
@@ -76,6 +80,27 @@ export function registerRunCredentialRoutes(
     return reason ? { jobId, reason } : { jobId: jobId!, row };
   };
 
+  /** The RUNNING staging job held by that worker, with the repository it deploys. */
+  const openStagingJob = async (jobId: string, workerId: unknown) => {
+    const row = (await pool.query(
+      `SELECT j.status, j.job_type, j.locked_by, j.task_id,
+              EXISTS (SELECT 1 FROM worker_instances w WHERE w.worker_id = j.locked_by
+                AND w.last_heartbeat_at > clock_timestamp() - make_interval(secs => $5)) AS leased,
+              p.id AS project_id, p.organization_id, p.status AS project_status, g.id AS repository_id, g.full_name
+         FROM jobs j
+         LEFT JOIN projects p ON p.id = j.project_id
+         LEFT JOIN repositories g ON g.id::text = j.payload ->> 'repositoryId' AND g.project_id = p.id
+        WHERE j.id = $1 AND j.queue = $2 AND j.job_type IN ($3, $4)`,
+      [jobId, STAGING_DEPLOY_QUEUE, STAGING_DEPLOY_JOB_TYPE, STAGING_ROLLBACK_JOB_TYPE, LEASE_SECONDS]
+    )).rows[0];
+    const reason = !row ? "JOB_NOT_FOUND"
+      : row.status !== "RUNNING" ? "JOB_NOT_RUNNING"
+      : row.locked_by !== workerId ? "WORKER_MISMATCH"
+      : !row.leased ? "LEASE_EXPIRED"
+      : row.project_status !== "ACTIVE" ? "PROJECT_NOT_ACTIVE" : undefined;
+    return reason ? { jobId, reason } : { jobId, row };
+  };
+
   const refuse = (request: FastifyRequest, reply: FastifyReply, jobId: string | undefined, reason: string) => {
     request.log.warn({ jobId, reason }, "run request refused");
     return reply.code(409).send({ error: "REFUSED", reason });
@@ -118,7 +143,8 @@ export function registerRunCredentialRoutes(
       const workerId = request.body?.workerId;
       let jobId: string | undefined;
       try {
-        const run = await openRun(request.params.jobId, workerId);
+        let run: { jobId: string | undefined; reason?: string; row?: any } = await openRun(request.params.jobId, workerId);
+        if (run.jobId && run.reason === "JOB_NOT_FOUND") run = await openStagingJob(run.jobId, workerId);
         jobId = run.jobId;
         if (!run.row) return refuse(request, reply, jobId, run.reason!);
         if (!github || !run.row.full_name) return refuse(request, reply, jobId, "GITHUB_NOT_CONFIGURED");

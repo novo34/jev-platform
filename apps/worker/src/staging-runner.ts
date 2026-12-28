@@ -8,6 +8,7 @@ import {
   loadProjectStagingConfig, validateStagingRequest, type DokployAdapterOverrides, type StagingDeploymentSettings
 } from "@jev/staging";
 import { assertNoSigningKey } from "@jev/shared";
+import { loadRunCredentials } from "./run-credentials.js";
 import type { JobHandler, WorkerRuntimeOptions } from "./runtime.js";
 import { createStagingJobHandler, parseStagingPayload, type StagingJobDeps, type StagingJobPayload } from "./staging-job.js";
 
@@ -23,6 +24,7 @@ const FIELDS: Record<keyof RepositorySettings, (value: unknown) => boolean> = {
   dokployServerId: isText, migrationCommand: isText, seedCommand: isText, healthPath: isText, appImage: isText,
   secretRefs: (v) => isTexts(v) && (v as string[]).every((ref) => /^[A-Z_][A-Z0-9_]*$/.test(ref)),
   productionMarkers: isTexts,
+  privateSource: (v) => typeof v === "boolean",
   appPort: (v) => Number.isInteger(v) && (v as number) > 0 && (v as number) < 65_536,
   extraEnv: (v) => isRecord(v) && Object.values(v).every((value) => typeof value === "string"),
   e2eRoutes: (v) => Array.isArray(v) && v.every((route) => isRecord(route) && isText(route.path)
@@ -157,7 +159,15 @@ export async function loadStagingDeployer(
   const repositories = parseStagingRepositories(env.JEV_STAGING_REPOSITORIES_JSON!, env);
   const client = new DokployClient({ baseUrl: env.JEV_STAGING_DOKPLOY_URL!.trim(), apiKey: apiKey!,
     containerHost: env.JEV_STAGING_DOKPLOY_CONTAINER_HOST?.trim() || undefined });
-  const adapterFactory = createDokployAdapterFactory(client, overrides);
+  const credentials = [...repositories.values()].some((settings) => settings.privateSource)
+    ? await loadRunCredentials(env)
+      ?? invalid("privateSource needs JEV_RUNNER_API_URL (http) and JEV_RUNNER_SECRET or JEV_RUNNER_SECRET_FILE")
+    : undefined;
+  const adapterFactory: StagingJobDeps["adapterFactory"] = (config) => createDokployAdapterFactory(client, {
+    ...overrides,
+    ...(config.settings.privateSource ? { sourceToken: async () =>
+      (await credentials!.cloneToken(config.request.projectId, config.request.repository)).token } : {})
+  })(config);
 
   const deps: Omit<StagingJobDeps, "registry" | "integratedRevision"> = {
     async configProvider(ids) {
@@ -202,9 +212,10 @@ export async function loadStagingDeployer(
     await settleStagingTask(pool, payload, true);
     return result;
   };
+  const scope = credentials?.scope ?? ((unchanged: JobHandler) => unchanged);
   return {
     queue: STAGING_DEPLOY_QUEUE,
-    handlers: { [STAGING_DEPLOY_JOB_TYPE]: handler, [STAGING_ROLLBACK_JOB_TYPE]: rollbackHandler(pool, deps) },
+    handlers: { [STAGING_DEPLOY_JOB_TYPE]: scope(handler), [STAGING_ROLLBACK_JOB_TYPE]: scope(rollbackHandler(pool, deps)) },
     onRecovery: () => settleOrphanedStagingTasks(pool)
   };
 }
