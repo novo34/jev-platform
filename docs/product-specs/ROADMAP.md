@@ -745,3 +745,35 @@ Después de aceptar manualmente esta actualización documental:
 - PLT-001: pendiente únicamente de revisión/aceptación manual;
 - PLT-002: siguiente tarea después de cerrar PLT-001;
 - PLT-040..049: incorporadas al master backlog para que las capacidades adaptativas no se pierdan durante la construcción de Platform.
+
+---
+
+## Ampliación propuesta — memoria y continuidad de agentes (2026-12-28)
+
+**Estado: planificación documental; pendiente de registrar tareas de seguimiento en Foundation mediante PlanRevision.** Estos identificadores son entregas de diseño, no tareas PLT ni trabajo autorizado para saltar NEXT_TASK. El resolver comprobado en Foundation `fcca4f34d51fc2dd1b78d58b2b6716236b04ad09` sigue señalando PLT-036. No se reabren ni se cambian estados DONE históricos por añadir criterios nuevos.
+
+La [PR #26](https://github.com/novo34/jev-platform/pull/26) conserva su alcance de reparación y experiencia del agente; sigue pendiente y con conflictos respecto a main. Estas entregas la complementan y no dependen de darla por aceptada. Alcance transversal: todos los proyectos/repositorios autorizados, UI, API, lógica de negocio, datos, integraciones, infraestructura y documentación.
+
+| Entrega / prioridad propuesta | Resultado y trazabilidad | Dependencias técnicas | Prueba de salida |
+| --- | --- | --- | --- |
+| RSC-MEM-01 / P1 | Copia de memoria compartida, sincronización y continuidad. PRD §39; SPEC REQ-MSY-001 a 004. | Authz/secretos PLT-004/032; contexto PLT-040; revisiones/decisiones PLT-043/044; harness PLT-042. | Dos agentes concurrentes y uno que retoma: sin pérdida; offline/reintentos idempotentes; conflictos conservados; readback; ausencia local no borra remoto; aislamiento de proyectos y endpoint. |
+| RSC-MEM-02 / P1 | Recuperación de fragmentos con encabezados y citas exactas. PRD §40; SPEC REQ-MRT-001 a 004. | Context Compiler PLT-040; provenance PLT-044; evaluación PLT-046. Puede diseñarse antes de MEM-01, pero la validación integrada exige revisiones estables. | Evidencia al final de documentos largos; invalidación por revisión/permisos; sin duplicados ni fuga entre proyectos; comparación de recall, citas, tokens, coste y latencia con baseline. |
+| RSC-MEM-03 / P1 | Utilidad por memoria y prevención de errores reintroducidos. PRD §41; SPEC REQ-MUT-001 a 004. | Auditoría PLT-030; learning PLT-045; revisión PLT-043; evaluación PLT-046; identidad/revisión de MEM-01. | Eventos repetidos no inflan; corrección humana vinculada a fuentes nuevas; fuente rechazada no regresa automáticamente; retractación auditable; reglas globales conservan gates. |
+| RSC-MEM-04 / P2 | Consolidación programable, acotada, detenible y reversible. PRD §42; SPEC REQ-MMT-001 a 004. | MEM-01/02/03; budgets PLT-017; locks PLT-016; propuestas/revisión PLT-043/045; rollback PLT-034; PLT-047 cuando afecte self-improvement; atención PLT-018/049. | Lease único con fencing; límites impuestos por servidor; parada efectiva sin reinicio automático; caída/reanudación sin duplicados; rollback conserva cambios posteriores; propuestas protegidas no se autoaplican. |
+
+**Secuencia:** definir contratos/esquemas y criterios medibles en Foundation; implementar MEM-01 y MEM-02; añadir MEM-03; habilitar MEM-04 primero en modo propuesta dentro de un proyecto de prueba. El orden ejecutable y sus IDs PLT se decidirán en el backlog canónico, conservando las tareas actuales. Las dependencias ya DONE no significan que estas ampliaciones existan.
+
+**Criterio de entrega conjunto:** migraciones y permisos si aplican; contratos API/errores tipados y adaptadores; pruebas de integración con persistencia real y concurrencia; evaluación versionada contra baseline; evidencia del SHA revisado; CI y revisión independiente; documentación de activación, límites, costes y rollback. Los límites numéricos serán configurables y se fijarán en el AcceptanceContract; no se copian automáticamente los umbrales de RSC.
+
+La automatización de memoria rutinaria usará autorización delegada por política y avisará solo ante excepciones accionables. Las promociones a producción, auto-mejora y controles protegidos conservan sus aprobaciones actuales. Telegram transportará los enlaces/diffs cuando esté habilitado y validado; esta ampliación no lo declara operativo.
+
+### Evidencia de origen y diferencia respecto a JEV
+
+Referencias comprobadas el 2026-12-28, fijadas a commit:
+
+- [Harness: almacén de wiki sincronizado](https://github.com/ericrisco/rsc-harness/blob/2a1b254929d998ca7168b47c260bec3db804c0ec/targets/brain-store.mjs): cola offline, revisión base, fusión de tres vías, readback y borrado explícito. Se adapta como copia de memoria, manteniendo la autoridad canónica de JEV.
+- [Brain #97: fragmentación](https://github.com/ericrisco/rsc-brain/commit/c1765604c815d1c8f59343b63ce7f6213121583e), [código de fragmentos](https://github.com/ericrisco/rsc-brain/blob/5ca8199d8c6c64aad97290bd8c6f9070c92d210c/src/domain/pieces.ts): completa el retrieval presupuestado existente con cobertura documental y selectores.
+- [Brain #107: utilidad y fuentes deshechas](https://github.com/ericrisco/rsc-brain/commit/93e85ac937c522bfe536517ca3ebec10222c9399), [registro de evidencia](https://github.com/ericrisco/rsc-brain/blob/5ca8199d8c6c64aad97290bd8c6f9070c92d210c/src/domain/evidence.ts), [fuentes revertidas](https://github.com/ericrisco/rsc-brain/blob/5ca8199d8c6c64aad97290bd8c6f9070c92d210c/src/domain/undone-sources.ts): amplía la salud por skill de JEV a evidencia por memoria y evita ciclos de corrección repetida.
+- [Brain #108: Sleep](https://github.com/ericrisco/rsc-brain/commit/d6c1222a677d2a318f45ec9b6bc9f4d5e4980ca0), [ejecución acotada](https://github.com/ericrisco/rsc-brain/blob/5ca8199d8c6c64aad97290bd8c6f9070c92d210c/src/domain/sleep.ts): añade mantenimiento agrupado y reversible, subordinado al Control Layer, budgets, revisiones y política de JEV.
+
+No se atribuyen porcentajes de mejora ni estado IMPLEMENTED/VERIFIED hasta completar las pruebas correspondientes.
