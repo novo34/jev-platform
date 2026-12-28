@@ -26,6 +26,11 @@ validate and apply the plan → `build` when declared, `npm test`, `lint` when d
 plan's content, expecting the cloned head → pull request. No `test` script, or red checks: nothing is
 published.
 
+A repository with `pnpm-lock.yaml` and no `package-lock.json` is installed with a pinned pnpm
+(`PNPM_INSTALL_ARGV` in `packages/workspace/src/policy.ts`) instead of `npm ci`; its scripts still run
+through `npm`. Only the install has network: a `build` that downloads something (for example
+`next/font/google`) fails here, and the repository has to carry that file itself.
+
 A rejected answer or failed check is retried in a new workspace with a bounded, delimited excerpt.
 `BUDGET_*`, provider errors and lost authorization stop at once.
 

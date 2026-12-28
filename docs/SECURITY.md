@@ -12,7 +12,7 @@ App, clave de firma del verificador y las ramas de los repositorios.
 | Anónimo | API publicada tras nginx | sesión en toda ruta no pública; `/api/internal` no se publica |
 | Otra organización o miembro sin acceso | cada ruta y acción | `authorizeProject` y filtros por organización de la sesión |
 | CLIENT y AUDITOR | escritura | solo lectura |
-| Repositorio o modelo hostil | contenedor de trabajo | sin credenciales, sin red salvo `npm ci`, comandos fijos |
+| Repositorio o modelo hostil | contenedor de trabajo | sin credenciales, sin red salvo al instalar dependencias, comandos fijos |
 | Runner comprometido | base de datos y GitHub | rol `jev_runner`, sin clave de la App; alcanza cualquier job de runner (SEC-008, SEC-009). [Detalle](MODEL_GATEWAY.md#runner-boundary-plt-033) |
 
 Adjuntos (PLT-025): contenido hostil por defecto. Tipo por firma de bytes, nombre saneado, descarga como

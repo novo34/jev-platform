@@ -11,6 +11,31 @@ const orphans = () => ({
   volumes: docker("volume", "ls", "-q", "--filter", "label=jev.workspace")
 });
 
+const PNPM_LOCK = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      fixture-bin:
+        specifier: file:./bin
+        version: file:bin
+
+packages:
+
+  fixture-bin@file:bin:
+    resolution: {directory: bin, type: directory}
+    hasBin: true
+
+snapshots:
+
+  fixture-bin@file:bin: {}
+`;
+
 // Opt-in: needs a real Docker daemon. Enabled in CI with JEV_DOCKER_TESTS=1.
 describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real daemon)", () => {
   let source: string;
@@ -91,6 +116,37 @@ describe.skipIf(process.env.JEV_DOCKER_TESTS !== "1")("docker workspace (real da
       expect(JSON.stringify(inspect.Mounts)).not.toContain("docker.sock");
     });
     expect(orphans()).toEqual({ containers: "", volumes: "" });
+  }, 300_000);
+
+  // Downloads pnpm. The declared version is another one: the pinned pnpm must not switch to it.
+  it("installs a pnpm repository offline-ready and leaves nothing in the working tree", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: source, stdio: "pipe" });
+    git("switch", "-q", "-c", "feat/pnpm");
+    try {
+      rmSync(join(source, "package-lock.json"));
+      writeFileSync(join(source, "package.json"), JSON.stringify({
+        name: "fixture", version: "1.0.0", private: true, packageManager: "pnpm@10.0.0",
+        scripts: { test: "is-odd-check" }, dependencies: { "fixture-bin": "file:./bin" }
+      }));
+      mkdirSync(join(source, "bin"));
+      writeFileSync(join(source, "bin", "package.json"), JSON.stringify({ name: "fixture-bin", version: "1.0.0", bin: { "is-odd-check": "run.js" } }));
+      writeFileSync(join(source, "bin", "run.js"), "#!/usr/bin/env node\nprocess.exit(0);\n");
+      writeFileSync(join(source, "pnpm-lock.yaml"), PNPM_LOCK);
+      git("add", "-A");
+      // Installers make a declared bin executable; committed like that, nothing changes.
+      git("update-index", "--chmod=+x", "bin/run.js");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "pnpm");
+      await executor.withWorkspace(spec({ branch: "feat/pnpm" }), async (ws) => {
+        const install = await ws.install();
+        expect(install, install.output).toMatchObject({ command: "pnpm install --frozen-lockfile", exitCode: 0 });
+        const test = await ws.run("npm test");
+        expect(test.exitCode, test.output).toBe(0);
+        expect((await ws.run("git status")).output).toContain("nothing to commit, working tree clean");
+      });
+    } finally {
+      // Forced: on Linux the mode set in the index differs from the file.
+      git("switch", "-q", "-f", "feat/it");
+    }
   }, 300_000);
 
   it("does not inherit the worker's environment (PLT-032)", async () => {
